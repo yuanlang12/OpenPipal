@@ -16,6 +16,7 @@
  *   coding agent's copy of process.env; control characters are stripped from
  *   output before truncation, as before.
  */
+import nodePath from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import type { AgentToolResult } from '@earendil-works/pi-agent-core'
 import { createBashTool, type BashOperations } from '../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js'
@@ -88,6 +89,11 @@ export interface EnvToolOptions {
    * The environment is not this computer (cloud computers): `~` and `file://`
    * mean its home, not ours. The coding-agent tools expand them with this
    * computer's rules, so they get the environment's absolute path instead.
+   *
+   * The same goes for the path they hand to the operations: joined onto cwd
+   * with this computer's rules, so on Windows a cloud computer's
+   * /home/user/a.py comes back as C:\home\user\a.py. Each call therefore
+   * resolves its file in the environment itself and its operations use that.
    */
   expandHomeInEnv?: boolean
 }
@@ -103,6 +109,11 @@ async function pathForTool(env: ExecutionEnv, requested: string, options: EnvToo
     : requested
 }
 
+/** The folder of a path in the environment's own form (a cloud computer's is POSIX whatever this computer is). */
+function envDirname(envPath: string): string {
+  return (envPath.startsWith('/') ? nodePath.posix : nodePath).dirname(envPath)
+}
+
 export function createEnvReadTool(
   env: ExecutionEnv,
   processImage: ReadImageProcessor,
@@ -111,13 +122,14 @@ export function createEnvReadTool(
   // The wrapper already read the file to look for an image; hand those bytes to
   // the text path instead of reading twice (a cache miss just reads again).
   const prefetched = new Map<string, Uint8Array>()
+  // Text only reaches here. A UTF-8 byte-order mark is not content the model should see.
+  const textBytes = (bytes: Uint8Array): Buffer => {
+    const start = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0
+    return Buffer.from(bytes.buffer, bytes.byteOffset + start, bytes.byteLength - start)
+  }
   const operations: ReadOperations = {
-    readFile: async (absolutePath) => {
-      const bytes = prefetched.get(absolutePath) ?? getOrThrow(await env.readBinaryFile(absolutePath))
-      // Text only reaches here. A UTF-8 byte-order mark is not content the model should see.
-      const start = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0
-      return Buffer.from(bytes.buffer, bytes.byteOffset + start, bytes.byteLength - start)
-    },
+    readFile: async (absolutePath) =>
+      textBytes(prefetched.get(absolutePath) ?? getOrThrow(await env.readBinaryFile(absolutePath))),
     // Reading the bytes is the access check: its error is the one the model sees.
     access: async () => undefined,
     // Images never reach the coding agent's read (handled above it).
@@ -131,12 +143,15 @@ export function createEnvReadTool(
       const bytes = getOrThrow(await env.readBinaryFile(absolutePath, signal))
       const mimeType = detectReadImageMimeType(bytes)
       if (mimeType) return readImageResult(bytes, mimeType, processImage)
+      if (options.expandHomeInEnv) {
+        // In another environment hand over the path already resolved there, and
+        // this call's bytes whatever path comes back (see EnvToolOptions).
+        const here = createReadTool(env.cwd, { operations: { ...operations, readFile: async () => textBytes(bytes) } })
+        return here.execute(toolCallId, { ...params, path: absolutePath }, signal, onUpdate)
+      }
       prefetched.set(absolutePath, bytes)
       try {
-        // In another environment hand over the path already resolved there (the
-        // coding agent's own resolution follows this computer's rules).
-        const path = options.expandHomeInEnv ? absolutePath : params.path
-        return await read.execute(toolCallId, { ...params, path }, signal, onUpdate)
+        return await read.execute(toolCallId, params, signal, onUpdate)
       } finally {
         prefetched.delete(absolutePath)
       }
@@ -153,7 +168,16 @@ export function createEnvWriteTool(env: ExecutionEnv, options: EnvToolOptions = 
   return {
     ...write,
     async execute(toolCallId, params, signal, onUpdate) {
-      return write.execute(toolCallId, { ...params, path: await pathForTool(env, params.path, options, signal) }, signal, onUpdate)
+      const path = await pathForTool(env, params.path, options, signal)
+      if (!options.expandHomeInEnv) return write.execute(toolCallId, { ...params, path }, signal, onUpdate)
+      const file = getOrThrow(await env.absolutePath(normalizeToolPath(path), signal))
+      const here = createWriteTool(env.cwd, {
+        operations: {
+          mkdir: () => operations.mkdir(envDirname(file)),
+          writeFile: (_seen, content) => operations.writeFile(file, content)
+        }
+      })
+      return here.execute(toolCallId, { ...params, path }, signal, onUpdate)
     }
   }
 }
@@ -177,7 +201,16 @@ export function createEnvEditTool(env: ExecutionEnv, options: EnvToolOptions = {
     ...edit,
     async execute(toolCallId, params, signal, onUpdate) {
       const path = typeof params?.path === 'string' ? await pathForTool(env, params.path, options, signal) : params?.path
-      return edit.execute(toolCallId, { ...params, path }, signal, onUpdate)
+      if (!options.expandHomeInEnv || typeof path !== 'string') return edit.execute(toolCallId, { ...params, path }, signal, onUpdate)
+      const file = getOrThrow(await env.absolutePath(normalizeToolPath(path), signal))
+      const here = createEditTool(env.cwd, {
+        operations: {
+          access: () => operations.access(file),
+          readFile: () => operations.readFile(file),
+          writeFile: (_seen, content) => operations.writeFile(file, content)
+        }
+      })
+      return here.execute(toolCallId, { ...params, path }, signal, onUpdate)
     }
   }
 }

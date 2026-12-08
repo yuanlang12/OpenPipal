@@ -19,7 +19,7 @@
 
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, type Dirent } from 'fs'
 import { cp } from 'fs/promises'
-import { basename, dirname, isAbsolute, join, relative } from 'path'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'path'
 import { randomUUID } from 'crypto'
 import { pickTurnOutputs } from '../shared/turn-outputs'
 import { MAX_PARALLEL_THREADS } from '../shared/team-thread'
@@ -527,7 +527,8 @@ export function listTeamOutputs(id: string, sinceMs = 0, untilMs = Infinity, pat
   const entryOf = (full: string, size: number, mtime: number): TeamOutput => {
     const rel = relative(root, full)
     const title = /\.html?$/i.test(full) ? htmlTitle(full) : undefined
-    return { rel: rel.startsWith('..') || isAbsolute(rel) ? full : rel, size, mtime, path: full, ...(title ? { title } : {}) }
+    // 共享文件夹里的一律用 /：界面按 / 分层，Windows 上也一样
+    return { rel: rel.startsWith('..') || isAbsolute(rel) ? full : rel.split(sep).join('/'), size, mtime, path: full, ...(title ? { title } : {}) }
   }
   const walk = (dir: string, depth: number): void => {
     let entries: Dirent[]

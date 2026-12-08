@@ -331,7 +331,7 @@ export function OtherFiles({ files, label, className = '' }: { files: OutputFile
               title={file.rel}
               data-testid="turn-output-other"
             >
-              <span className="min-w-0 truncate text-chat-meta text-ink-secondary">{file.path && file.rel === file.path ? file.rel.split('/').pop() : file.rel}</span>
+              <span className="min-w-0 truncate text-chat-meta text-ink-secondary">{file.path && file.rel === file.path ? file.rel.split(/[\\/]/).pop() : file.rel}</span>
               {file.size !== undefined && <span className="ml-auto shrink-0 text-chat-small text-ink-tertiary">{fmtSize(file.size)}</span>}
             </button>
           ))}

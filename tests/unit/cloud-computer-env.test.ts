@@ -312,6 +312,23 @@ describe('文件与命令工具直接跑在云端环境上', () => {
     expect(Buffer.from(machine.files.get('/home/user/notes.md')!).toString()).toBe('b\n')
   })
 
+  it('读写改用的是云电脑自己解析出来的路径，不是文件工具按本机规则拼的那个（本机是 Windows 时会拼成 C:\\home\\user\\…）', async () => {
+    const { env, machine } = setup()
+    // 让两种解析分得开：云电脑把路径解析到 /mnt/real 下，工具自己拼的会是 /home/user/app/hello.py
+    const elsewhere = new Proxy(env, {
+      get: (target, key) => key === 'absolutePath'
+        ? async (requested: string) => ({ ok: true, value: `/mnt/real/${requested.split('/').pop()}` })
+        : Reflect.get(target, key)
+    })
+    const options = { expandHomeInEnv: true }
+    await createEnvWriteTool(elsewhere, options).execute('w', { path: 'app/hello.py', content: 'print("hi")\n' })
+    expect([...machine.files.keys()]).toEqual(['/mnt/real/hello.py'])
+    await createEnvEditTool(elsewhere, options).execute('e', { path: 'app/hello.py', edits: [{ oldText: 'hi', newText: 'hello' }] })
+    expect(Buffer.from(machine.files.get('/mnt/real/hello.py')!).toString()).toBe('print("hello")\n')
+    const read = await createEnvReadTool(elsewhere, processPiCoreReadImage, options).execute('r', { path: 'app/hello.py' })
+    expect(JSON.stringify(read.content)).toContain('print(\\"hello\\")')
+  })
+
   it('bash 只带执行环境自己的变量（这里一个都不带），不带本机的 process.env', async () => {
     const { env, machine } = setup()
     machine.script = () => ({ stdout: ['ok\n'] })

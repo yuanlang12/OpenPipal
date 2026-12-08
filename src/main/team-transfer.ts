@@ -163,8 +163,9 @@ export async function unpackTeamData(dataRoot: string, teamId: string, bundle: B
       run(tar, ['-tvzf', archive], { maxBuffer: 64 * 1024 * 1024 }),
       run(tar, ['-tzf', archive], { maxBuffer: 64 * 1024 * 1024 })
     ])
-    const kinds = verbose.split('\n').filter(Boolean).map(line => line[0])
-    const entries = names.split('\n').filter(Boolean)
+    // Windows 自带的 tar 每行以 \r\n 结尾
+    const kinds = verbose.split(/\r?\n/).filter(Boolean).map(line => line[0])
+    const entries = names.split(/\r?\n/).filter(Boolean)
     if (kinds.length !== entries.length) throw new Error('包的目录读不清楚，不收')
     entries.forEach((entry, index) => {
       if (kinds[index] !== '-' && kinds[index] !== 'd') throw new Error(`包里有链接或特殊文件：${entry}`)
