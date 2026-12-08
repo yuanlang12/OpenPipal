@@ -10,7 +10,14 @@ import {
 import { isRetryableAssistantError } from '@earendil-works/pi-ai'
 import type { StreamFn } from '@earendil-works/pi-agent-core'
 
-const DEFAULT_TOOL_CALL_STALL_MS = 45_000
+/**
+ * 工具参数流出到一半后，多久没有新事件才判定这条流死了。
+ * 45 秒太紧（2026-11-12 实测）：直连官方端点让模型用工具写一份长文档，4 次里有 1 次中途停了 30 秒——
+ * 期间上游在发 SSE keepalive（连接活着），之后恢复并正常写完；pi-ai 不把 keepalive 透出来，
+ * 我们这层看到的就是一片静默。装机版当天 9 次"卡死"全是这个形状（停之前间隔不到 3 秒）。
+ * 放到 120 秒：真断流多等一分多钟才发现，换来不把"上游歇口气"误杀成整趟报废。
+ */
+const DEFAULT_TOOL_CALL_STALL_MS = 120_000
 
 /** 断流重连次数上限（首次请求不算在内）。 */
 const DEFAULT_STREAM_RETRY_MAX = 5
@@ -61,6 +68,12 @@ export interface IsolatedStreamOptions {
   streamRetrySameReasonMax?: number
   /** 每次重连前回调：Runtime 据此提示用户并丢弃本次已流出的半截内容。 */
   onStreamRetry?: StreamRetryObserver
+  /**
+   * 工具参数流到一半断了也重连。主对话不开（工具卡已经画出来，重来会画第二张）；
+   * 子代理 / 团队成员开：它们的过程不逐条上屏，而一次断流会让成员干了几轮的活整趟报废
+   * （2026-11-12 实案：成员写大文件时上游流中途静默 45 秒，三次全死在第 6 轮）。
+   */
+  retryAfterToolCallStart?: boolean
 }
 
 /**
@@ -80,7 +93,7 @@ function failureKey(reason: string): string {
  * 事件间隔会比真实传输静默长。
  */
 interface AttemptProbe {
-  mark(eventType: string): void
+  mark(eventType: string, event?: AssistantMessageEvent): void
   report(outcome: string): void
 }
 
@@ -91,14 +104,42 @@ function createAttemptProbe(attempt: number, modelId: string): AttemptProbe {
   let lastType = 'none'
   let maxGapMs = 0
   let maxGapAfter = 'stream_open'
+  // 这次请求的时间花在哪：等第一个字 / 思考 / 写正文 / 写工具参数。每段间隔记在「到来的那个事件」头上。
+  // 2026-11-22 查「设计助手为什么慢」时只能靠字数估，这四个数让下一次直接读日志。
+  const phaseMs = { first: 0, think: 0, text: 0, tool: 0 }
+  // 断在工具参数中途时用来定位：哪个工具、参数流出了多少、尾巴是什么形状（只记形状不记原文——那是用户的内容）
+  let toolName = ''
+  let argChars = 0
+  let argTail = ''
+  const tailShape = (): string => {
+    if (!argTail) return 'empty'
+    if (!argTail.trim()) return 'whitespace'
+    if (/^([^]{1,8})\1{8,}$/.test(argTail.slice(-120))) return 'repeating'
+    if (/^[A-Za-z0-9+/=]{120,}$/.test(argTail.slice(-160))) return 'base64ish'
+    if (/[\u4e00-\u9fff]/.test(argTail)) return 'cjk-text'
+    return 'code-or-text'
+  }
   return {
-    mark(eventType) {
+    mark(eventType, event) {
+      if (event?.type === 'toolcall_start') {
+        const block = (event.partial?.content as Array<{ name?: string }> | undefined)?.[event.contentIndex]
+        toolName = block?.name || '?'
+        argChars = 0
+        argTail = ''
+      } else if (event?.type === 'toolcall_delta' && typeof event.delta === 'string') {
+        argChars += event.delta.length
+        argTail = (argTail + event.delta).slice(-200)
+      }
       const now = Date.now()
       const gap = now - lastAt
       if (gap > maxGapMs) {
         maxGapMs = gap
         maxGapAfter = lastType
       }
+      if (events === 0) phaseMs.first += gap
+      else if (eventType.startsWith('thinking')) phaseMs.think += gap
+      else if (eventType.startsWith('toolcall')) phaseMs.tool += gap
+      else if (eventType.startsWith('text')) phaseMs.text += gap
       lastAt = now
       lastType = eventType
       events += 1
@@ -108,6 +149,9 @@ function createAttemptProbe(attempt: number, modelId: string): AttemptProbe {
       const line = `[StreamProbe] model=${modelId} attempt=${attempt} outcome=${outcome}`
         + ` life=${now - startedAt}ms events=${events}`
         + ` lastEvent=${lastType} sinceLast=${now - lastAt}ms maxGap=${maxGapMs}ms(after ${maxGapAfter})`
+        + ` phases=first:${phaseMs.first}ms,think:${phaseMs.think}ms,text:${phaseMs.text}ms,tool:${phaseMs.tool}ms`
+        + (toolName ? ` tool=${toolName} argChars=${argChars}` : '')
+        + (outcome !== 'terminal' && toolName ? ` argTail=${tailShape()}` : '')
       // 正常收尾不是警告——只有断流/卡死才值得在 main.log 里显眼。
       if (outcome === 'terminal') console.log(line)
       else console.warn(line)
@@ -332,7 +376,7 @@ export function isolateAbortSignalForStream(upstream: StreamFn, config: Isolated
           }
 
           const event = outcome.value.value
-          probe.mark(event.type)
+          probe.mark(event.type, event)
           if (event.type === 'toolcall_start') {
             openToolCalls.add(event.contentIndex)
             toolCallStarted = true
@@ -405,7 +449,7 @@ export function isolateAbortSignalForStream(upstream: StreamFn, config: Isolated
         // 而工具本身在 assistant 消息完成前不会执行，所以这里没有副作用问题，只有展示问题。
         const shouldRetry =
           end.retryable
-          && !end.toolCallStarted
+          && (!end.toolCallStarted || config.retryAfterToolCallStart === true)
           && retriesUsed < maxStreamRetries
           && !lifetime.signal.aborted
           && now - firstFailureAt < retryWindowMs
@@ -452,3 +496,5 @@ export function createIsolatedStreamSimple(config: IsolatedStreamOptions = {}): 
 }
 
 export const isolatedStreamSimple = createIsolatedStreamSimple()
+/** 子代理 / 团队成员用：工具参数流到一半断了也重连（见 retryAfterToolCallStart） */
+export const isolatedChildStreamSimple = createIsolatedStreamSimple({ retryAfterToolCallStart: true })

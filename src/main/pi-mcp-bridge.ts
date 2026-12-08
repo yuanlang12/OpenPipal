@@ -19,7 +19,8 @@ import {
   getMcpTools,
   getMcpToolUi,
   resolveMcpToolServerIdentity,
-  type McpToolAccessScope
+  type McpToolAccessScope,
+  type McpToolImage
 } from './mcp-manager'
 import { classifyToolRisk, MCP_PERMISSION_TIMEOUT_MS, requestUserConfirmation } from './pi-security'
 import type { ChatSource } from './agent-runtime/contracts'
@@ -46,6 +47,14 @@ export const MCP_APP_METADATA_MAX_BYTES = 64 * 1024
 export const MCP_APP_ROUTING_VALUE_MAX_BYTES = 16 * 1024
 export const MCP_APP_INLINE_MAX_BYTES = 3 * 1024 * 1024
 const MCP_APP_NOTICE_MAX_ENTRIES = 8
+/**
+ * 沙箱里调用的工具返回的图片，随这一次 mcp_execute 的结果交给模型看。
+ * 上限按一次调用算：张数 + base64 总字节（就是实际发给模型的载荷）。超出的不附，并在结果开头写明。
+ */
+export const MCP_TOOL_IMAGE_MAX_COUNT = 8
+export const MCP_TOOL_IMAGE_MAX_TOTAL_BYTES = 2 * 1024 * 1024
+/** 各家模型接口都收的图片格式；别的（SVG、BMP…）发过去会让整轮请求被拒 */
+const MCP_TOOL_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
 interface McpPayloadTruncation {
   _openpipalTruncated: {
@@ -158,7 +167,77 @@ interface CapturedUiCall {
   structuredContent: any
 }
 
-function textResult(text: string, details?: any): AgentToolResult<any> {
+/** 一次沙箱执行里收到的工具图片：附上的按调用顺序排，没附上的记下原因 */
+interface CapturedToolImages {
+  images: Array<{ type: 'image'; data: string; mimeType: string }>
+  totalBytes: number
+  /** 附上的图来自哪个工具、各几张，顺序与 images 一致 */
+  sources: Array<{ toolName: string; count: number }>
+  skipped: string[]
+  skippedCount: number
+}
+
+function newCapturedToolImages(): CapturedToolImages {
+  return { images: [], totalBytes: 0, sources: [], skipped: [], skippedCount: 0 }
+}
+
+/** 把一次工具调用返回的图片收进来，返回这次实际附上的张数 */
+function captureToolImages(out: CapturedToolImages, toolName: string, images: McpToolImage[]): number {
+  let attached = 0
+  images.forEach((image, index) => {
+    const bytes = image.data.length
+    const reason = !MCP_TOOL_IMAGE_MIME_TYPES.has(image.mimeType)
+      ? `格式是 ${image.mimeType || '未注明'}，只能附 PNG / JPEG / GIF / WebP`
+      : out.images.length >= MCP_TOOL_IMAGE_MAX_COUNT
+        ? `一次调用最多附 ${MCP_TOOL_IMAGE_MAX_COUNT} 张`
+        : out.totalBytes + bytes > MCP_TOOL_IMAGE_MAX_TOTAL_BYTES
+          ? `约 ${Math.ceil(bytes / 1024)} KB，加上它就超过一次调用 ${MCP_TOOL_IMAGE_MAX_TOTAL_BYTES / 1024 / 1024} MB 的附图总量`
+          : ''
+    if (reason) {
+      out.skippedCount++
+      if (out.skipped.length < MCP_APP_NOTICE_MAX_ENTRIES) {
+        out.skipped.push(`${toolName} 的第 ${index + 1} 张（${reason}）`)
+      }
+      return
+    }
+    out.images.push({ type: 'image', data: image.data, mimeType: image.mimeType })
+    out.totalBytes += bytes
+    attached++
+  })
+  if (attached > 0) {
+    const last = out.sources[out.sources.length - 1]
+    if (last?.toolName === toolName) last.count += attached
+    else out.sources.push({ toolName, count: attached })
+  }
+  return attached
+}
+
+/** 写给模型的附图说明：附了几张、各来自哪个工具、哪些没附上以及为什么 */
+function toolImagesNotices(captured: CapturedToolImages): string[] {
+  const notices: string[] = []
+  if (captured.images.length > 0) {
+    let next = 1
+    const ranges = captured.sources.map(({ toolName, count }) => {
+      const range = count === 1 ? `第 ${next} 张` : `第 ${next}–${next + count - 1} 张`
+      next += count
+      return `${range}来自 ${toolName}`
+    })
+    notices.push(`[附图 ${captured.images.length} 张，就在这条结果里，直接看图：${ranges.join('，')}。]`)
+  }
+  if (captured.skippedCount > 0) {
+    const more = captured.skippedCount - captured.skipped.length
+    notices.push(
+      `[有 ${captured.skippedCount} 张图片没附上：${captured.skipped.join('；')}${more > 0 ? `；另有 ${more} 张同样超限` : ''}。要看的话分几次调用。]`
+    )
+  }
+  return notices
+}
+
+function textResult(
+  text: string,
+  details?: any,
+  images: CapturedToolImages['images'] = []
+): AgentToolResult<any> {
   const boundedText = truncateUtf8WithMarker(
     text,
     MCP_FINAL_TOOL_RESULT_MAX_BYTES,
@@ -179,7 +258,7 @@ function textResult(text: string, details?: any): AgentToolResult<any> {
       'MCP code detail'
     )
   }
-  return { content: [{ type: 'text', text: boundedText }], details: boundedDetails }
+  return { content: [{ type: 'text', text: boundedText }, ...images], details: boundedDetails }
 }
 
 function abortError(signal: AbortSignal): Error {
@@ -200,10 +279,12 @@ function throwIfSignalAborted(signal: AbortSignal | undefined): void {
 /**
  * 构建 ToolsApi 桥接：沙箱内 → mcp-manager
  * tools.call 内置安全检查：needs_confirmation/risky 工具会被拒绝
- * 同时捕获 MCP Apps UI 调用到 uiCallsOut,execute() 完成后转为 artifact 事件
+ * 同时捕获 MCP Apps UI 调用到 uiCallsOut,execute() 完成后转为 artifact 事件；
+ * 工具返回的图片收进 imagesOut,execute() 完成后附在工具结果里给模型看
  */
 function buildToolsApi(
   uiCallsOut: CapturedUiCall[],
+  imagesOut: CapturedToolImages,
   noticesOut: string[],
   serverFilter?: string[],
   conversationId?: string,
@@ -396,10 +477,14 @@ function buildToolsApi(
         return textResult
       }
 
-      const result = await callMcpTool(toolName, args, conversationId, signal, scope)
+      const images: McpToolImage[] = []
+      const result = await callMcpTool(toolName, args, conversationId, signal, scope, images)
       throwIfAborted()
-      console.log(`[MCP] sandbox result: ${toolName} (${Buffer.byteLength(result, 'utf8')} bytes)`)
-      return result
+      const attached = captureToolImages(imagesOut, toolName, images)
+      console.log(`[MCP] sandbox result: ${toolName} (${Buffer.byteLength(result, 'utf8')} bytes${images.length > 0 ? `, 图片 ${attached}/${images.length} 张已附` : ''})`)
+      // 沙箱拿到的文字原样不动：代码里常要 JSON 解析它，往里塞说明会把解析弄坏。
+      // 附图说明写在这次 mcp_execute 结果的开头；只有工具一个字都没回时才给一句占位。
+      return result || (images.length > 0 ? `（${toolName} 只返回了图片，共 ${images.length} 张，见本次结果开头的附图说明）` : result)
     }
   }
 }
@@ -413,7 +498,7 @@ function createMcpExecuteTool(
     name: 'mcp_execute',
     label: 'MCP 代码执行',
     executionMode: 'sequential',
-    description: `在 JavaScript 沙箱中执行代码来调用外部工具。把搜索、查看参数、调用的完整流程写在一段代码中，不要多次调用此工具。
+    description: `在 JavaScript 沙箱中执行代码来调用外部工具。一次能做完的流程（搜索、查看参数、调用）写在一段代码里；要先看到上一步的结果（比如工具返回的图片）才能决定下一步时，分几次调用。
 
 API（同步，不需要 await）：
 - tools.search(query, limit?) → [{name, server, description}]
@@ -421,7 +506,7 @@ API（同步，不需要 await）：
 - tools.call(toolName, args, server?) → 结果（自动 JSON 解析）
 - console.log(...) → 输出给你看
 
-示例（一次写完整流程）：
+示例：
 var r = tools.search("docs");
 var desc = tools.describe(r[0].name, r[0].server);
 console.log(desc);
@@ -445,9 +530,11 @@ console.log(data);`,
         throwIfSignalAborted(operationSignal)
         const code = (params as any).code || ''
         const uiCalls: CapturedUiCall[] = []
+        const toolImages = newCapturedToolImages()
         const executionNotices: string[] = []
         const toolsApi = buildToolsApi(
           uiCalls,
+          toolImages,
           executionNotices,
           serverFilter,
           conversationId,
@@ -468,7 +555,7 @@ console.log(data);`,
           }
         })
         throwIfSignalAborted(signal)
-        console.log(`[MCP] mcp_execute 完成，耗时: ${result.elapsedMs}ms，日志: ${result.logs.length} 行${uiCalls.length > 0 ? `，UI calls: ${uiCalls.length}` : ''}`)
+        console.log(`[MCP] mcp_execute 完成，耗时: ${result.elapsedMs}ms，日志: ${result.logs.length} 行${uiCalls.length > 0 ? `，UI calls: ${uiCalls.length}` : ''}${toolImages.images.length + toolImages.skippedCount > 0 ? `，附图: ${toolImages.images.length} 张（${toolImages.totalBytes} bytes），未附: ${toolImages.skippedCount} 张` : ''}`)
 
         // 本次沙箱执行触发的 MCP Apps UI → details.mcpAppInline
         // pi-event-adapter 会把它包装成内联 visualizer 风格事件,挂到当前 mcp_execute 工具消息上
@@ -512,7 +599,7 @@ console.log(data);`,
 
         // Safety/degradation notices come first so the final 160 KiB text cap
         // cannot cut them off behind a large tool log.
-        const output = [...executionNotices, result.logs.join('\n')]
+        const output = [...executionNotices, ...toolImagesNotices(toolImages), result.logs.join('\n')]
           .filter(Boolean)
           .join('\n\n')
         if (result.error) {
@@ -525,7 +612,7 @@ console.log(data);`,
             code,
             elapsedMs: result.elapsedMs,
             ...(mcpAppInline ? { mcpAppInline } : {})
-          })
+          }, toolImages.images)
         }
 
         const baseText = output || '(代码执行完成，无 console.log 输出)'
@@ -539,7 +626,7 @@ console.log(data);`,
           code,
           elapsedMs: result.elapsedMs,
           ...(mcpAppInline ? { mcpAppInline } : {})
-        })
+        }, toolImages.images)
       } finally {
         signal?.removeEventListener('abort', forwardAbort)
       }

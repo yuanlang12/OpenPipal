@@ -13,7 +13,7 @@ interface DcTweaksPanelProps {
  */
 export function DcTweaksPanel({ meta, values, onChange }: DcTweaksPanelProps) {
   const inputCls =
-    'h-6 px-1.5 rounded border border-surface-200 bg-white dark:bg-surface-0 text-[11px] text-surface-700'
+    'h-6 px-1.5 rounded border border-surface-200 bg-white dark:bg-surface-0 text-sw-xs text-surface-700'
 
   const current = (key: string, m: DcPropMeta): any => (key in values ? values[key] : m.default)
 
@@ -26,7 +26,7 @@ export function DcTweaksPanel({ meta, values, onChange }: DcTweaksPanelProps) {
         const val = current(key, m)
         return (
           <label key={key} className="flex items-center gap-1.5 whitespace-nowrap">
-            <span className="text-[10px] font-medium text-surface-500">{key}</span>
+            <span className="text-sw-xs font-medium text-surface-500">{key}</span>
             {m.editor === 'enum' && (
               <select
                 data-testid={`dc-tweak-${key}`}
@@ -57,7 +57,7 @@ export function DcTweaksPanel({ meta, values, onChange }: DcTweaksPanelProps) {
                   value={typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val) ? val : '#000000'}
                   onChange={(e) => onChange(key, e.target.value)}
                 />
-                <span className="text-[10px] text-surface-400 font-mono">{val ?? ''}</span>
+                <span className="text-sw-xs text-surface-400 font-mono">{val ?? ''}</span>
               </span>
             )}
             {(m.editor === 'int' || m.editor === 'float') && (

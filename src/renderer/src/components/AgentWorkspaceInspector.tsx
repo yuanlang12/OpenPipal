@@ -12,7 +12,7 @@
  */
 
 import { useState, useEffect, useCallback } from 'react'
-import { FileText, Brain, ExternalLink, X, Zap, User, Wrench, Clock, Plus } from 'lucide-react'
+import { FileText, Brain, ExternalLink, X, Zap, Wrench, Clock, Plus } from 'lucide-react'
 import { Workspace, useAgentStore } from '../stores/agentStore'
 import { useTaskStore } from '../stores/taskStore'
 import { Markdown } from './shared/Markdown'
@@ -157,7 +157,7 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
 
   if (loading) {
     return (
-      <div className="h-full flex items-center justify-center text-[12px] text-surface-400">
+      <div className="h-full flex items-center justify-center text-sw-sm text-surface-400">
         {translate('agentWorkspace.loading')}
       </div>
     )
@@ -165,7 +165,7 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
 
   if (!workspace) {
     return (
-      <div className="h-full flex items-center justify-center text-[12px] text-surface-400">
+      <div className="h-full flex items-center justify-center text-sw-sm text-surface-400">
         {translate('agentWorkspace.loadError')}
       </div>
     )
@@ -177,12 +177,12 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
     <div className="h-full flex flex-col bg-surface-0 dark:bg-surface-50 border-r border-surface-100">
       {/* 头部：标题 + Finder 按钮 + 关闭按钮 */}
       <div className="shrink-0 flex items-center gap-2 px-3 py-2.5 border-b border-surface-100">
-        <WorkspaceAvatar workspaceId={workspace.meta.id} size={22} className="text-base shrink-0" />
+        <WorkspaceAvatar workspaceId={workspace.meta.id} size={22} className="text-sw-lg shrink-0" />
         <div className="flex-1 min-w-0">
-          <p className="text-[12px] font-semibold text-surface-700 truncate">
+          <p className="text-sw-sm font-semibold text-surface-700 truncate">
             {workspace.meta.name}
           </p>
-          <p className="text-[10px] text-surface-300 font-mono truncate" title={workspace.dir}>
+          <p className="text-sw-xs text-surface-300 font-mono truncate" title={workspace.dir}>
             {workspace.dir?.replace(/^.*\/agents\//, 'agents/') || ''}
           </p>
         </div>
@@ -209,7 +209,7 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
       {/* 文件树 */}
       <div className="shrink-0 border-b border-surface-100 py-1 max-h-64 overflow-y-auto">
         {fileNodes.length === 0 ? (
-          <p className="px-3 py-2 text-[11px] text-surface-300">{translate('agentWorkspace.empty.workspace')}</p>
+          <p className="px-3 py-2 text-sw-xs text-surface-300">{translate('agentWorkspace.empty.workspace')}</p>
         ) : (
           <>
             {fileNodes.filter(f => f.kind === 'agent-md').map(f => (
@@ -220,7 +220,7 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
             ))}
             {fileNodes.some(f => f.kind === 'memory') && (
               <div className="mt-1">
-                <div className="px-3 py-1 flex items-center gap-1.5 text-[10px] text-surface-300 font-medium uppercase tracking-wider">
+                <div className="px-3 py-1 flex items-center gap-1.5 text-sw-xs text-surface-300 font-medium uppercase tracking-wider">
                   <Brain className="w-3 h-3" />
                   memory/
                 </div>
@@ -231,7 +231,7 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
             )}
             {fileNodes.some(f => f.kind === 'skill') && (
               <div className="mt-1">
-                <div className="px-3 py-1 flex items-center gap-1.5 text-[10px] text-surface-300 font-medium uppercase tracking-wider">
+                <div className="px-3 py-1 flex items-center gap-1.5 text-sw-xs text-surface-300 font-medium uppercase tracking-wider">
                   <Zap className="w-3 h-3" />
                   skills/
                 </div>
@@ -242,7 +242,7 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
             )}
             {fileNodes.some(f => f.kind === 'tools') && (
               <div className="mt-1">
-                <div className="px-3 py-1 flex items-center gap-1.5 text-[10px] text-surface-300 font-medium uppercase tracking-wider">
+                <div className="px-3 py-1 flex items-center gap-1.5 text-sw-xs text-surface-300 font-medium uppercase tracking-wider">
                   <Wrench className="w-3 h-3" />
                   tools/
                 </div>
@@ -253,7 +253,7 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
             )}
             {/* Tasks section */}
             <div className="mt-1">
-              <div className="px-3 py-1 flex items-center gap-1.5 text-[10px] text-surface-300 font-medium uppercase tracking-wider">
+              <div className="px-3 py-1 flex items-center gap-1.5 text-sw-xs text-surface-300 font-medium uppercase tracking-wider">
                 <Clock className="w-3 h-3" />
                 <span className="flex-1">tasks/</span>
                 <button
@@ -267,7 +267,7 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
               {tasks.map(task => (
                 <div
                   key={task.id}
-                  className={`w-full flex items-center text-[11px] transition-colors ${
+                  className={`w-full flex items-center text-sw-xs transition-colors ${
                     selectedFile === `tasks/${task.id}`
                       ? 'bg-brand-50 dark:bg-brand-900/20 text-brand-600 dark:text-brand-400'
                       : 'text-surface-500 hover:bg-surface-50'
@@ -292,7 +292,7 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
                 </div>
               ))}
               {tasks.length === 0 && (
-                <p className="pl-6 py-1 text-[10px] text-surface-300 italic">{translate('agentWorkspace.empty.tasks')}</p>
+                <p className="pl-6 py-1 text-sw-xs text-surface-300 italic">{translate('agentWorkspace.empty.tasks')}</p>
               )}
             </div>
           </>
@@ -305,14 +305,14 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
           <>
             <div className="flex items-center gap-1.5 mb-2 pb-2 border-b border-surface-100">
               {selectedNode.kind === 'task' ? <Clock className="w-3 h-3 text-surface-400" /> : <FileText className="w-3 h-3 text-surface-400" />}
-              <span className="text-[11px] font-mono text-surface-500 flex-1 min-w-0 break-all">{selectedNode.kind === 'task' ? selectedNode.name : selectedNode.path}</span>
+              <span className="text-sw-xs font-mono text-surface-500 flex-1 min-w-0 break-all">{selectedNode.kind === 'task' ? selectedNode.name : selectedNode.path}</span>
               {selectedNode.kind === 'task' && (
                 <button
                   onClick={() => {
                     const t = tasks.find(tr => `tasks/${tr.id}` === selectedFile)
                     if (t) { setEditingTask(t); setShowTaskEditor(true) }
                   }}
-                  className="text-[10px] text-brand-500 hover:text-brand-600 transition-colors"
+                  className="text-sw-xs text-brand-500 hover:text-brand-600 transition-colors"
                 >
                   {translate('agentWorkspace.actions.edit')}
                 </button>
@@ -324,9 +324,9 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
               return (
                 <>
                   {declarations.length > 0 && (
-                    <p className="mb-2 text-[11px] font-mono text-surface-400 break-words" data-testid="agent-md-declarations">{declarations.join(' · ')}</p>
+                    <p className="mb-2 text-sw-xs font-mono text-surface-400 break-words" data-testid="agent-md-declarations">{declarations.join(' · ')}</p>
                   )}
-                  <div className="prose-light text-[12px] [&_h1]:text-[14px] [&_h2]:text-[13px] [&_h3]:text-[12px] [&_p]:text-[12px]">
+                  <div className="prose-light text-sw-sm [&_h1]:text-sw-base [&_h2]:text-sw-base [&_h3]:text-sw-sm [&_p]:text-sw-sm">
                     <Markdown content={body} />
                   </div>
                 </>
@@ -334,7 +334,7 @@ export function AgentWorkspaceInspector({ workspaceId, onClose }: Props) {
             })()}
           </>
         ) : (
-          <p className="text-[11px] text-surface-300 text-center py-8">
+          <p className="text-sw-xs text-surface-300 text-center py-8">
             {translate('agentWorkspace.empty.selectFile')}
           </p>
         )}
@@ -363,7 +363,7 @@ function FileTreeItem({ node, selected, onClick, indent }: {
   return (
     <button
       onClick={onClick}
-      className={`w-full flex items-center gap-1.5 px-3 py-1.5 text-[11px] transition-colors text-left ${
+      className={`w-full flex items-center gap-1.5 px-3 py-1.5 text-sw-xs transition-colors text-left ${
         indent ? 'pl-6' : ''
       } ${
         selected

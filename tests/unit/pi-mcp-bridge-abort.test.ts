@@ -113,7 +113,8 @@ describe('mcp_execute cancellation propagation', () => {
       { value: 'x' },
       'mcp-abort-conversation',
       operationSignal,
-      { serverFilter: undefined, serverName: 'test-server', serverBinding: TEST_SERVER_BINDING, modelVisibleOnly: true }
+      { serverFilter: undefined, serverName: 'test-server', serverBinding: TEST_SERVER_BINDING, modelVisibleOnly: true },
+      []
     )
     expect(mocks.executeInQuickJS.mock.calls[0][2]).toMatchObject({
       timeoutMs: MCP_EXECUTION_CPU_TIMEOUT_MS,
@@ -387,7 +388,8 @@ describe('mcp_execute cancellation propagation', () => {
         { id: '1' },
         'scheduler-call-safe',
         expect.any(AbortSignal),
-        { serverFilter: undefined, serverName: 'remote', serverBinding: TEST_SERVER_BINDING, modelVisibleOnly: true }
+        { serverFilter: undefined, serverName: 'remote', serverBinding: TEST_SERVER_BINDING, modelVisibleOnly: true },
+        []
       )
     })
 

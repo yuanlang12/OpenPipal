@@ -1,11 +1,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import {
-  Agent,
-  type AgentHarnessTool,
-  type AgentTool
-} from '@earendil-works/pi-agent-core'
+import { Agent, type AgentTool } from '@earendil-works/pi-agent-core'
+import type { ContextTool } from '../../src/main/execution-env'
 import {
   createModels,
   fauxAssistantMessage,
@@ -26,7 +23,7 @@ describe('pi-core Agent tool bridge', () => {
     const controller = new AbortController()
     let observedContext: typeof context | undefined
     let observedSignal: AbortSignal | undefined
-    const tool: AgentHarnessTool<typeof context> = {
+    const tool: ContextTool<typeof context> = {
       name: 'context_probe',
       label: 'context probe',
       description: 'context probe',

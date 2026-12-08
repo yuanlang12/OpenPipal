@@ -213,3 +213,58 @@ describe('PowerShell / cmd：日常命令不能被误伤', () => {
     })
   }
 })
+
+describe('rm 细分：清理当前文件夹里的临时文件不该弹"高风险"', () => {
+  const quiet = [
+    'rm -f vangogh-town/test-browser.cjs',
+    "rm -f vangogh-town/test-browser.cjs; cat > vangogh-town/TEST-REPORT.md <<'EOF'\n# 记录\n这里提一句 rm -rf / 也只是文件内容\nEOF",
+    'rm -f a.tmp b.tmp && npm test',
+    'rm --force ./build/out.js',
+    // 2026-12-08 主人实测撞到的两种：变量的值一眼看得出，删的就是当前文件夹里它自己刚建的文件
+    'cd ledger && D=demo.json && rm -f $D\nfor x in "35.5 -c 餐饮"; do python3 ledger.py -f $D add $x >/dev/null; done\npython3 ledger.py -f $D summary; rm -f $D',
+    "cd ledger && python3 - <<'EOF'\nimport re, io\np = \"ledger.py\"\nEOF\nD=demo.json; rm -f $D\npython3 ledger.py -f $D summary; rm -f \"${D}\"",
+  ]
+  for (const cmd of quiet) it(`放行：${cmd.split('\n')[0]}`, () => expect(shell(cmd)).toBeNull())
+
+  const ask: Array<[string, string]> = [
+    ['rm -rf package', '删除整个文件夹'],
+    ['cd vangogh-town; tar -xzf three.tgz; mv package/build/three.module.js .; rm -r package', '删除整个文件夹'],
+    ['rm -f /tmp/x', '当前文件夹以外'],
+    ['rm -f ~/notes.md', '当前文件夹以外'],
+    ['rm -f ../other/file', '当前文件夹以外'],
+    ['rm -f "/tmp/x"', '当前文件夹以外'],            // 加一层引号删的还是 /tmp/x
+    ['rm -f *.log', '通配符'],
+    ['rm -f $TARGET', '变量'],
+    ['rm -f "$TARGET"', '变量'],
+    // 变量的值看得出，但指到当前文件夹外面：照旧确认，理由说的是真原因
+    ['D=/tmp/demo-ledger.json && rm -f $D', '当前文件夹以外'],
+    ['D=../x.json; rm -f $D', '当前文件夹以外'],
+    ['D=*.json; rm -f $D', '变量'],
+    // 认不准的赋值一律不认
+    ['D=demo.json; D=/etc/hosts; rm -f $D', '变量'],          // 赋了两次
+    ['D=demo.json; for D in /etc/hosts; do rm -f $D; done', '变量'],
+    ['D=demo.json; read D; rm -f $D', '变量'],
+    ['D=demo.json; export D; rm -f $D', '变量'],
+    ['if true; then D=demo.json; fi; rm -f $D', '变量'],      // 赋值在条件里
+    ['D=demo.json python3 x.py; rm -f $D', '变量'],           // 只对那一条命令生效的写法
+    ['D=$(mktemp); rm -f $D', '变量'],
+    ['HOME=demo.json; rm -f $HOME', '变量'],                  // 环境里本来就有的名字
+    ['D=demo.json; rm -f ${D%.json}', '变量'],
+    ['D=-rf; rm -f $D build', '变量'],                        // 值其实是个选项：展开后是 rm -f -rf build
+  ]
+  for (const [cmd, why] of ask) {
+    it(`要确认：${cmd}`, () => {
+      const verdict = shell(cmd)
+      expect(verdict?.tier).toBe('confirm')
+      expect(verdict?.label).toContain(why)
+      expect(verdict?.label).toContain('删除')   // 卡片靠这两个字判「会删文件」
+    })
+  }
+
+  it('卡片上摆的是触发确认的那一句，看得出值的变量把值也带上', () => {
+    const long = `cd ledger && python3 - <<'EOF'\n${'x = 1\n'.repeat(30)}EOF\nD=/tmp/demo.json; python3 ledger.py -f $D summary; rm -f $D`
+    expect(shell(long)?.quote).toBe('rm -f $D（D=/tmp/demo.json）')
+    expect(shell('npm test; rm -rf build')?.quote).toBe('rm -rf build')
+    expect(shell('rm -f $TARGET')?.quote).toBe('rm -f $TARGET')
+  })
+})

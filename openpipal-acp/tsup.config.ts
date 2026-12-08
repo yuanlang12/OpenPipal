@@ -1,7 +1,8 @@
 import { defineConfig } from 'tsup'
 
 export default defineConfig({
-  entry: ['src/index.ts'],
+  // index = 适配器本体；pal-client = 应用后端用自己的 Pal 时引的那个薄壳（随包带着，见 src/pal-client.ts）
+  entry: ['src/index.ts', 'src/pal-client.ts'],
   format: ['esm'],
   target: 'node20',
   outDir: 'dist',

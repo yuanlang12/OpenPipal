@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "my-app",
+  "version": "0.1.0",
+  "description": "我的清单：记下要做的事，勾掉做完的"
+}

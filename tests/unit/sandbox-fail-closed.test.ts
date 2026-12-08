@@ -1,6 +1,5 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { NodeExecutionEnv } from '@earendil-works/pi-agent-core/node'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -32,9 +31,9 @@ describe('sandbox wrapper failure is fail-closed', () => {
     await sandbox.resetSandbox()
   })
 
-  it('does not call the public execution backend when strict wrapping fails', async () => {
+  it('spawns nothing when strict wrapping fails', async () => {
     mocks.wrapWithSandbox.mockRejectedValueOnce(new Error('synthetic SRT failure'))
-    const baseExec = vi.spyOn(NodeExecutionEnv.prototype, 'exec')
+    const baseExec = vi.spyOn(OpenPipalNodeExecutionEnv.prototype as unknown as { spawnBounded: () => unknown }, 'spawnBounded')
     const env = new OpenPipalNodeExecutionEnv(process.cwd())
     try {
       const result = await env.exec('printf should-not-run')

@@ -1,8 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Eye, EyeOff, Check, AlertCircle, Mic, Play, Loader2 } from 'lucide-react'
+import { Eye, EyeOff, Check, AlertCircle, Play, Loader2 } from 'lucide-react'
 import { AudioEngine } from '../services/audio-engine'
 import { useTranslation } from 'react-i18next'
 import { toDisplayError, renderDisplayError, type DisplayError } from '../utils/mainError'
+import { Button, IconButton, PageHeader } from './ui'
+import { SettingGroup, SettingRow } from './settingsControls'
+import { OPTIONAL_VOICE_PRESETS } from '../../../shared/optional-voice-presets'
 
 // 音色清单 + 风格描述。gaOnly = 仅 gpt-realtime(GA)支持(preview 模型选了会被拒)。
 const VOICE_META: Record<string, { label: string; descriptionKey: string; gaOnly?: boolean }> = {
@@ -65,7 +68,7 @@ const PROVIDER_PRESETS: Record<
     baseUrl: 'wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue',
     modelPlaceholder: '1.2.6.0',
     voices: DOUBAO_VOICE_LIST
-  }
+  },
 }
 
 type PreviewError =
@@ -73,7 +76,7 @@ type PreviewError =
   | { kind: 'generic'; detail: DisplayError }
 
 export function VoiceSettings() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [provider, setProvider] = useState('openai')
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
@@ -142,7 +145,7 @@ export function VoiceSettings() {
 
   const handleProviderChange = (p: string): void => {
     setProvider(p)
-    const preset = PROVIDER_PRESETS[p]
+    const preset = PROVIDER_PRESETS[p] || OPTIONAL_VOICE_PRESETS[p]
     // 切换 provider = 换服务 = 换端点, 重置为目标默认端点(跨服务 URL 不通用)
     if (preset) setBaseUrl(preset.baseUrl)
     // 重置音色到目标 provider 合法的默认值(如从 OpenAI 'alloy' 切豆包 → 回退到豆包音色, 防 InvalidSpeaker)
@@ -185,274 +188,255 @@ export function VoiceSettings() {
     setTimeout(() => setSaveStatus('idle'), 2000)
   }
 
-  const preset = PROVIDER_PRESETS[provider] || PROVIDER_PRESETS.openai
+  // 默认之外的服务（见 shared/optional-voice-presets.ts）：模型固定、没有可选音色 → 只留地址和 Key
+  const optionalPreset = OPTIONAL_VOICE_PRESETS[provider]
+  const isKeyOnly = !!optionalPreset
+  const preset = PROVIDER_PRESETS[provider] || optionalPreset || PROVIDER_PRESETS.openai
   const isDoubao = provider === 'doubao'
+  const lang = (i18n.resolvedLanguage || i18n.language).startsWith('en') ? 'en' : 'zh'
   // 豆包只展示其 4 个音色; OpenAI/Azure 沿用全量列表(含 gaOnly marin/cedar)
   const voiceList = isDoubao ? DOUBAO_VOICE_LIST : VOICE_LIST
 
+  const keyPlaceholder = provider === 'azure'
+    ? t('settings.voice.azureKeyPlaceholder')
+    : isDoubao
+      ? t('settings.voice.doubaoKeyPlaceholder')
+      : optionalPreset
+        ? optionalPreset.keyPlaceholder[lang]
+        : 'sk-...'
+
   return (
-    <div className="space-y-4" data-testid="voice-settings">
-      {/* Header */}
-      <div className="flex items-center gap-2 pb-2 border-b border-surface-100">
-        <Mic className="w-4 h-4 text-brand-500" />
-        <h3 className="text-[13px] font-semibold text-surface-700">
-          {t('settings.voice.title')}
-        </h3>
-      </div>
+    <div data-testid="voice-settings">
+      <PageHeader title={t('settings.voice.title')} subtitle={t('settings.voice.description')} />
 
-      <p className="text-[11px] text-surface-400 leading-relaxed">
-        {t('settings.voice.description')}
-      </p>
+      <div className="space-y-6">
+        {/* 连接：服务商 / 地址 / Key / 模型 */}
+        <SettingGroup>
+          <SettingRow label={t('settings.voice.providerLabel')}>
+            <select
+              value={provider}
+              onChange={(e) => handleProviderChange(e.target.value)}
+              className="op-input w-auto max-w-full"
+              data-testid="voice-provider-select"
+            >
+              {Object.entries(PROVIDER_PRESETS).map(([key, p]) => (
+                <option key={key} value={key}>
+                  {t(p.nameKey)}
+                </option>
+              ))}
+              {Object.entries(OPTIONAL_VOICE_PRESETS).map(([key, p]) => (
+                <option key={key} value={key}>
+                  {p.name[lang]}
+                </option>
+              ))}
+            </select>
+          </SettingRow>
 
-      {/* Provider 选择 */}
-      <div>
-        <label className="block text-[11px] font-medium text-surface-500 mb-1.5">
-          {t('settings.voice.providerLabel')}
-        </label>
-        <select
-          value={provider}
-          onChange={(e) => handleProviderChange(e.target.value)}
-          className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-surface-0 dark:bg-surface-50 text-surface-700 focus:outline-none focus:border-brand-500"
-          data-testid="voice-provider-select"
-        >
-          {Object.entries(PROVIDER_PRESETS).map(([key, p]) => (
-            <option key={key} value={key}>
-              {t(p.nameKey)}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      {/* Endpoint URL */}
-      <div>
-        <label className="block text-[11px] font-medium text-surface-500 mb-1.5">
-          {provider === 'azure' ? t('settings.voice.azureEndpointLabel') : t('settings.voice.apiUrlLabel')}
-        </label>
-        <input
-          type="text"
-          value={baseUrl}
-          onChange={(e) => setBaseUrl(e.target.value)}
-          placeholder={preset.baseUrl}
-          className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-surface-0 dark:bg-surface-50 text-surface-700 focus:outline-none focus:border-brand-500 font-mono"
-          data-testid="voice-baseurl-input"
-        />
-        {provider === 'azure' && (
-          <p className="text-[10px] text-surface-400 mt-1">
-            {t('settings.voice.azureEndpointHelp')}
-          </p>
-        )}
-      </div>
-
-      {/* API Key */}
-      <div>
-        <label className="block text-[11px] font-medium text-surface-500 mb-1.5">
-          {t('settings.voice.apiKeyLabel')}
-        </label>
-        <div className="relative">
-          <input
-            type={showKey ? 'text' : 'password'}
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder={provider === 'azure'
-              ? t('settings.voice.azureKeyPlaceholder')
-              : isDoubao
-                ? t('settings.voice.doubaoKeyPlaceholder')
-                : 'sk-...'}
-            className="w-full px-3 py-1.5 pr-8 text-[12px] rounded-md border border-surface-200 bg-surface-0 dark:bg-surface-50 text-surface-700 focus:outline-none focus:border-brand-500 font-mono"
-            data-testid="voice-apikey-input"
-          />
-          <button
-            type="button"
-            onClick={() => setShowKey((v) => !v)}
-            className="absolute right-2 top-1/2 -translate-y-1/2 text-surface-400 hover:text-surface-600"
-            title={showKey ? t('settings.voice.hideApiKey') : t('settings.voice.showApiKey')}
+          {/* Endpoint URL */}
+          <SettingRow
+            stacked
+            label={provider === 'azure' ? t('settings.voice.azureEndpointLabel') : t('settings.voice.apiUrlLabel')}
+            description={provider === 'azure' ? t('settings.voice.azureEndpointHelp') : undefined}
           >
-            {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-          </button>
-        </div>
-      </div>
-
-      {/* App ID（豆包全双工握手需 X-Api-App-Id + X-Api-Key 两者；复用 deployment 字段承载） */}
-      {isDoubao && (
-        <div>
-          <label className="block text-[11px] font-medium text-surface-500 mb-1.5">
-            {t('settings.voice.appIdLabel')}
-          </label>
-          <input
-            type="text"
-            value={deployment}
-            onChange={(e) => setDeployment(e.target.value)}
-            placeholder={t('settings.voice.appIdPlaceholder')}
-            className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-surface-0 dark:bg-surface-50 text-surface-700 focus:outline-none focus:border-brand-500 font-mono"
-            data-testid="voice-appid-input"
-          />
-        </div>
-      )}
-
-      {/* Model / Deployment —— 豆包 model 固定 1.2.6.0, 不展示 */}
-      {!isDoubao && (
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label className="block text-[11px] font-medium text-surface-500 mb-1.5">
-            {provider === 'azure' ? t('settings.voice.azureModelLabel') : t('settings.voice.modelLabel')}
-          </label>
-          <input
-            type="text"
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            placeholder={preset.modelPlaceholder}
-            className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-surface-0 dark:bg-surface-50 text-surface-700 focus:outline-none focus:border-brand-500 font-mono"
-            data-testid="voice-model-input"
-          />
-        </div>
-        {provider === 'azure' && (
-          <div>
-            <label className="block text-[11px] font-medium text-surface-500 mb-1.5">
-              {t('settings.voice.deploymentLabel')}
-            </label>
             <input
               type="text"
-              value={deployment}
-              onChange={(e) => setDeployment(e.target.value)}
-              placeholder={t('settings.voice.deploymentPlaceholder')}
-              className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-surface-0 dark:bg-surface-50 text-surface-700 focus:outline-none focus:border-brand-500 font-mono"
-              data-testid="voice-deployment-input"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder={preset.baseUrl}
+              className="op-input font-mono"
+              data-testid="voice-baseurl-input"
             />
-          </div>
-        )}
-      </div>
-      )}
+          </SettingRow>
 
-      {/* api-version (Azure only) */}
-      {provider === 'azure' && (
+          {/* API Key */}
+          <SettingRow stacked label={t('settings.voice.apiKeyLabel')}>
+            <div className="relative">
+              <input
+                type={showKey ? 'text' : 'password'}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={keyPlaceholder}
+                className="op-input pr-9 font-mono"
+                data-testid="voice-apikey-input"
+              />
+              <IconButton
+                size="sm"
+                onClick={() => setShowKey((v) => !v)}
+                label={showKey ? t('settings.voice.hideApiKey') : t('settings.voice.showApiKey')}
+                icon={showKey ? <EyeOff /> : <Eye />}
+                className="absolute right-1 top-1/2 -translate-y-1/2"
+              />
+            </div>
+          </SettingRow>
+
+          {/* App ID（豆包全双工握手需 X-Api-App-Id + X-Api-Key 两者；复用 deployment 字段承载） */}
+          {isDoubao && (
+            <SettingRow stacked label={t('settings.voice.appIdLabel')}>
+              <input
+                type="text"
+                value={deployment}
+                onChange={(e) => setDeployment(e.target.value)}
+                placeholder={t('settings.voice.appIdPlaceholder')}
+                className="op-input font-mono"
+                data-testid="voice-appid-input"
+              />
+            </SettingRow>
+          )}
+
+          {/* Model / Deployment —— 豆包 model 固定 1.2.6.0, 不展示 */}
+          {!isDoubao && !isKeyOnly && (
+            <SettingRow stacked label={provider === 'azure' ? t('settings.voice.azureModelLabel') : t('settings.voice.modelLabel')}>
+              <input
+                type="text"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder={preset.modelPlaceholder}
+                className="op-input font-mono"
+                data-testid="voice-model-input"
+              />
+            </SettingRow>
+          )}
+          {!isDoubao && !isKeyOnly && provider === 'azure' && (
+            <SettingRow stacked label={t('settings.voice.deploymentLabel')}>
+              <input
+                type="text"
+                value={deployment}
+                onChange={(e) => setDeployment(e.target.value)}
+                placeholder={t('settings.voice.deploymentPlaceholder')}
+                className="op-input font-mono"
+                data-testid="voice-deployment-input"
+              />
+            </SettingRow>
+          )}
+
+          {/* api-version (Azure only) */}
+          {provider === 'azure' && (
+            <SettingRow stacked label={t('settings.voice.apiVersionLabel')}>
+              <input
+                type="text"
+                value={apiVersion}
+                onChange={(e) => setApiVersion(e.target.value)}
+                placeholder="2025-04-01-preview"
+                className="op-input font-mono"
+                data-testid="voice-apiversion-input"
+              />
+            </SettingRow>
+          )}
+        </SettingGroup>
+
+        {/* Voice 风格 —— 卡片网格 + 逐个试听 */}
+        {!isKeyOnly && (
+          <SettingGroup
+            plain
+            title={<>{t('settings.voice.style.label')} <span className="font-normal">{t('settings.voice.style.hint')}</span></>}
+          >
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(180px,100%),1fr))] gap-2" data-testid="voice-card-grid">
+              {voiceList.map((v) => {
+                const meta = VOICE_META[v]
+                const selected = voice === v
+                const isPreviewing = previewing === v
+                // 豆包试听走的是 OpenAI provider 接口, 暂不支持 → 禁用, 直接通话即可听
+                const canPreview = !!apiKey && !!baseUrl && !previewing && !isDoubao
+                return (
+                  <div
+                    key={v}
+                    data-testid={`voice-card-${v}`}
+                    data-selected={selected}
+                    className={`flex items-center gap-2 rounded-lg border bg-surface-primary px-3 py-2.5 transition-colors duration-fast ease-smooth ${
+                      selected
+                        ? 'border-brand-500'
+                        : 'border-border hover:border-border-heavy'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setVoice(v)}
+                      className="min-w-0 flex-1 rounded-sm text-left focus-visible:outline-none focus-visible:shadow-[var(--op-focus-ring)]"
+                      data-testid={`voice-select-${v}`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="min-w-0 break-words text-sw-base font-medium text-ink-primary">
+                          {meta.label}
+                        </span>
+                        {selected && <Check className="h-3.5 w-3.5 shrink-0 text-brand-500" />}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-start gap-1">
+                        <span className="min-w-0 break-words text-sw-sm text-ink-secondary">
+                          {t(meta.descriptionKey)}
+                        </span>
+                        {meta.gaOnly && (
+                          <span className="shrink-0 rounded-sm bg-warning-bg px-1 py-0.5 text-sw-xs text-warning">
+                            {t('settings.voice.style.realtimeRequired')}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                    <IconButton
+                      onClick={() => handlePreview(v)}
+                      disabled={!canPreview}
+                      label={canPreview
+                        ? t('settings.voice.style.preview')
+                        : isDoubao
+                          ? t('settings.voice.style.previewDoubaoUnavailable')
+                          : t('settings.voice.style.previewNeedsCredentials')}
+                      icon={isPreviewing ? <Loader2 className="animate-spin" /> : <Play />}
+                      data-testid={`voice-preview-${v}`}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+            {previewError && (
+              <p className="mt-2 flex items-start gap-1 text-sw-sm text-danger" data-testid="voice-preview-error">
+                <AlertCircle className="mt-px h-3.5 w-3.5 shrink-0" />
+                <span className="min-w-0 break-words">
+                  {previewError.kind === 'realtimeOnly'
+                    ? t('settings.voice.errors.previewRealtimeOnly', {
+                        label: previewError.label,
+                        error: renderDisplayError(t, previewError.detail),
+                      })
+                    : renderDisplayError(t, previewError.detail)}
+                </span>
+              </p>
+            )}
+          </SettingGroup>
+        )}
+
+        {/* 测试连接 + 保存：主操作在右 */}
         <div>
-          <label className="block text-[11px] font-medium text-surface-500 mb-1.5">
-            {t('settings.voice.apiVersionLabel')}
-          </label>
-          <input
-            type="text"
-            value={apiVersion}
-            onChange={(e) => setApiVersion(e.target.value)}
-            placeholder="2025-04-01-preview"
-            className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-surface-0 dark:bg-surface-50 text-surface-700 focus:outline-none focus:border-brand-500 font-mono"
-            data-testid="voice-apiversion-input"
-          />
-        </div>
-      )}
-
-      {/* Voice 风格 —— 卡片网格 + 逐个试听 */}
-      <div>
-        <label className="block text-[11px] font-medium text-surface-500 mb-1.5">
-          {t('settings.voice.style.label')} <span className="text-surface-300">{t('settings.voice.style.hint')}</span>
-        </label>
-        <div className="grid grid-cols-2 gap-2" data-testid="voice-card-grid">
-          {voiceList.map((v) => {
-            const meta = VOICE_META[v]
-            const selected = voice === v
-            const isPreviewing = previewing === v
-            // 豆包试听走的是 OpenAI provider 接口, 暂不支持 → 禁用, 直接通话即可听
-            const canPreview = !!apiKey && !!baseUrl && !previewing && !isDoubao
-            return (
-              <div
-                key={v}
-                data-testid={`voice-card-${v}`}
-                data-selected={selected}
-                className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border transition-colors ${
-                  selected
-                    ? 'border-brand-500 bg-brand-50/60 dark:bg-brand-900/20'
-                    : 'border-surface-200 hover:border-surface-300'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => setVoice(v)}
-                  className="flex-1 min-w-0 text-left"
-                  data-testid={`voice-select-${v}`}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[12px] font-medium text-surface-700 min-w-0 break-words">
-                      {meta.label}
-                    </span>
-                    {selected && <Check className="w-3 h-3 text-brand-500 shrink-0" />}
-                  </div>
-                  <div className="mt-0.5 flex items-start gap-1 flex-wrap">
-                    <span className="text-[10px] text-surface-400 min-w-0 break-words leading-tight">
-                      {t(meta.descriptionKey)}
-                    </span>
-                    {meta.gaOnly && (
-                      <span className="text-[9px] px-1 py-0.5 rounded bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 shrink-0">
-                        {t('settings.voice.style.realtimeRequired')}
-                      </span>
-                    )}
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handlePreview(v)}
-                  disabled={!canPreview}
-                  title={canPreview
-                    ? t('settings.voice.style.preview')
-                    : isDoubao
-                      ? t('settings.voice.style.previewDoubaoUnavailable')
-                      : t('settings.voice.style.previewNeedsCredentials')}
-                  className="shrink-0 w-7 h-7 flex items-center justify-center rounded-md border border-surface-200 text-surface-500 hover:bg-surface-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                  data-testid={`voice-preview-${v}`}
-                >
-                  {isPreviewing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            )
-          })}
-        </div>
-        {previewError && (
-          <p className="mt-1.5 text-[10px] text-rose-600 dark:text-rose-400 flex items-start gap-1" data-testid="voice-preview-error">
-            <AlertCircle className="w-3 h-3 shrink-0 mt-px" />
-            <span className="min-w-0 break-words">
-              {previewError.kind === 'realtimeOnly'
-                ? t('settings.voice.errors.previewRealtimeOnly', {
-                    label: previewError.label,
-                    error: renderDisplayError(t, previewError.detail),
-                  })
-                : renderDisplayError(t, previewError.detail)}
-            </span>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {connectionStatus === 'success' && (
+              <span className="mr-auto flex items-center gap-1 text-sw-sm text-success">
+                <Check className="h-3.5 w-3.5" /> {t('settings.voice.status.connectionSuccess')}
+              </span>
+            )}
+            {connectionStatus === 'error' && (
+              <span className="mr-auto flex min-w-0 flex-1 basis-60 items-start gap-1 break-words text-sw-sm text-danger" title={renderDisplayError(t, connectionFailure)}>
+                <AlertCircle className="mt-px h-3.5 w-3.5 shrink-0" /> {renderDisplayError(t, connectionFailure)}
+              </span>
+            )}
+            <Button
+              onClick={handleTest}
+              disabled={connectionStatus === 'testing' || !apiKey || !baseUrl}
+              loading={connectionStatus === 'testing'}
+              data-testid="voice-test-btn"
+            >
+              {connectionStatus === 'testing' ? t('settings.voice.actions.testing') : t('settings.voice.actions.testConnection')}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={handleSave}
+              disabled={!apiKey || !baseUrl}
+              data-testid="voice-save-btn"
+            >
+              {saveStatus === 'saved' ? t('settings.voice.actions.saved') : t('settings.voice.actions.save')}
+            </Button>
+          </div>
+          <p className="mt-3 text-sw-sm text-ink-tertiary">
+            {t('settings.voice.savedHint')}
           </p>
-        )}
+        </div>
       </div>
-
-      {/* 测试连接 + 保存 */}
-      <div className="flex items-center gap-2 pt-2 flex-wrap">
-        <button
-          onClick={handleTest}
-          disabled={connectionStatus === 'testing' || !apiKey || !baseUrl}
-          className="px-3 py-1.5 text-[12px] font-medium rounded-md border border-surface-200 text-surface-600 hover:bg-surface-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-          data-testid="voice-test-btn"
-        >
-          {connectionStatus === 'testing' ? t('settings.voice.actions.testing') : t('settings.voice.actions.testConnection')}
-        </button>
-        <button
-          onClick={handleSave}
-          disabled={!apiKey || !baseUrl}
-          className="px-3 py-1.5 text-[12px] font-medium rounded-md bg-brand-500 text-ink-on-accent hover:bg-brand-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-          data-testid="voice-save-btn"
-        >
-          {saveStatus === 'saved' ? t('settings.voice.actions.saved') : t('settings.voice.actions.save')}
-        </button>
-
-        {connectionStatus === 'success' && (
-          <span className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-            <Check className="w-3 h-3" /> {t('settings.voice.status.connectionSuccess')}
-          </span>
-        )}
-        {connectionStatus === 'error' && (
-          <span className="text-[11px] text-rose-600 dark:text-rose-400 flex items-start gap-1 flex-1 min-w-0 break-words" title={renderDisplayError(t, connectionFailure)}>
-            <AlertCircle className="w-3 h-3 shrink-0 mt-px" /> {renderDisplayError(t, connectionFailure)}
-          </span>
-        )}
-      </div>
-
-      <p className="text-[10px] text-surface-300 pt-2 border-t border-surface-100">
-        {t('settings.voice.savedHint')}
-      </p>
     </div>
   )
 }

@@ -99,6 +99,8 @@ export type ChatMessageKind =
   | 'runtime-context' // 本轮 prompt 附带的易变上下文快照（时间/前台应用/产物清单），UI 隐藏、AI 回放时原样读取——落盘副本与实发字节一致是前缀缓存命中的前提
   | 'inject-notice' // 消息插队的 turn 边界通知（"已引导对话" / "已加入跟单队列"），左对齐细灰字，不发给 AI
   | 'peer-message'  // 另一条对话经 conversations 工具发来的消息：当用户消息渲染（inferMessageKind 归成 user），气泡上方标来源
+  | 'thread-brief'  // 团队任务里组长交来的话（shared/team-thread.ts）：同 peer-message，当用户消息渲染
+  | 'thread-report' // 团队主对话里任务发回的汇报：同上
 
 /** 规则的跨进程形状只在 shared 定义一次；渲染层沿用 HookNoticePayload 这个名字 */
 export type { HookNotice as HookNoticePayload, HookEntry, HookSource } from '../../../shared/hook-contract'
@@ -134,6 +136,10 @@ export interface ChatMessage {
   /** 模型真正发出的工具入参；toolArgs 被 UI 卡片复用为展示数据时，跨轮回放优先使用此字段。 */
   modelToolArgs?: string
   toolArgs?: string
+  /** 工具是否失败（Agent 循环的判定）；没有这个字段的旧消息仍按文字判断 */
+  toolIsError?: boolean
+  /** edit 的改动对比（`+`/`-`/` ` 开头、带行号的行） */
+  toolDiff?: string
   askQuestion?: string
   askOptions?: { label: string; value: string }[]
   askFields?: { label: string; placeholder?: string; type?: string; options?: string[]; required?: boolean }[]

@@ -85,7 +85,7 @@ npm install -g openpipal-acp
 - v2 支持 `session/list`、`session/resume`（含 `replayFrom: {"type":"start"}`）、`session/close` 和 `session/delete`
 - 内置角色在 v2 中通过 `session/set_config_option` 暴露为 `category: "mode"` 的配置项
 
-- v2 的 `session/list` 支持分页：每页 50 条，游标是 keyset（按 updatedAt 降序 + id 破平），翻页期间有会话被删或被顶上去也不漏不重
+- v2 的 `session/list` 支持分页：每页 50 条，游标是 keyset（按 createdAt 降序 + id 破平），翻页期间有会话被删或被顶上去也不漏不重
 - v2 下 create_artifact / create_visualizer 的正文走 `tool_call_content_chunk` 追加到那次工具调用上（编辑器里能看着产物被写出来）；v1 没有这个通道，仍走 `_meta` 透传
 
 v2 仍是 Draft，升级 SDK 时应重新运行 `npm run test:protocol`，确认草案没有发生不兼容变化。
@@ -120,6 +120,7 @@ require('acp').setup({
 5. **`/goal` —— 设个目标让它自己跑完**：`/goal <要达成什么>` 之后，**每一轮结束桌面端都会用一个判官模型读目标和最近对话，判"到了没"；没到就自动再跑一轮**，直到判定完成或撞上限（8 轮，与 Claude Code Stop hook 的 BLOCK_CAP 对齐）。`/goal show` 看进度，`/goal clear` 清掉。目标达成或撞上限时编辑器里会收到一句结论。三条安全闸：判官出错一律放过（不许把对话卡死）、连续 3 轮判否强停、`ask_user` 永远打断循环
 6. **斜杠命令**：本会话可用的技能会报成编辑器的斜杠命令（`available_commands_update`）。点一下 `/技能名 补充说明`，适配器把它翻成 OpenPipal 自己的强调格式 `<skill-request>技能名</skill-request>`——和在桌面端打 `@技能名` 是同一件事，不是"发了段带斜杠的文本"。换人格后命令列表会跟着换（自定义 Agent 只带它自己的技能）
 7. 人格被外部改动（你在桌面端 / 浏览器插件里动了同一条空会话）时，**编辑器立刻跟上**：适配器启动时就跟桌面端接了一条常驻推送通道，桌面端一改就喊一声，v1 发 `current_mode_update`，v2 发 `config_option_update`，不用等你在编辑器里再说话。通道断了会退避重连；就算一直连不上也不影响正确性——每轮开跑前还有一次对账兜底，所以**任何情况下都不会拿错人格去跑**，最坏只是标签晚一点更正
+8. **思考深度（含关闭思考）**：默认开着、低档。两种设法——建会话时带 `session/new` 的 `_meta: { "openpipal.io/thinkingLevel": "off" | "low" | "medium" | "high" }`（值不合法直接报 `-32602`，不会建出半截会话）；或者在编辑器的配置选择器里改 `openpipal.thinking`（`category: "thought_level"`，v1/v2 都是 `session/set_config_option`，随时能改，不像人格那样开聊后锁定）。可选值跟着会话用的模型走，和桌面输入框的滑杆一样：关得掉思考的模型最前面有 `off`（关闭思考）；有档位的给 `low` / `medium` / `high`（个别模型还有 `max`），只能开关的模型是 `off` / `on` 两项；思考关不掉的模型（GLM-5.3、grok-4 系）没有 `off`；既不能关也调不了档的模型这一项不出现。关掉后再选任一档位会自动重新打开思考。带了 `_meta` 的话，`session/new` 的响应里会有同名 `_meta["openpipal.io/thinkingLevel"] = { requested, applied, levels, reason? }`：`applied` 是实际生效的值（这一项不出现时为 `null`），没按要求设上时 `reason` 写明原因——会话照建，不报错。存在会话配置里，桌面端改了编辑器会跟上。OpenAI Responses 模型的请求里顶层 `reasoning.effort` 固定是 `medium`，真正生效的档位在 `input` 里的 `configuration_update`（日志 `[Thinking]` 行两样都打）
 5. 像在 OpenPipal 桌面端一样发消息、调用工具
 
 ## 权限确认
@@ -214,13 +215,20 @@ stdio 是 ACP 默认（McpServer 无 `type` 字段），http / sse 通过 `mcpCa
 
 ACP v2 使用新的 capability 结构：`capabilities.session.mcp.stdio/http` 都是对象型 support marker，不再使用 v1 的布尔字段。
 
+### 工具返回的图片
+
+MCP 工具返回的 `image` 块（截图、预览图）会附在那次 `mcp_execute` 的结果里交给模型，结果开头有一句「附图 N 张，第几张来自哪个工具」。沙箱代码里 `tools.call` 拿到的仍然只有文字部分（JSON 照常自动解析）。
+
+- 一次 `mcp_execute` 最多附 8 张、合计 2 MB，只收 PNG / JPEG / GIF / WebP；超出的不附，但结果里会写明哪张、为什么没附——不会悄悄丢掉
+- 模型不支持看图时，图会换成一句"这里有图但模型看不了"的占位
+- 图只在当轮可见：历史记录里只存文字，之后的轮次要再看图得重新调工具
+
 ### 部分失败行为
 
 单个 MCP server 连接失败 ≠ session 创建失败。失败信息写到 stderr，session 仍可用——只是缺那个 server 的工具。返回值结构：`{ registered: [{name, toolCount}], failed: [{name, error}] }`。
 
 ## 已知限制
 
-- `/role/switch` 是 OpenPipal 全局态——多个 ACP 客户端同时切换会互相影响
 - 人格（内置角色 / 自定义 Agent）在会话发出第一条消息后锁定，中途换人要新开 thread——这与桌面端一致，不是 ACP 的限制
 - Visualizer / Artifact / questions_v2 等 OpenPipal 特色 UI 在外部编辑器中以 markdown summary 显示，完整体验仅在桌面端
 - ACP v2 仍是官方 Draft，默认关闭；发布前必须重新验证 Zed 当前版本和官方 SDK

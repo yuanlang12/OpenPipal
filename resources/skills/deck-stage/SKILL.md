@@ -1,6 +1,6 @@
 ---
 name: deck-stage
-description: 用 deck-stage 预制舞台做幻灯片——页元素契约、逐页入场动画门控（data-deck-active）、跳过页、演讲备注、导航与页内脚本接口、打印/PPTX/交接包导出时到底发生什么。凡是要产出 deck/幻灯片/演示稿/汇报材料/pitch，或要改一份已有 deck 的页序、动画、备注、侧栏、导出行为，动手前必读。DC 文件格式本身（骨架、模板语法、样式规则）见 dc-authoring 技能。
+description: 用 deck-stage 预制舞台做幻灯片：页元素契约、逐页入场动画、演讲备注、导航、打印 / PPTX / 交接包导出的真实行为。要产出 deck / 幻灯片 / 演示稿 / 汇报材料 / pitch，或要改已有 deck 的页序、动画、备注、导出行为，动手前必读。DC 文件格式本身见 dc-authoring。
 ---
 
 # deck-stage：幻灯舞台

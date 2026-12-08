@@ -68,6 +68,28 @@ describe('PiEventAdapter · questions_v2 流式', () => {
     expect([...ids][0]).toMatch(/^streaming-/)
   })
 
+  it('一道题一个顶层字段、服务端一个值发一块（顶层的对象整个写完才发）：题目一道道到，不是最后一起到', () => {
+    const adapter = new PiEventAdapter()
+    const out: any[] = []
+    const feed = (delta: string): void => { out.push(...adapter.adapt({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_delta', delta } } as any)) }
+    out.push(...adapter.adapt({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, partial: { content: [{ name: 'questions_v2' }] } }
+    } as any))
+    feed(`{"title":${JSON.stringify(FINAL.title)}`)
+    const countsAfterEachValue: number[] = []
+    FINAL.questions.forEach((question, index) => {
+      feed(`,"q${index + 1}":${JSON.stringify(question)}`)
+      const deltas = out.filter(e => e.type === 'questions_v2_delta')
+      countsAfterEachValue.push(deltas[deltas.length - 1].questions.length)
+    })
+    feed('}')
+    expect(countsAfterEachValue).toEqual([1, 2, 3, 4])
+    const last = out.filter(e => e.type === 'questions_v2_delta').pop()
+    expect(last.title).toBe(FINAL.title)
+    expect(last.questions.map((q: any) => q.id)).toEqual(['goal', 'palette', 'radius', 'notes'])
+  })
+
   it('终态语义不变：tool_execution_end 仍发出权威 questions_v2（loop break 依据）', () => {
     const adapter = new PiEventAdapter()
     const events = drive(adapter, 8)

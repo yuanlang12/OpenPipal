@@ -200,10 +200,9 @@ export async function runTask(ctx: HeadlessApp, opts: RunTaskOptions): Promise<T
           ? {
               goal: {
                 text: opts.goal,
-                maxTurns: 8,        // 对齐 GOAL_MAX_TURNS / Claude Code Stop hook 的 BLOCK_CAP
+                maxTurns: 3,        // 对齐 GOAL_MAX_TURNS（以前写 8，但循环里连续 3 次没达成就停，实际一直是 3）
                 turnsUsed: 0,
                 status: 'active',
-                consecutiveBlocks: 0,
                 createdAt: Date.now()
               }
             }

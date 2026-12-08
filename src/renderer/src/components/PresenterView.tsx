@@ -60,7 +60,7 @@ export function PresenterView() {
     >
       {/* 标题栏（可拖动）+ 关闭按钮 */}
       <div className="h-9 shrink-0 flex items-center justify-between px-3 border-b border-stone-100 bg-stone-50">
-        <span className="min-w-0 truncate text-[13px] font-medium text-stone-700">{displayTitle}</span>
+        <span className="min-w-0 truncate text-sw-base font-medium text-stone-700">{displayTitle}</span>
         <button
           onClick={handleClose}
           className="shrink-0 p-1 rounded-md text-stone-400 hover:text-stone-700 hover:bg-stone-200 transition-colors"
@@ -84,7 +84,7 @@ export function PresenterView() {
             title={displayTitle}
           />
         ) : (
-          <div className="h-full flex items-center justify-center text-stone-400 text-sm">
+          <div className="h-full flex items-center justify-center text-stone-400 text-sw-base">
             {t('artifacts.presenter.waiting')}
           </div>
         )}

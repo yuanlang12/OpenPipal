@@ -73,7 +73,7 @@ const THINK = '用户问 Claude 最新进展。我先尝试 web_search,可能之
 async function setup(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.waitForSelector('textarea', { timeout: 10000 })
   await page.evaluate(async (think) => {
     const store = (window as any).__chatStore

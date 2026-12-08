@@ -97,16 +97,6 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   }).catch(() => {})
 })
 
-// 监听来自 content script 的消息
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === 'GET_PAGE_CONTEXT') {
-    // 转发给 side panel
-    chrome.runtime.sendMessage(message)
-    sendResponse({ ok: true })
-  }
-  return true
-})
-
 // ============================================================
 // 反向控制通道(Phase 1)—— 连接桌面端 WS,接收浏览器控制命令
 // 控制逻辑必须在 service worker 里:只有 SW 能调 chrome.debugger。

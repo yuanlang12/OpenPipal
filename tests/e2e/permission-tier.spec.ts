@@ -61,7 +61,7 @@ async function settled(page: Page): Promise<void> {
 async function openChat(page: Page, roleName: string): Promise<void> {
   await page.addInitScript({ content: mockApi(roleName) })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.evaluate(r => { (window as any).__appStore?.setState?.({ currentRole: { name: r, displayName: r, icon: '💻' } }) }, roleName)
   await bootstrapChat(page, { role: roleName, messages: [{ id: 'm1', role: 'user', content: '看看这个仓库', timestamp: Date.now() }] })
   // 收起侧栏：420px 视窗下侧栏展开会把聊天区挤到 ~180px，那是测试布景不是真实使用形态

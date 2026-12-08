@@ -141,7 +141,9 @@ describe('groupTurns — focus 收敛规则', () => {
     expect((finalKinds[0] as any).message.askQuestion).toBe('你想哪天出发?')
   })
 
-  it('4b. 已被后续用户消息回答的 ask_user 折进过程(不再常显)', () => {
+  // 2026-11-18 修订:答过的提问留在台面上当一句普通的话。以前折进过程(因为它带着一排还能点的按钮),
+  // 结果对话记录里用户那句「下周三」没头没尾。按钮现在只在输入框上方的卡里,答完就没了。
+  it('4b. 已被后续用户消息回答的 ask_user 留在台面上(它是这一轮 AI 最后说的那句,下一条就是用户的回答)', () => {
     const messages = [
       user('帮我订机票'),
       askUser('你想哪天出发?'),
@@ -151,10 +153,25 @@ describe('groupTurns — focus 收敛规则', () => {
     const turns = groupTurns(messages)
     expect(turns).toHaveLength(2)
     const [turn1] = turns
-    const finalKinds1 = turn1.segments.filter(s => s.kind === 'final')
-    expect(finalKinds1).toHaveLength(0) // ask_user 已被下一轮 user 回复"盖过",折进过程
-    const processMsgs1 = turn1.segments.filter(s => s.kind === 'process').flatMap(s => (s as any).messages)
-    expect(processMsgs1.some((m: ChatMessage) => m.askQuestion === '你想哪天出发?')).toBe(true)
+    const finals = turn1.segments.filter(s => s.kind === 'final').map(s => (s as any).message.askQuestion)
+    expect(finals).toEqual(['你想哪天出发?'])
+    expect(turn1.segments.filter(s => s.kind === 'process')).toHaveLength(0)
+  })
+
+  it('4b2. ask_user 的工具痕迹(永远没有内容)不算过程步骤:AI 发问前说的那句话不会因此被折进过程', () => {
+    const messages = [
+      user('帮我写通知'),
+      assistantText('我看了一下,有一件事需要你先定。'),
+      tool('ask_user', { content: '' }),
+      askUser('通知用哪种口吻?')
+    ]
+    const [pending] = groupTurns(messages)
+    expect(pending.processMsgs).toHaveLength(0)
+    expect(pending.finalMsgs.map(m => m.content)).toEqual(['我看了一下,有一件事需要你先定。', '通知用哪种口吻?'])
+    // 答过之后台面上的东西不变(只是那张卡收起、问题那句回到对话里)
+    const [answered] = groupTurns([...messages, user('正式一点')])
+    expect(answered.processMsgs).toHaveLength(0)
+    expect(answered.finalMsgs.map(m => m.content)).toEqual(['我看了一下,有一件事需要你先定。', '通知用哪种口吻?'])
   })
 
   it('4c. pending 的 permission_request 留在台面;approved/denied 折进过程', () => {

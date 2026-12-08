@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const conversationStore = vi.hoisted(() => ({
   getConversation: vi.fn(),
-  updateConversationConfig: vi.fn(async () => true)
+  updateConversationConfig: vi.fn(async () => true),
+  // 压缩器只改 historyCompaction 一个键（不整份写回快照）——这里把 mutate 的结果当作写入内容记下
+  mutateConversationConfig: vi.fn(async (id: string, mutate: (config: Record<string, unknown>) => unknown) => {
+    conversationStore.updateConversationConfig(id, mutate({}))
+    return true
+  })
 }))
 
 vi.mock('../../src/main/simple-completion', () => ({

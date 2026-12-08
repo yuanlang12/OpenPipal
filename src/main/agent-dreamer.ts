@@ -9,11 +9,10 @@
  * - Agent dreaming 写入 ~/.openpipal/agents/{id}/memory/
  * - Agent dreaming 还可以更新 agent.md（渐进式优化人格）
  *
- * 团队话题（所有者 2026-09-14：跑完提示"记忆整理完成"，团队记忆却没动）：
- * - 同一台引擎，记忆落到 teams/<id>/memory/（频道有 memory/ 就落频道）——团队才是跨话题的持久单位，
- *   组长的私人记忆在团队话题里没有意义
- * - 只记团队层面的事（决定 / 约定 / 坑 / 参考），类型与成员用 write 手写的一致，索引读时现算
- * - 不改组长的 agent.md：章程归组长和主人商量着改，不归整理引擎——团队这一路根本没有 writeAgentMd
+ * 团队（项目）对话（所有者 2026-09-14：跑完提示"记忆整理完成"，团队记忆却没动）：
+ * - 同一台引擎，记忆落到 teams/<id>/memory/（频道有 memory/ 就落频道）——项目才是跨对话的持久单位
+ * - 只记项目层面的事（决定 / 约定 / 坑 / 参考），类型与 AI 用 write 手写的一致，索引读时现算
+ * - 不改章程：章程归主人（或主人在场时 AI 代笔）改，不归整理引擎——这一路根本没有 writeAgentMd
  *
  * 参考 Claude Code 的 auto-dreaming：
  * - fire-and-forget，不阻塞 UI
@@ -88,21 +87,16 @@ ${jsonContract('记忆文件名（英文下划线命名）', ',\n  "agentMdUpdat
   内容`
 }
 
-/** 团队版：记的是团队的事，落团队记忆；没有改人设这一项 */
+/** 项目版：记的是项目的事，落团队记忆；没有改人设这一项 */
 function buildTeamDreamingPrompt(scope: TeamScope, existingMemories: string): string {
   const charter = scope.charters.map(c => `### ${c.label}\n${c.body.trim() || '（空）'}`).join('\n\n')
-  const members = scope.members.map(m => `- ${m.name}${m.id === scope.lead ? '（Lead）' : ''}${m.description ? `：${m.description}` : ''}`).join('\n')
-  return `你是 OpenPipal 的团队记忆更新引擎。这是团队「${scope.name}」${scope.channel ? `频道「${scope.channel}」` : ''}里的一条话题，主人在跟组长聊。分析最新对话，决定要不要往**团队记忆**里记东西。
+  return `你是 OpenPipal 的项目记忆更新引擎。这是项目「${scope.name}」${scope.channel ? `频道「${scope.channel}」` : ''}里的一条对话，主人在跟 AI 聊。分析最新对话，决定要不要往**项目记忆**里记东西。
 
-## 团队章程
+## 项目章程
 
 ${charter || '（空）'}
 
-## 成员
-
-${members || '（无）'}
-
-## 已有团队记忆
+## 已有项目记忆
 
 ${existingMemories || '（暂无）'}
 
@@ -112,7 +106,7 @@ ${jsonContract('记忆文件名（短标题，中文或英文都行，不带扩�
 
 ## 规则
 
-- 只记**团队层面**、对以后的话题有用的事：主人拍板的决定、团队约定与口径、踩过的坑、常用的参考（文件在哪、谁负责什么）
+- 只记**项目层面**、对以后的对话有用的事：主人拍板的决定、项目约定与口径、踩过的坑、常用的参考（文件在哪、哪件事归哪里管）
 - 不记一次性的任务细节、过程性的进展、已经写进章程的内容
 - 已有记忆里有同一件事就 update 它（name 用已有的文件名），不要重复建
 - 如果没有新信息值得记录，返回 {"memories": []}
@@ -176,7 +170,7 @@ export async function executeAgentDreaming(
 
     const model = getPiModel()
     ensurePiApiKey(model.provider)
-    const tune = auxCompletionTuning(getEffectiveModelConfig(), model, 1536)
+    const tune = auxCompletionTuning(getEffectiveModelConfig(), model, 1536, 0.2)
 
     const completion = await completeSimple(model, {
       systemPrompt: sink.prompt,
@@ -187,7 +181,7 @@ export async function executeAgentDreaming(
       maxTokens: tune.maxTokens,
       reasoning: tune.reasoning,
       apiKey: getEffectiveModelConfig().apiKey || undefined, // 显式 key 防并发 env 互踩
-      temperature: 0.2,
+      temperature: tune.temperature,
       timeoutMs: 60_000,
       maxRetries: 2,
       onPayload: createModelPayloadAdapter()

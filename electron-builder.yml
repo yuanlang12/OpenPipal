@@ -27,6 +27,9 @@ files:
   # 原生包（macOS arm64/x64、Windows x64/arm64），wasm 那份只占体积
   - '!node_modules/@img/sharp-wasm32/**'
   - '!node_modules/@img/sharp-*-wasm32/**'
+  # 沙箱库 0.0.83 起自带 Windows 沙箱的辅助程序（7.5MB，x64 + arm64 两份 exe）。我们没接 Windows 沙箱
+  # （sandbox-manager.ts 的 initSandbox 在 Windows 上不加载这个库），哪个平台的包都用不上
+  - '!node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/**'
   # 双架构原生包各留本架构那套。scripts/build-macos.mjs 打包前把另一架构的 darwin 平台包临时放进
   # node_modules（arm64 机器上 npm 只装 darwin-arm64；以前 x64 DMG 里装的全是 arm64 的 esbuild /
   # sharp / canvas，Intel 机器上这些模块根本加载不了）。两套都在时靠 ${arch} 宏只带本架构的。
@@ -94,15 +97,15 @@ extraResources:
   # 漏掉会导致正式版导出 ENOENT（vendor/react.production.min.js 找不到）
   - from: resources/dc-runtime
     to: dc-runtime
-    filter: ['**/*', '!backup-pre-w1/**']
+    filter: ['**/*']
   - from: resources/skills
     to: skills
     filter: ['**/*']
-  # Apache 2.0 attribution for bundled skills from openai/skills.
-  # Must ship inside the distributed app so downstream users can find the license notice.
   # 托盘 template 图 —— index.ts createTray 打包态读 process.resourcesPath/tray
   - from: resources/tray
     to: tray
+  # Apache 2.0 attribution for bundled skills from openai/skills.
+  # Must ship inside the distributed app so downstream users can find the license notice.
   - from: resources/SKILLS-NOTICE.md
     to: SKILLS-NOTICE.md
   - from: resources/system-agents
@@ -125,6 +128,9 @@ extraResources:
   # 第一行 import 直接语法报错。源文件由 package.json 的 build:acp 在打包前产出。
   - from: openpipal-acp/dist/index.js
     to: acp/openpipal-acp.mjs
+  # 应用后端用自己的 Pal 时引的薄壳（app-principal.ts 把它的地址放进应用 server 的环境变量）
+  - from: openpipal-acp/dist/pal-client.js
+    to: acp/openpipal-pal.mjs
   # Localized macOS privacy prompts. The top-level Info.plist values above remain the fallback.
   - from: resources/mac/en.lproj/InfoPlist.strings
     to: en.lproj/InfoPlist.strings

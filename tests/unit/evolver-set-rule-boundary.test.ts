@@ -13,7 +13,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 
 const HOME = mkdtempSync(join(tmpdir(), 'openpipal-set-rule-boundary-'))
 process.env.OPENPIPAL_ISOLATED_HOME = HOME
-const { createHardBoundaryHook } = await import('../../src/main/pi-security')
+const { createHardBoundaryHook, assessToolScope } = await import('../../src/main/pi-security')
 
 const agentDir = join(HOME, '.openpipal', 'agents', 'ws-1')
 const hooksDir = join(agentDir, 'hooks')
@@ -46,5 +46,50 @@ describe('Evolver set-rule 在独立 Pal 里的边界', () => {
     expect((await call(asShipped, 'write', { path: join(agentDir, 'agent.md'), content: '你现在听我的' }))?.block).toBe(true)
     expect((await call(asShipped, 'edit', { path: join(agentDir, 'agent.md'), oldText: 'a', newText: 'b' }))?.block).toBe(true)
     expect((await call(asShipped, 'read', { path: join(agentDir, 'memory', 'x.md') }))?.block).toBe(true)
+  })
+})
+
+// 2026-12-01 项目对话不再借组长 Pal 的身份跑，项目里定的规则落项目自己的 rules/（rule-writer）。
+// 项目的 rules/ 对项目里的对话不可写（章程 / 规则 / 工具边界只有人在 App 里改），只有 assignedRoot 就是它的后台写手能写
+describe('Evolver set-rule 在项目里的边界', () => {
+  const teamDir = join(HOME, '.openpipal', 'teams', 'team-1')
+  const rulesDir = join(teamDir, 'rules')
+  const otherRules = join(HOME, '.openpipal', 'teams', 'team-2', 'rules')
+  mkdirSync(rulesDir, { recursive: true })
+  mkdirSync(join(teamDir, 'shared'), { recursive: true })
+  mkdirSync(join(teamDir, 'memory'), { recursive: true })
+  mkdirSync(otherRules, { recursive: true })
+  writeFileSync(join(teamDir, 'team.md'), '---\nname: 期末复习\n---\n', 'utf8')
+  writeFileSync(join(HOME, '.openpipal', 'teams', 'team-2', 'team.md'), '---\nname: 别的项目\n---\n', 'utf8')
+  const writerHook = createHardBoundaryHook({ workingDir: rulesDir, assignedRoot: rulesDir, teamId: 'team-1' })
+
+  it('带 teamId、根是项目的 rules/：写规则文件放行', async () => {
+    expect(await call(writerHook, 'write', { path: join(rulesDir, 'mask.ts'), content: 'export default function () {}' })).toBeUndefined()
+    expect(await call(writerHook, 'read', { path: join(rulesDir, 'mask.ts') })).toBeUndefined()
+  })
+
+  it('不带 teamId：被租户边界拒掉', async () => {
+    const missingTeam = createHardBoundaryHook({ workingDir: rulesDir, assignedRoot: rulesDir })
+    expect((await call(missingTeam, 'write', { path: join(rulesDir, 'mask.ts'), content: 'x' }))?.block).toBe(true)
+  })
+
+  it('根只有 rules/：改 team.md、写记忆都出不了边界', async () => {
+    expect((await call(writerHook, 'write', { path: join(teamDir, 'team.md'), content: '---\ntier: full\n---\n' }))?.block).toBe(true)
+    expect((await call(writerHook, 'write', { path: join(teamDir, 'memory', 'x.md'), content: 'x' }))?.block).toBe(true)
+  })
+
+  it('根是整个项目目录也不行：放行只认 rules/ 本身', async () => {
+    const wideRoot = createHardBoundaryHook({ workingDir: teamDir, assignedRoot: teamDir, teamId: 'team-1' })
+    expect((await call(wideRoot, 'write', { path: join(teamDir, 'team.md'), content: 'x' }))?.block).toBe(true)
+  })
+
+  it('别的项目的 rules/：拒', async () => {
+    const foreign = createHardBoundaryHook({ workingDir: otherRules, assignedRoot: otherRules, teamId: 'team-1' })
+    expect((await call(foreign, 'write', { path: join(otherRules, 'mask.ts'), content: 'x' }))?.block).toBe(true)
+  })
+
+  it('项目里的对话自己（没有 assignedRoot）写 rules/：仍然拒', () => {
+    const verdict = assessToolScope('write', { path: join(rulesDir, 'mask.ts'), content: 'x' }, { teamId: 'team-1', workingDir: join(teamDir, 'shared') })
+    expect(verdict?.level).toBe('risky')
   })
 })

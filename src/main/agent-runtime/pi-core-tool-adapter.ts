@@ -2,12 +2,12 @@ import type {
   AfterToolCallContext,
   AfterToolCallResult,
   AgentEvent as PiAgentEvent,
-  AgentHarnessTool,
   AgentTool,
   BeforeToolCallContext,
   BeforeToolCallResult
 } from '@earendil-works/pi-agent-core'
-import { validateToolArguments } from '@earendil-works/pi-ai'
+import { validateToolArguments, type JsonObject } from '@earendil-works/pi-ai'
+import type { ContextTool } from '../execution-env'
 import {
   authorizeToolCall,
   writeHookBlockAudit,
@@ -23,7 +23,7 @@ import type { HookContent } from '../hooks/hook-types'
 
 export function toSequentialHarnessTool<TContext extends object | undefined = undefined>(
   tool: AgentTool
-): AgentHarnessTool<TContext> {
+): ContextTool<TContext> {
   return {
     ...tool,
     executionMode: 'sequential',
@@ -35,14 +35,14 @@ export function toSequentialHarnessTool<TContext extends object | undefined = un
 
 /** Preserve a native Harness tool's context-aware execute function. */
 export function forceSequentialHarnessTool<TContext extends object | undefined>(
-  tool: AgentHarnessTool<TContext>
-): AgentHarnessTool<TContext> {
+  tool: ContextTool<TContext>
+): ContextTool<TContext> {
   return { ...tool, executionMode: 'sequential' }
 }
 
 /** Bind one Harness execution tool to a conversation-scoped context for Agent. */
 export function bindHarnessToolContext<TContext extends object | undefined>(
-  tool: AgentHarnessTool<TContext>,
+  tool: ContextTool<TContext>,
   context: TContext
 ): AgentTool {
   return {
@@ -56,7 +56,7 @@ export function bindHarnessToolContext<TContext extends object | undefined>(
 
 /** Bind a fixed turn context without weakening the per-tool sequential contract. */
 export function bindHarnessToolsContext<TContext extends object | undefined>(
-  tools: AgentHarnessTool<TContext>[],
+  tools: ContextTool<TContext>[],
   context: TContext
 ): AgentTool[] {
   return tools.map((tool) => bindHarnessToolContext(tool, context))
@@ -127,7 +127,7 @@ function revalidateMutatedArgs(context: BeforeToolCallContext, toolName: string)
   const tool = context.context?.tools?.find((candidate) => candidate.name === toolName)
   if (!tool) return undefined
   try {
-    const validated = validateToolArguments(tool, { ...context.toolCall, arguments: context.args as Record<string, unknown> })
+    const validated = validateToolArguments(tool, { ...context.toolCall, arguments: context.args as JsonObject })
     if (isToolArgs(validated) && isToolArgs(context.args)) {
       for (const key of Object.keys(context.args)) delete context.args[key]
       Object.assign(context.args, validated)

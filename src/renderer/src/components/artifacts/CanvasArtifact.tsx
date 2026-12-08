@@ -251,7 +251,7 @@ export function CanvasArtifact({ artifactId, content, onSave }: CanvasArtifactPr
       </div>
 
       {legacy && (
-        <div className="absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-700 shadow-sm dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+        <div className="absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-sw-xs text-amber-700 shadow-sm dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
           {t('artifacts.whiteboard.legacyNotice')}
         </div>
       )}

@@ -259,6 +259,12 @@ describe('OpenPipalNodeExecutionEnv execution bounds', () => {
     }
   })
 
+  it.skipIf(process.platform === 'win32')('reports a signal-killed command as a non-zero exit', async () => {
+    const result = await createEnv().exec('echo partial; kill -9 $$')
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.value.exitCode).toBe(137)
+  })
+
   it('rejects timeouts above the OpenPipal ceiling before spawning', async () => {
     const env = createEnv()
     const result = await env.exec('printf should-not-run', {

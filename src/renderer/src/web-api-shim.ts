@@ -17,8 +17,31 @@ import {
 import { rendererI18n } from './i18n'
 import { APP_I18N_RESOURCES } from '../../shared/i18n/resources'
 import { resolveSystemLocale } from '../../shared/i18n/contract'
+import { createTeamApi } from './web-team-api'
 
 type Callback = (...args: any[]) => void
+
+/**
+ * 两种网页形态：插件侧栏里的 iframe（口令由插件父窗口递进来），和主人在自己浏览器里直接打开的远程访问页
+ * （顶层页面，口令换来的会话令牌存在本页的 localStorage，main/remote-access.ts）。
+ */
+const REMOTE_TOKEN_STORAGE_KEY = 'openpipal.remote.token'
+const REMOTE_TOKEN_HEADER = 'X-OpenPipal-Remote-Token'
+
+function isRemoteWebPage(): boolean {
+  return window.parent === window
+}
+
+export function readRemoteToken(): string | null {
+  try { return window.localStorage.getItem(REMOTE_TOKEN_STORAGE_KEY) } catch { return null }
+}
+
+export function saveRemoteToken(token: string | null): void {
+  try {
+    if (token) window.localStorage.setItem(REMOTE_TOKEN_STORAGE_KEY, token)
+    else window.localStorage.removeItem(REMOTE_TOKEN_STORAGE_KEY)
+  } catch { /* 隐私模式：存不住就每次重新输 */ }
+}
 
 function shimT(key: string, options?: Record<string, unknown>): string {
   if (rendererI18n.isInitialized) return String(rendererI18n.t(key, options))
@@ -86,7 +109,20 @@ export function installWebApiShim(): void {
   // delivered by the extension parent and is never stored, logged, or put in a
   // URL. A desktop restart rotates it; one authenticated retry asks the parent
   // to bootstrap the new process session.
-  const fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+  const remote = isRemoteWebPage()
+  // 远程访问页：每个请求带上会话令牌；被拒（令牌过期 / App 重启过）就丢掉令牌、回到输口令那一页
+  const remoteFetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+    const headers = new Headers(init.headers || {})
+    const token = readRemoteToken()
+    if (token) headers.set(REMOTE_TOKEN_HEADER, token)
+    const response = await nativeFetch(input, { ...init, headers })
+    if (response.status === 401 && token) {
+      saveRemoteToken(null)
+      window.location.reload()
+    }
+    return response
+  }
+  const fetch = remote ? remoteFetch : async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const token = await waitForBrowserToken()
     const headers = new Headers(init.headers || {})
     headers.set(browserTokenHeader, token)
@@ -195,24 +231,27 @@ export function installWebApiShim(): void {
         case 'thinking_end': emit('thinking-end', cid); break
         case 'stream_retry': emit('stream-retry', cid, data.attempt, data.maxRetries); break
         case 'tool_start': emit('tool-start', cid, data.name, data.toolCallId); break
-        case 'tool_progress': emit('tool-progress', cid, data.name, data.chars); break
-        case 'tool_end': emit('tool-end', cid, data.name, data.screenshot, data.searchResults, data.mcpResult, data.mcpArgs, data.visualizer, data.toolCallId, data.modelToolArgs); break
+        case 'tool_progress': emit('tool-progress', cid, data.name, data.chars, data.path, data.actor, data.childTool); break
+        case 'tool_end': emit('tool-end', cid, data.name, data.screenshot, data.searchResults, data.mcpResult, data.mcpArgs, data.visualizer, data.toolCallId, data.modelToolArgs, data.isError, data.diff); break
         case 'artifact': emit('artifact', cid, data.artifact, data.toolCallId); break
         case 'artifact_delta': emit('artifact-delta', cid, data); break
         case 'visualizer': emit('visualizer', cid, data.visualizer); break
         case 'visualizer_delta': emit('visualizer-delta', cid, data); break
-        case 'ask_user': emit('ask-user', cid, data.question, data.options); break
+        case 'ask_user': emit('ask-user', cid, data.question, data.options, data.fields); break
         case 'questions_v2': emit('questions-v2', cid, data.title, data.questions); break
         case 'questions_v2_delta': emit('questions-v2-delta', cid, data); break
         // 上下文用量圆环——浏览器端事件已到位，UI 先不接（桌面端优先）
         case 'context_usage': emit('context-usage', cid, { promptTokens: data.promptTokens, contextWindow: data.contextWindow, budget: data.budget, compacted: data.compacted, usage: data.usage, segments: data.segments }); break
         case 'runtime_context': emit('runtime-context', cid, data.text); break
         case 'hook_notice': emit('hook-notice', cid, data.notice); break
+        case 'review_notice': emit('review-notice', cid, { toolName: data.toolName, reason: data.reason }); break
         // 浏览器写操作的权限确认气泡(与桌面 IPC permission:inline-request 对齐)。
         // data.request 即完整 PermissionRequestData(含 conversationId)。
         case 'permission': emit('permission-request-inline', data.request); break
         case 'error': ctx.lastError = data.content; emit('stream-chunk', cid, `\n\n[Error] ${data.content}`); break
         case 'done': ctx.onDone(cid); break  // 权威终止信号
+        // 只有远程访问页会收到：存好这一轮再回一声，服务端才放开执行权（main/http-server.ts awaitRemoteTranscriptAck）
+        case 'persist_request': emit('persist-request', data.conversationId, data.executionId); break
       }
     } catch {
       // 忽略 JSON 解析错误
@@ -235,8 +274,11 @@ export function installWebApiShim(): void {
       // 若 XHR 在没收到 done 时就 onload/onerror(连接被中途掐断/响应提前关闭),按"中断"上报,
       // 而不是借 XHR 物理关闭伪装成完成 —— 否则 agent 仍在处理时 UI 会静默显示结束(Bug 复现点)。
       let sawDone = false
+      // 结束信号必须带上这条流自己的会话 id：服务端的 done 事件不带 conversationId，空 id 在 chatStore
+      // 里等于"当前屏幕上的会话"——用户中途切走的话，A 的结束会落到 B 头上，A 永远停在"生成中"、末段不落盘。
+      const streamCid = conversationId || ''
       const ctx: { onDone: (cid: string) => void; lastError?: string } = {
-        onDone: (cid: string) => { sawDone = true; emit('stream-end', cid, ctx.lastError) }
+        onDone: (cid: string) => { sawDone = true; emit('stream-end', cid || streamCid, ctx.lastError) }
       }
 
       // SSE 行缓冲：处理跨 chunk 的不完整行
@@ -275,7 +317,7 @@ export function installWebApiShim(): void {
         signal: abort.signal,
         body: JSON.stringify({
           messages,
-          source: 'extension',
+          source: remote ? 'remote' : 'extension',
           conversationId,
           conversationConfig,
           context: browserContext
@@ -283,7 +325,7 @@ export function installWebApiShim(): void {
       }).then(async (res) => {
         const reader = res.body?.getReader()
         if (!reader) {
-          if (!sawDone) emit('stream-end', '', shimT('runtimeChrome.browserShim.connectionClosed'))
+          if (!sawDone) emit('stream-end', streamCid, shimT('runtimeChrome.browserShim.connectionClosed'))
           return
         }
         const decoder = new TextDecoder('utf-8')
@@ -295,15 +337,15 @@ export function installWebApiShim(): void {
         processSSEChunk(decoder.decode())  // 冲掉解码器里残留的多字节序列
         flushSSEBuffer()
         // 没收到 done 就读完 = 服务端在生成器跑完前关了响应 → 中断,而非完成
-        if (!sawDone) emit('stream-end', '', shimT('runtimeChrome.browserShim.connectionClosed'))
+        if (!sawDone) emit('stream-end', streamCid, shimT('runtimeChrome.browserShim.connectionClosed'))
       }).catch((err: any) => {
         if (err?.name === 'AbortError') {
           // 用户主动停止:不算错误(不带 error 文案),且不 flush 残留半行 —— 与原 xhr.abort 路径一致
-          if (!sawDone) emit('stream-end', '')
+          if (!sawDone) emit('stream-end', streamCid)
           return
         }
         flushSSEBuffer()
-        if (!sawDone) emit('stream-end', '', shimT('runtimeChrome.browserShim.connectionError'))
+        if (!sawDone) emit('stream-end', streamCid, shimT('runtimeChrome.browserShim.connectionError'))
       })
     },
 
@@ -368,6 +410,7 @@ export function installWebApiShim(): void {
     onContextUsage: (cb: Callback) => on('context-usage', cb),
     onRuntimeContext: (cb: Callback) => on('runtime-context', cb),
     onHookNotice: (cb: Callback) => on('hook-notice', cb),
+    onReviewNotice: (cb: Callback) => on('review-notice', cb),
     // 规则清单与开关是桌面端的事（文件在用户机器上）；浏览器端只收提醒，不管理。
     // 返回 null 而不是 []：空数组会被当成"清单里没有这条 = 文件已删除"
     listHooks: async () => null,
@@ -547,6 +590,16 @@ export function installWebApiShim(): void {
     async clearSearchConfig() {
       return browserUnsupported('runtimeChrome.browserShim.features.clearSearch')
     },
+    // 云电脑配置 —— 同搜索服务，v1 桌面独占
+    async saveCloudComputerConfig() {
+      return browserUnsupported('runtimeChrome.browserShim.features.saveCloudComputer')
+    },
+    async testCloudComputerConnection() {
+      return browserUnsupported('runtimeChrome.browserShim.features.testCloudComputer')
+    },
+    async clearCloudComputerConfig() {
+      return browserUnsupported('runtimeChrome.browserShim.features.clearCloudComputer')
+    },
     // 归档记忆
     async listArchivedMemories() {
       const res = await fetch(`${API_BASE}/api/memory/archived`)
@@ -584,6 +637,8 @@ export function installWebApiShim(): void {
     async deleteTask() { return false },
     async toggleTask() { return null },
     onTaskExecuted: () => () => {},
+    // 系统通知只在桌面端有，插件这边没有"点通知打开对话"
+    onOpenConversation: () => () => {},
 
     // Artifact 内 LLM 调用桥（window.openpipal.complete 走这里）
     async completeInArtifact(prompt: string, systemPrompt?: string) {
@@ -736,7 +791,62 @@ export function installWebApiShim(): void {
     onRealtimeState: () => () => {}
   }
 
+  if (remote) {
+    // 远程访问页用的是桌面那套完整界面（有侧栏、有团队），团队那一组方法走团队接口
+    const api = createTeamApi({ base: API_BASE, fetch })
+    Object.assign((window as any).api, api, {
+      // 资料库「添加文件」的网页版：浏览器自己的选文件框，挑中的逐个传上去（重名两份都留）。
+      // 网页拿不到本机路径，所以拖放和「添加文件夹」不走这里（资料库那一列在网页上不显示文件夹按钮）
+      addToTeamLibrary(teamId: string, options: { pick?: 'files' | 'folders' } = {}) {
+        type Result = { added: string[]; skipped: string[]; failed: Array<{ name: string; reason: 'too-big' | 'unsupported' | 'failed' }> }
+        const result: Result = { added: [], skipped: [], failed: [] }
+        if (options.pick !== 'files') return Promise.resolve(result)
+        const input = document.createElement('input')
+        input.type = 'file'
+        input.multiple = true
+        const picked = new Promise<File[]>(resolve => {
+          input.addEventListener('change', () => resolve(Array.from(input.files ?? [])), { once: true })
+          input.addEventListener('cancel', () => resolve([]), { once: true })
+        })
+        input.click() // 必须在点击的那一拍里同步调，浏览器才肯弹框
+        return picked.then(async files => {
+          for (const file of files) {
+            // 一次请求最多 32MB，base64 再胀三分之一
+            if (file.size > 24 * 1024 * 1024) { result.failed.push({ name: file.name, reason: 'too-big' }); continue }
+            try {
+              const data = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader()
+                reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''))
+                reader.onerror = () => reject(reader.error)
+                reader.readAsDataURL(file)
+              })
+              const one = await api.uploadToTeamLibrary(teamId, { name: file.name, data })
+              result.added.push(...one.added)
+              result.skipped.push(...one.skipped)
+              result.failed.push(...one.failed)
+            } catch {
+              result.failed.push({ name: file.name, reason: 'failed' })
+            }
+          }
+          return result
+        })
+      },
+      // 桌面 preload 同名能力的网页版：chatStore 存好这一轮 → 回一声
+      onTranscriptPersistenceRequest(callback: (conversationId: string, executionId: string) => Promise<void>) {
+        return on('persist-request', async (conversationId: string, executionId: string) => {
+          let ok = true
+          try { await callback(conversationId, executionId) } catch { ok = false }
+          await fetch(`${API_BASE}/api/chat/transcript-ack`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ conversationId, executionId, ok })
+          }).catch(() => undefined)
+        })
+      }
+    })
+  }
+
   // 标记环境
-  ;(window as any).__OPENPIPAL_ENV__ = 'browser'
-  console.log('[OpenPipal] Web API shim installed (browser mode)')
+  ;(window as any).__OPENPIPAL_ENV__ = remote ? 'remote' : 'browser'
+  console.log(`[OpenPipal] Web API shim installed (${remote ? 'remote' : 'browser'} mode)`)
 }

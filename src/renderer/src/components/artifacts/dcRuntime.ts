@@ -73,6 +73,25 @@ export function collectDcSiblingArtifactIds(content: string): string[] {
   return out
 }
 
+const materialIdsCache = new WeakMap<object, Set<string>>()
+
+/**
+ * 会话里被任一 dc 薄壳 from 引用的产物 id —— 它们是那一页的**零件**，已经在那一页里被看见了：
+ * 不各占一个 tab（useArtifactWorkspaceBridge），也不在对话里各摆一张成果卡（所有者 2026-11-27：
+ * 「只有核心的那个产物展示就行，不是所有的都要展示出来」）。按数组身份记着，同一份产物列表只扫一遍。
+ */
+export function referencedMaterialIds(artifacts: ReadonlyArray<{ type?: string; content?: string }>): Set<string> {
+  const cached = materialIdsCache.get(artifacts)
+  if (cached) return cached
+  const out = new Set<string>()
+  for (const a of artifacts) {
+    if (!(a.type === 'html' || !a.type) || !isDcHtml(a.content || '')) continue
+    for (const id of collectDcSiblingArtifactIds(a.content || '')) out.add(id)
+  }
+  materialIdsCache.set(artifacts, out)
+  return out
+}
+
 /**
  * 场景源码判定：`.jsx` 的 code 产物在本产品里只有一种用途——被薄壳 x-import 进去当素材
  * （宿主会给它预编译 `<id>.compiled.js` 兄弟文件，见 openpipal-product-tools.ts）。
@@ -250,6 +269,30 @@ export async function inlineUploadedImages(html: string, conversationId?: string
     dataUris.has(name) ? `${attr}=${q}${dataUris.get(name)}${q}` : m)
 }
 
+/** 场景源码（jsx 编译后是 JS）里的素材引用是字符串字面量：`src: "uploads/x.png"`，不是 `src="…"` 属性 */
+const UPLOAD_LITERAL_RE = /(["'`])(?:\.\/)?uploads\/([A-Za-z0-9._-]+)\1/g
+
+/**
+ * 兄弟场景源码里的 uploads 图片 → data URI。动画的图（ImageSprite）写在场景里而不是薄壳里，
+ * 只扫薄壳的话预览里是裂图（2026-11-27 真 App 实测：naturalWidth 0）。
+ * 只换读得到的图片；音频（AudioSprite）读不到图片类型、原样留着，由运行时按需向宿主要。
+ */
+export async function inlineUploadedImagesInSource(source: string, conversationId?: string | null): Promise<string> {
+  if (!conversationId || !/uploads\//.test(source)) return source
+  const names = new Set<string>()
+  for (const m of Array.from(source.matchAll(UPLOAD_LITERAL_RE))) names.add(m[2])
+  if (!names.size) return source
+  const dataUris = new Map<string, string>()
+  await Promise.all(Array.from(names).map(async (name) => {
+    try {
+      const asset = await (window as any).api?.readUploadAsset?.(conversationId, name)
+      if (asset?.base64) dataUris.set(name, `data:${asset.mime};base64,${asset.base64}`)
+    } catch { /* 读不到的保留原引用 */ }
+  }))
+  if (!dataUris.size) return source
+  return source.replace(UPLOAD_LITERAL_RE, (m, q, name) => dataUris.has(name) ? `${q}${dataUris.get(name)}${q}` : m)
+}
+
 export async function inlineDcArtifactSiblings(html: string, conversationId?: string | null): Promise<string> {
   html = await inlineUploadedImages(html, conversationId)
   const attrs: RegExpExecArray[] = []
@@ -275,7 +318,7 @@ export async function inlineDcArtifactSiblings(html: string, conversationId?: st
         const am = /^\.\/(artifact-[A-Za-z0-9_-]+)\.(?:jsx|js)$/.exec(p)
         if (am && conversationId) {
           const text = await (window as any).api?.loadCompiledArtifact?.(conversationId, am[1])
-          if (typeof text === 'string' && text) r = { key: am[1], source: text }
+          if (typeof text === 'string' && text) r = { key: am[1], source: await inlineUploadedImagesInSource(text, conversationId) }
         }
         if (!am) isDcSiblingChain = false
       }

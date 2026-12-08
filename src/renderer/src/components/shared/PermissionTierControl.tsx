@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Eye, ShieldCheck, Unlock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useChatStore } from '../../stores/chatStore'
+import { useFlipBelow } from '../../hooks/useFlipBelow'
 
 /**
  * 权限档位控件 —— 只在编码助手的输入框里出现。
@@ -37,6 +38,8 @@ export function PermissionTierControl({ className = '' }: { className?: string }
   const setTier = useChatStore(s => s.setConversationPermissionTier)
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const menuBelow = useFlipBelow(menuRef, open) // 上面放不下就往下弹
 
   useEffect(() => {
     if (!open) return
@@ -56,7 +59,7 @@ export function PermissionTierControl({ className = '' }: { className?: string }
         onClick={() => setOpen(!open)}
         data-testid="permission-tier-trigger"
         title={t('chat.permissionTier.title')}
-        className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] transition-colors min-w-0 max-w-full ${TRIGGER_CLS[current]}`}
+        className={`flex items-center gap-1 px-2 py-1 rounded-md text-sw-xs transition-colors min-w-0 max-w-full ${TRIGGER_CLS[current]}`}
       >
         <CurrentIcon className="w-3 h-3 shrink-0" />
         <span className="truncate">{t(`chat.permissionTier.tiers.${current}.label`)}</span>
@@ -69,9 +72,10 @@ export function PermissionTierControl({ className = '' }: { className?: string }
           // WorkingDirBar 认的是这个标记，不是 testid——测试属性被改名不该动到界面。
           // 以后 trailing 里再放别的浮层（模型选择、分支选择），照挂这个属性即可。
           data-floating-open
-          className="absolute bottom-full right-0 mb-1 w-[min(17rem,calc(100vw-2rem))] op-menu py-1 z-50 animate-fade-in"
+          ref={menuRef}
+          className={`absolute right-0 w-[min(17rem,calc(100vw-2rem))] op-menu py-1 z-50 animate-fade-in ${menuBelow ? 'top-full mt-1' : 'bottom-full mb-1'}`}
         >
-          <div className="px-3 pt-1.5 pb-1 text-[10px] text-surface-400 select-none">{t('chat.permissionTier.title')}</div>
+          <div className="px-3 pt-1.5 pb-1 text-sw-xs text-surface-400 select-none">{t('chat.permissionTier.title')}</div>
           {TIERS.map(({ id, Icon }) => {
             const selected = id === current
             return (
@@ -85,16 +89,16 @@ export function PermissionTierControl({ className = '' }: { className?: string }
               >
                 <Icon className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${selected ? 'text-brand-600 dark:text-brand-400' : 'text-surface-400'}`} />
                 <span className="flex-1 min-w-0">
-                  <span className={`block text-[12px] ${selected ? 'text-brand-600 dark:text-brand-400' : 'text-surface-600'}`}>
+                  <span className={`block text-sw-sm ${selected ? 'text-brand-600 dark:text-brand-400' : 'text-surface-600'}`}>
                     {t(`chat.permissionTier.tiers.${id}.label`)}
                   </span>
                   {/* 说明常驻而不是 hover 才出：这三档的差别是"它能不能动我的文件"，
                       靠名字猜不出来，猜错的代价又不对称 */}
-                  <span className="block text-[10px] leading-snug text-surface-400 mt-0.5">
+                  <span className="block text-sw-xs leading-snug text-surface-400 mt-0.5">
                     {t(`chat.permissionTier.tiers.${id}.desc`)}
                   </span>
                 </span>
-                {selected && <span className="text-brand-500 shrink-0 text-[11px] mt-0.5">✓</span>}
+                {selected && <span className="text-brand-500 shrink-0 text-sw-xs mt-0.5">✓</span>}
               </button>
             )
           })}

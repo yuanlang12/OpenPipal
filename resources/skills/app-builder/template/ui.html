@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的清单</title>
+<style>
+  /* 颜色、字号、圆角一律用宿主给的变量 var(--名字, 兜底值)：换主题、切深浅色时应用跟着变，看起来就是这个 App 的一部分。
+     常用的：--color-background-primary/secondary/tertiary/inverse  --color-text-primary/secondary/tertiary/inverse
+     --color-border-primary/secondary  --color-ring-primary  --font-sans/mono  --font-text-sm/md/lg-size
+     --font-heading-sm/md/lg-size  --font-weight-medium/semibold  --border-radius-sm/md/lg */
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 32px; font-family: var(--font-sans, system-ui, sans-serif); font-size: var(--font-text-md-size, 14px);
+    line-height: var(--font-text-md-line-height, 1.5); color: var(--color-text-primary, #1b2429); background: var(--color-background-primary, #fff); }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: var(--font-heading-lg-size, 20px); font-weight: var(--font-weight-semibold, 600); }
+  .sub { margin: 0 0 16px; color: var(--color-text-secondary, #5b6670); font-size: var(--font-text-sm-size, 12px); }
+  .row { display: flex; gap: 8px; margin-bottom: 16px; }
+  input[type=text], button { height: 32px; padding: 0 12px; border: 1px solid var(--color-border-primary, #c9ced2);
+    border-radius: var(--border-radius-md, 8px); color: inherit; font: inherit; }
+  input[type=text] { flex: 1; min-width: 0; background: var(--color-background-secondary, #f6f7f8); }
+  input[type=text]:focus-visible, button:focus-visible { outline: 2px solid var(--color-ring-primary, #1b2429); outline-offset: 1px; }
+  button { background: var(--color-background-secondary, #f6f7f8); cursor: pointer; white-space: nowrap; }
+  button.primary { background: var(--color-background-inverse, #1b2429); color: var(--color-text-inverse, #fff); border-color: transparent; }
+  button:disabled { opacity: .5; cursor: default; }
+  ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--color-border-secondary, #e3e6e8); border-radius: var(--border-radius-lg, 12px); overflow: hidden; }
+  li { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px; border-top: 1px solid var(--color-border-secondary, #e3e6e8); }
+  li:first-child { border-top: 0; }
+  li.done span { color: var(--color-text-tertiary, #8a949c); text-decoration: line-through; }
+  li.empty { color: var(--color-text-tertiary, #8a949c); }
+  /* 数据到之前先摆几行占位：界面一打开就有形状，不闪一下白 */
+  li.ghost::after { content: ''; height: 10px; width: 40%; border-radius: var(--border-radius-sm, 4px); background: var(--color-background-tertiary, #eceef0); }
+  .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+  #note { color: var(--color-text-secondary, #5b6670); font-size: var(--font-text-sm-size, 12px); }
+  .panel { margin-top: 16px; padding: 12px; white-space: pre-wrap; border: 1px solid var(--color-border-secondary, #e3e6e8);
+    border-radius: var(--border-radius-lg, 12px); background: var(--color-background-secondary, #f6f7f8); }
+</style>
+</head>
+<body>
+<main>
+  <h1>我的清单</h1>
+  <p class="sub" id="summary">正在读取…</p>
+  <form class="row" id="add-form">
+    <input id="text" type="text" placeholder="加一项" autocomplete="off">
+    <button class="primary" type="submit">添加</button>
+  </form>
+  <ul id="list"><li class="ghost"></li><li class="ghost"></li><li class="ghost"></li></ul>
+  <div class="foot">
+    <button id="clear">清掉做完的</button>
+    <!-- 应用带了 Pal（包里有 agents/<名字>.md）这个按钮才出现 -->
+    <button id="ask-pal" hidden>让 Pal 排个先后</button>
+    <button id="stop" hidden>停下</button>
+    <span id="note" role="status"></span>
+  </div>
+  <div id="pal-out" class="panel" hidden></div>
+</main>
+<!--MCP_APP_SDK-->
+<script>
+// 界面和宿主说话全靠官方库的 App（上面那行由 server.mjs 换成库本身）。界面不能联网、不能引外面的脚本和图片——
+// 要数据、要做事，都调后端的工具。
+const { App, applyDocumentTheme, applyHostFonts, applyHostStyleVariables } = McpApps
+const app = new App({ name: 'my-app', version: '0.1.0' })
+const $ = id => document.getElementById(id)
+const note = text => { $('note').textContent = text || '' }
+
+// 宿主的主题和样式变量：握手时给一次，用户换主题时再给
+function paint(context) {
+  if (!context) return
+  if (context.theme) applyDocumentTheme(context.theme)
+  if (context.styles?.variables) applyHostStyleVariables(context.styles.variables)
+  if (context.styles?.css?.fonts) applyHostFonts(context.styles.css.fonts)
+}
+
+function render({ items, hasPal }) {
+  $('ask-pal').hidden = !hasPal
+  const list = $('list')
+  list.replaceChildren(...items.map(item => {
+    const row = document.createElement('li')
+    if (item.done) row.className = 'done'
+    const box = document.createElement('input')
+    box.type = 'checkbox'
+    box.checked = item.done
+    box.onchange = () => call('set_done', { id: item.id, done: box.checked })
+    const label = document.createElement('span')
+    label.textContent = item.text
+    row.append(box, label)
+    return row
+  }))
+  if (items.length === 0) {
+    const empty = document.createElement('li')
+    empty.className = 'empty'
+    empty.textContent = '还没有东西，在上面加一项'
+    list.append(empty)
+  }
+  const open = items.filter(item => !item.done)
+  $('summary').textContent = `共 ${items.length} 项，${open.length} 项没做完`
+  $('clear').disabled = open.length === items.length
+  // 把现在的样子告诉 AI：用户转头去对话里问「我还有什么没做」时它答得上
+  void app.updateModelContext({ content: [{ type: 'text', text: `「我的清单」里没做完的：${open.map(item => item.text).join('、') || '（都做完了）'}` }] }).catch(() => {})
+}
+
+// 调后端的一个工具，拿回来的数据重画界面。会删数据的工具宿主会先问用户，用户点了取消这里收到的是一个错误
+async function call(name, args = {}) {
+  note('')
+  try {
+    const result = await app.callServerTool({ name, arguments: args })
+    if (result.isError) note(result.content?.[0]?.text || '没做成')
+    else if (result.structuredContent?.items) render(result.structuredContent)
+  } catch (error) {
+    note(error.message || '没做成')
+  }
+}
+
+$('add-form').onsubmit = event => {
+  event.preventDefault()
+  const text = $('text').value.trim()
+  if (!text) return
+  $('text').value = ''
+  void call('add_item', { text })
+}
+$('clear').onclick = () => void call('clear_done')
+
+// 让应用自己的 Pal 干活（带了 Pal 才用得上）：它说的话一段段到（onprogress），用户能随时停下（signal）
+let asking = null
+$('ask-pal').onclick = async () => {
+  if (asking) return
+  const out = $('pal-out')
+  out.hidden = false
+  out.textContent = ''
+  const mine = asking = new AbortController()
+  $('stop').hidden = false
+  try {
+    const result = await app.callServerTool(
+      { name: 'ask_pal', arguments: { request: '把没做完的排个先后，每件一行，各说一句理由' } },
+      { signal: mine.signal, timeout: 10 * 60 * 1000, resetTimeoutOnProgress: true, onprogress: progress => { out.textContent += progress.message || '' } }
+    )
+    out.textContent = result.content?.[0]?.text || out.textContent
+  } catch (error) {
+    if (!mine.signal.aborted) out.textContent += `（没做完：${error.message}）`
+  } finally {
+    asking = null
+    $('stop').hidden = true
+  }
+}
+$('stop').onclick = () => asking?.abort()
+
+// 这几个要在连上之前挂好：宿主一握完手就把打开时的数据送过来（只送一次）
+app.ontoolresult = result => { if (result.structuredContent?.items) render(result.structuredContent) }
+app.onhostcontextchanged = paint
+app.onteardown = async () => ({})
+app.connect().then(() => paint(app.getHostContext()), error => note(`没连上宿主：${error.message}`))
+</script>
+</body>
+</html>

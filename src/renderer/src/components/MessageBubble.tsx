@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef, memo } from 'react'
-import { RefreshCw, Shield, ShieldAlert, Check, X, FileText, FileCode, FileSpreadsheet, FileImage, ChevronDown, Bot, Brain, CircleAlert } from 'lucide-react'
+import { useState, useEffect, memo } from 'react'
+import { RefreshCw, Shield, Check, X, FileText, FileCode, FileSpreadsheet, FileImage, ChevronDown, Bot, Brain, CircleAlert } from 'lucide-react'
 import { Markdown } from './shared/Markdown'
 import { ChatMessage, FileAttachmentData } from '../types'
+import { isTeamFoundedMessage, isThreadStartedMessage } from '../chat/groupTurns'
 import { fmtSize } from '../utils/format'
 import { ScreenshotCard } from './messages/ScreenshotCard'
 import { SearchResultCard } from './messages/SearchResultCard'
@@ -12,7 +13,9 @@ import { BashOutputCard } from './messages/BashOutputCard'
 import { FileResultCard } from './messages/FileResultCard'
 import { CodeExecutionCard } from './messages/CodeExecutionCard'
 import { SubagentCard } from './messages/SubagentCard'
+import { TeamFoundedCard } from './messages/TeamFoundedCard'
 import { HookNoticeRow } from './messages/HookNoticeRow'
+import { ReviewNoticeRow } from './messages/ReviewNoticeRow'
 import { MemoryNoticeRow } from './messages/MemoryNoticeRow'
 import { EditableUserMessage, renderUserContent } from './messages/UserMessage'
 import { ThinkingStream } from './ThinkingStream'
@@ -22,15 +25,18 @@ import { PasteButton } from './messages/shared/PasteButton'
 import { useChatStore } from '../stores/chatStore'
 import { toolLabel } from '../chat/toolPhrases'
 import { getMessageKind, isRenderableToolMessage } from '../chat/messages'
+import { permissionArgEntries } from '../chat/needsYou'
+import { processRowLabelCls, processRowPreviewCls, processRowStaticCls } from './messages/shared/processRow'
 import { useTranslation } from 'react-i18next'
 import { formatMessageContentForDisplay, injectNoticeContentForDisplay } from '../chat/messageDisplay'
 import { parsePeerMessage } from '../../../shared/peer-message-contract'
+import { parseAutomationTrigger, parseThreadBrief } from '../../../shared/team-thread'
+import { ThreadReportCards, ThreadStartedCard } from './messages/ThreadReportCards'
 
 interface MessageBubbleProps {
   message: ChatMessage
   appName?: string
   roleIcon?: string
-  onSend?: (content: string) => void
   onRegenerate?: () => void
   onEditAndResend?: (messageId: string, newContent: string) => void
   onSaveAsAgent?: () => void
@@ -85,7 +91,6 @@ function messageBubblePropsEqual(prev: MessageBubbleProps, next: MessageBubblePr
   return (
     prev.appName === next.appName &&
     prev.roleIcon === next.roleIcon &&
-    prev.onSend === next.onSend &&
     prev.onRegenerate === next.onRegenerate &&
     prev.onEditAndResend === next.onEditAndResend &&
     prev.onSaveAsAgent === next.onSaveAsAgent &&
@@ -127,110 +132,29 @@ function McpAppRenderMessage({ message }: { message: ChatMessage }) {
   )
 }
 
-// 内联权限卡片组件
-function PermissionCard({ message, roleIcon: _roleIcon }: { message: ChatMessage; roleIcon?: string }) {
+/**
+ * 一条权限请求在对话记录里留下的那一行（过程清单里）：允许了 / 拒绝了 / 没处理，问的是什么。
+ * 等你点头的那张卡不在这里——它在输入框上方（components/needs-you/），处理完才在这儿留一行。
+ * 「没有处理」= 记录里状态还是 pending，但已经没人在等它了（上次停止 / 重启前没答完），不再摆按钮。
+ */
+function PermissionRecordRow({ message }: { message: ChatMessage }) {
   const { t } = useTranslation()
   const request = message.permissionRequest!
   const status = message.permissionStatus || 'pending'
-  const isRisky = request.reason.includes('危险') || request.reason.includes('删除')
-  const toolDisplayName = toolLabel(request.tool, t)
-  const respondInlinePermission = useChatStore(s => s.respondInlinePermission)
-
-  // 格式化参数展示
-  const argEntries = Object.entries(request.args || {})
-    .filter(([_, v]) => v !== undefined && v !== null)
-    .map(([k, v]) => {
-      const str = String(v)
-      return { key: k, value: str.length > 120 ? str.substring(0, 120) + '...' : str }
-    })
-
+  const detail = permissionArgEntries(request.args)[0]?.value
   return (
-    <div className="flex justify-start mb-msg animate-fade-in">
-      <div className="max-w-msg w-full rounded-lg overflow-hidden border border-surface-100 bg-surface-0 dark:bg-surface-50">
-        {/* Header */}
-        <div className={`px-4 py-3 flex items-center gap-2.5 ${isRisky ? 'bg-red-50 dark:bg-red-900/20' : 'bg-amber-50 dark:bg-amber-900/20'}`}>
-          {isRisky ? (
-            <ShieldAlert className="w-5 h-5 text-red-500 flex-shrink-0" />
-          ) : (
-            <Shield className="w-5 h-5 text-amber-500 flex-shrink-0" />
-          )}
-          <div>
-            <p className={`text-chat font-medium ${isRisky ? 'text-red-700 dark:text-red-300' : 'text-amber-700 dark:text-amber-300'}`}>
-              {isRisky ? t('chat.permission.highRiskConfirmation') : t('chat.permission.confirmation')}
-            </p>
-            <p className="text-chat-meta text-surface-500 mt-0.5">{request.reason}</p>
-          </div>
-        </div>
-
-        {/* Content */}
-        <div className="px-4 py-3 space-y-2.5">
-          <div className="flex items-center gap-2">
-            <span className="text-chat-meta text-surface-400 w-10">{t('chat.permission.tool')}</span>
-            <span className="text-chat text-surface-700 font-medium">{toolDisplayName}</span>
-          </div>
-
-          {argEntries.length > 0 && (
-            <div className="bg-surface-100/60 dark:bg-surface-100 rounded-lg px-3 py-2 max-h-32 overflow-y-auto">
-              {argEntries.map(({ key, value }) => (
-                <div key={key} className="flex gap-1.5 text-chat-meta mb-1 last:mb-0">
-                  <span className="text-surface-400 shrink-0">{key}:</span>
-                  <span className="text-surface-600 break-all font-mono text-chat-small">{value}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Buttons or Status */}
-        {status === 'pending' ? (
-          <div className="px-4 py-3 border-t border-surface-100 space-y-2">
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => respondInlinePermission(request.requestId, false)}
-                className="flex-1 text-chat-label py-2 rounded-lg border border-surface-200 text-surface-500 hover:bg-surface-50 transition-colors"
-              >
-                {t('chat.permission.deny')}
-              </button>
-              <button
-                onClick={() => respondInlinePermission(request.requestId, true)}
-                className={`flex-1 text-chat-label py-2 rounded-lg text-white transition-colors ${
-                  isRisky
-                    ? 'bg-red-500 hover:bg-red-600'
-                    : 'bg-brand-500 hover:bg-brand-600'
-                }`}
-              >
-                {t('chat.permission.allow')}
-              </button>
-            </div>
-            {!isRisky && (
-              <button
-                onClick={() => {
-                  window.api.respondPermissionInline?.(request.requestId, true, true)
-                  // 直接更新 store 中的状态
-                  useChatStore.getState().respondInlinePermission(request.requestId, true)
-                }}
-                className="w-full text-chat-meta py-1.5 rounded-lg text-surface-400 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-brand-50 dark:hover:bg-brand-900/20 transition-colors"
-              >
-                {t('chat.permission.allowForSession')}
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="px-4 py-3 border-t border-surface-100 flex items-center gap-2">
-            {status === 'approved' ? (
-              <>
-                <Check className="w-4 h-4 text-emerald-500" />
-                <span className="text-chat-label text-surface-500">{t('chat.permission.approved')}</span>
-              </>
-            ) : (
-              <>
-                <X className="w-4 h-4 text-surface-400" />
-                <span className="text-chat-label text-surface-500">{t('chat.permission.denied')}</span>
-              </>
-            )}
-          </div>
-        )}
-      </div>
+    <div className={processRowStaticCls} data-testid="permission-card" data-status={status}>
+      {status === 'approved'
+        ? <Check className="w-3.5 h-3.5 text-success shrink-0" strokeWidth={1.75} />
+        : status === 'denied'
+          ? <X className="w-3.5 h-3.5 text-ink-tertiary shrink-0" strokeWidth={1.75} />
+          : <Shield className="w-3.5 h-3.5 text-ink-tertiary shrink-0" strokeWidth={1.75} />}
+      <span className={`${processRowLabelCls} shrink-0`}>
+        {status === 'approved' ? t('chat.permission.approved') : status === 'denied' ? t('chat.permission.denied') : t('chat.permission.unanswered')}
+      </span>
+      <span className={processRowPreviewCls} title={request.reason}>
+        {toolLabel(request.tool, t)}{detail ? ` · ${detail}` : ''}
+      </span>
     </div>
   )
 }
@@ -334,7 +258,7 @@ function RuntimeInterruptedNotice() {
   )
 }
 
-function MessageBubbleComponent({ message, appName, roleIcon, onSend, onRegenerate, onEditAndResend, onSaveAsAgent, isLastStreaming = false, inProcess = false, footer }: MessageBubbleProps) {
+function MessageBubbleComponent({ message, appName, onRegenerate, onEditAndResend, onSaveAsAgent, isLastStreaming = false, inProcess = false, footer }: MessageBubbleProps) {
   const { t, i18n } = useTranslation()
   const messageKind = getMessageKind(message)
   const isUser = message.role === 'user'
@@ -346,7 +270,8 @@ function MessageBubbleComponent({ message, appName, roleIcon, onSend, onRegenera
   // (原实现每条消息各自订阅 store,导致任意新消息追加时全部历史消息都被迫重渲染,memo 形同虚设)。
 
   // 任务触发产生的"系统内部消息"（含 task prompt + webhook body）——UI 层不渲染
-  // 用户看到的应该是 Agent 的回复（下一条 assistant 消息），就像收到了一条通知
+  // 用户看到的应该是 Agent 的回复（下一条 assistant 消息），就像收到了一条通知。
+  // 团队主对话里带「[自动化 · 名字]」头的那种不在这里：getMessageKind 把它归成用户消息，下面标来源画出来
   if (messageKind === 'task-trigger') {
     return null
   }
@@ -381,16 +306,14 @@ function MessageBubbleComponent({ message, appName, roleIcon, onSend, onRegenera
   }
   // subagent 工具：折叠态卡片，完整 child history 走 Workspace 侧栏 'subagent-history' artifact
   if (isTool && message.toolName === 'subagent') return withAvatar(<SubagentCard message={message} />)
+  // 普通对话里组建了团队：给一张「开始第一条话题」的卡（话题只能由人开）
+  if (isTool && isTeamFoundedMessage(message)) return withAvatar(<TeamFoundedCard message={message} />)
+  if (isTool && isThreadStartedMessage(message)) return withAvatar(<ThreadStartedCard message={message} />)
   if (isTool && message.toolName) return withAvatar(<ToolCallCard message={message} isLastStreaming={isLastStreaming} />)
 
-  // 内联权限卡片
+  // 权限请求：对话流里只留处理完的记录行。还在等你点头的那张卡由输入框上方的「需要你」负责（ChatPanel 不会把它交到这里）
   if (messageKind === 'permission_request' && message.permissionRequest) {
-    return (
-      <PermissionCard
-        message={message}
-        roleIcon={roleIcon}
-      />
-    )
+    return <PermissionRecordRow message={message} />
   }
 
   // 注:messageKind === 'thinking' 不在这里处理 —— thinking 一律由过程栏的
@@ -402,6 +325,9 @@ function MessageBubbleComponent({ message, appName, roleIcon, onSend, onRegenera
     // 胶囊提醒（居中、长期可见、不算对话历史）：规则带"查看 / 撤销"且状态渲染时算；记忆只展示
     if (message.messageSubtype === 'hook' && message.hookNotice) {
       return <HookNoticeRow message={message} />
+    }
+    if (message.messageSubtype === 'review') {
+      return <ReviewNoticeRow message={message} />
     }
     if (message.messageSubtype === 'memory' && message.memoryNotice) {
       return <MemoryNoticeRow message={message} />
@@ -419,6 +345,15 @@ function MessageBubbleComponent({ message, appName, roleIcon, onSend, onRegenera
     )
   }
 
+  // 团队主对话里任务发回的汇报：记录里是一条用户消息（组长要读），但不是主人打的字——画成汇报卡，靠左
+  if (isUser && message.messageKind === 'thread-report') {
+    return (
+      <div className="flex justify-start mb-msg animate-fade-in" data-testid="thread-report-message">
+        <ThreadReportCards content={message.content} />
+      </div>
+    )
+  }
+
   // Phase E 修正:最终输出 = 纯 inline 文本流(无 timeline 竖线)。
   // Timeline 只属于"过程性消息"(thinking/tool/search/code),最终 assistant 文本不属于。
   // 这是 Codex 的核心视觉协议:过程 vs 最终结果二分。
@@ -427,7 +362,7 @@ function MessageBubbleComponent({ message, appName, roleIcon, onSend, onRegenera
   const bubble = (
       <div className={`group ${
         isUser
-          ? 'max-w-msg-user rounded-xl sw-chat-user-bubble bg-surface-100 text-ink-primary'
+          ? 'relative max-w-msg-user rounded-xl sw-chat-user-bubble bg-surface-100 text-ink-primary'
           : 'max-w-msg w-full text-ink-primary'
       }`}>
         {/* Images */}
@@ -456,54 +391,57 @@ function MessageBubbleComponent({ message, appName, roleIcon, onSend, onRegenera
 
         {/* 别的对话发来的：来源小字 */}
         {isUser && message.messageKind === 'peer-message' && (
-          <div className="mb-1 text-[11px] text-surface-400" data-testid="peer-message-from">
+          <div className="mb-1 text-sw-xs text-surface-400" data-testid="peer-message-from">
             {t('chat.message.fromPeer', { from: parsePeerMessage(message.content)?.from ?? '' })}
+          </div>
+        )}
+        {/* 项目任务里主对话交来的话：同样标来源，也不给"编辑重发"（不是主人打的字） */}
+        {isUser && message.messageKind === 'thread-brief' && (
+          <div className="mb-1 text-sw-xs text-surface-400" data-testid="thread-message-from">
+            {t('chat.message.fromLead', { title: parseThreadBrief(message.content)?.title ?? '' })}
+          </div>
+        )}
+        {/* 团队主对话里自动化到点发来的：标上是哪条自动化，同样不给"编辑重发"（别处的 task-trigger 在上面就不画了） */}
+        {isUser && message.messageKind === 'task-trigger' && (
+          <div className="mb-1 text-sw-xs text-surface-400" data-testid="automation-message-from">
+            {t('chat.message.fromAutomation', { name: parseAutomationTrigger(message.content)?.name ?? '' })}
           </div>
         )}
         {/* Content */}
         {isUser ? (
-          onEditAndResend ? (
+          onEditAndResend && message.messageKind !== 'thread-brief' && message.messageKind !== 'task-trigger' ? (
             <EditableUserMessage message={message} displayContent={displayContent} onEditAndResend={onEditAndResend} />
+          ) : message.messageKind === 'task-trigger' ? (
+            <AutomationPrompt title={t('chat.message.automationPromptToggle')}>{renderUserContent(displayContent, t)}</AutomationPrompt>
           ) : (
             <p className="text-chat whitespace-pre-wrap leading-relaxed">{renderUserContent(displayContent, t)}</p>
           )
         ) : (
-          <div className="prose-light sw-chat-prose">
+          <div className={`prose-light sw-chat-prose ${isLastStreaming ? 'op-streaming' : ''}`}>
             <Markdown content={displayContent} />
-            {isLastStreaming && (
-              <span
-                className="sw-pulsing-dot align-middle ml-1 text-brand-500"
-                aria-hidden
-                data-testid="streaming-cursor"
-              />
+          </div>
+        )}
+
+        {/* 回答下面的一行：复制 / 重新生成 / 时间。最新一条回答常显，更早的指过去才出（见 global.css .op-msg-foot）。
+            过程栏里的中间叙述不带这一行。用户消息不占这一行：时间指过去时出现在气泡左边，回听按钮留在气泡里。 */}
+        {!inProcess && isUser && (
+          <>
+            <span className="op-msg-time-aside text-chat-small text-ink-tertiary" data-testid="message-time">
+              {formatMessageTime(message.timestamp, i18n.resolvedLanguage || i18n.language)}
+            </span>
+            {message.audioPath && (
+              <div className="flex justify-end mt-1.5">
+                <VoiceReplayButton audioPath={message.audioPath} />
+              </div>
             )}
-          </div>
+          </>
         )}
-
-        {/* ask_user 表单（fields 模式）— 表单本身由 App.tsx 在 InputBar 上方浮层渲染 */}
-        {/* 这里只显示一个轻量提示，告诉用户需要填写下方的表单 */}
-        {!isUser && message.askFields && message.askFields.length > 0 && (
-          <div className="mt-2.5 -mx-3.5 -mb-2.5 px-3.5 py-2 bg-brand-50/50 dark:bg-brand-900/20 border-t border-brand-200/60 dark:border-brand-800 text-chat-meta text-brand-600 dark:text-brand-400">
-            {t('chat.message.answerForm', { count: message.askFields.length })}
-          </div>
-        )}
-
-        {/* ask_user 按钮（options 模式） */}
-        {!isUser && !message.askFields && message.askOptions && message.askOptions.length > 0 && (
-          <div className="flex flex-wrap gap-2 mt-2.5">
-            {message.askOptions.map(opt => (
-              <button key={opt.value} onClick={() => onSend?.(opt.label)}
-                className="text-chat-label px-3 py-1.5 rounded-lg bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 border border-brand-200 dark:border-brand-700 hover:bg-brand-100 dark:hover:bg-brand-800/40 hover:border-brand-300 dark:hover:border-brand-600 active:scale-95 transition-all">
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Footer: copy/paste/regenerate + timestamp —— 过程栏里的中间叙述不带页脚 */}
-        {!inProcess && (
-        <div className={`flex items-start gap-1.5 mt-1.5 ${isUser ? 'justify-end' : 'justify-between'}`}>
-          {!isUser && message.content && !message.askOptions && (
+        {!inProcess && !isUser && (
+        <div
+          className="op-msg-foot flex items-start gap-1.5 mt-1.5 justify-between"
+          data-quiet={onRegenerate || isLastStreaming ? undefined : 'true'}
+        >
+          {message.content && (
             <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-0.5 gap-y-1">
               <CopyButton text={displayContent} />
               {message.audioPath && <VoiceReplayButton audioPath={message.audioPath} />}
@@ -524,13 +462,7 @@ function MessageBubbleComponent({ message, appName, roleIcon, onSend, onRegenera
               )}
             </div>
           )}
-          {/* 用户语音输入的回听(AI 侧已在上面的操作行里) */}
-          {isUser && message.audioPath && (
-            <div className="flex items-center mr-1.5">
-              <VoiceReplayButton audioPath={message.audioPath} />
-            </div>
-          )}
-          <span className="shrink-0 self-end text-chat-small text-ink-tertiary">
+          <span className="shrink-0 self-end text-chat-small text-ink-tertiary" data-testid="message-time">
             {formatMessageTime(message.timestamp, i18n.resolvedLanguage || i18n.language)}
           </span>
         </div>
@@ -545,4 +477,17 @@ function MessageBubbleComponent({ message, appName, roleIcon, onSend, onRegenera
 }
 
 // 长对话性能:历史消息不随任一条消息变化而整体重渲染,见上方 messageBubblePropsEqual 注释。
+/**
+ * 自动化到点发来的那段提示词：每次都是同一段话，主对话里只露两行，点一下看全文、再点收回去。
+ * 不落任何状态——展开只是这一次看的事。
+ */
+function AutomationPrompt({ title, children }: { title: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <button type="button" onClick={() => setOpen(v => !v)} aria-expanded={open} title={title} data-testid="automation-message-body" className="block w-full text-left">
+      <p className={`text-chat whitespace-pre-wrap leading-relaxed ${open ? '' : 'line-clamp-2'}`}>{children}</p>
+    </button>
+  )
+}
+
 export const MessageBubble = memo(MessageBubbleComponent, messageBubblePropsEqual)

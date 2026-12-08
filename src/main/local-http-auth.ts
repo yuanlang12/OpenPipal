@@ -6,7 +6,11 @@ export const NATIVE_AUTH_HEADER = 'x-openpipal-local-token'
 export const LEGACY_ACP_AUTH_HEADER = 'x-openpipal-acp-token'
 export const BROWSER_AUTH_HEADER = 'x-openpipal-browser-token'
 
-export type LocalHttpPrincipal = 'native' | 'browser'
+/**
+ * native = 本机适配器；browser = 本机浏览器插件；remote = 主人经远程访问的对外端口进来（remote-access.ts）；
+ * app = 某个插件里的应用后端，只能用它自己的 Pal、碰自己的对话（app-principal.ts）
+ */
+export type LocalHttpPrincipal = 'native' | 'browser' | 'remote' | 'app'
 
 export interface LocalHttpAuthentication {
   ok: true
@@ -132,45 +136,47 @@ export class LocalHttpAuthBoundary {
   }
 }
 
-const BROWSER_EXACT_ROUTES = new Set([
-  'POST /extension/register',
-  'POST /context',
-  'POST /chat/stream',
-  'POST /api/permission',
-  'GET /role/all',
-  'GET /api/agents/list',
-  'GET /api/config/model',
-  'GET /api/config/providers',
-  'GET /api/config/has-key',
-  'GET /api/config/is-custom',
-  'GET /api/locale',
-  'PUT /api/locale',
-  'GET /settings/apps',
-  'POST /settings/disabled-apps',
-  'POST /settings/app-following',
-  'GET /api/conversations',
-  'POST /api/conversations',
-  'GET /api/memory/archived',
-  'POST /api/memory/restore',
-  'GET /api/assets/list-tree',
-  'GET /api/assets/list-design-systems',
-  'GET /api/assets/design-system-resource',
-  'GET /api/assets/design-system-capability',
-  'POST /api/artifact/save',
-  'POST /api/artifact/load',
-  'POST /api/artifact/load-compiled',
-  'GET /api/workspace/list-output-history',
-  'POST /api/artifact/export-dc',
-  'POST /api/artifact/export-pdf',
-  'POST /api/openpipal/complete',
+/**
+ * 网页那一侧的固定路由，每条写明谁能走：extension = 只有浏览器插件；both = 插件和远程页（主人经对外端口进来，remote-access.ts）都能。
+ * 两边都是"默认关"：不在这张表里的谁都不能走；新加一条时要想清楚它该不该开在对外端口上，不写 both 就只给插件。
+ */
+const BROWSER_EXACT_ROUTES = new Map<string, 'extension' | 'both'>([
+  ['POST /extension/register', 'extension'],
+  ['POST /context', 'extension'],
+  ['GET /settings/apps', 'extension'],
+  ['POST /settings/disabled-apps', 'extension'],
+  ['POST /settings/app-following', 'extension'],
+  ['POST /chat/stream', 'both'],
+  ['POST /api/permission', 'both'],
+  ['GET /role/all', 'both'],
+  ['GET /api/agents/list', 'both'],
+  ['GET /api/config/model', 'both'],
+  ['GET /api/config/providers', 'both'],
+  ['GET /api/config/has-key', 'both'],
+  ['GET /api/config/is-custom', 'both'],
+  ['GET /api/locale', 'both'],
+  ['PUT /api/locale', 'both'],
+  ['GET /api/conversations', 'both'],
+  ['POST /api/conversations', 'both'],
+  ['GET /api/memory/archived', 'both'],
+  ['POST /api/memory/restore', 'both'],
+  ['GET /api/assets/list-tree', 'both'],
+  ['GET /api/assets/list-design-systems', 'both'],
+  ['GET /api/assets/design-system-resource', 'both'],
+  ['GET /api/assets/design-system-capability', 'both'],
+  ['POST /api/artifact/save', 'both'],
+  ['POST /api/artifact/load', 'both'],
+  ['POST /api/artifact/load-compiled', 'both'],
+  ['GET /api/workspace/list-output-history', 'both'],
+  ['POST /api/artifact/export-dc', 'both'],
+  ['POST /api/artifact/export-pdf', 'both'],
+  ['POST /api/openpipal/complete', 'both'],
   // 统一身份：浏览器顶栏的选择器要这一份列表（只读）
-  'GET /api/agents',
+  ['GET /api/agents', 'both'],
 ])
 
-/** Browser scope is allowlisted. New dynamic routes therefore default closed. */
-export function isBrowserRouteAllowed(method: string | undefined, pathname: string): boolean {
-  const verb = method || 'GET'
-  if (BROWSER_EXACT_ROUTES.has(`${verb} ${pathname}`)) return true
+/** 带参数的那几条（对话、消息、预设流程、设计系统清单、作品历史）：插件和远程页都能走 */
+function isSharedDynamicRoute(verb: string, pathname: string): boolean {
   if (/^\/api\/conversations\/[^/]+$/.test(pathname)) {
     return verb === 'GET' || verb === 'PATCH' || verb === 'DELETE'
   }
@@ -182,6 +188,23 @@ export function isBrowserRouteAllowed(method: string | undefined, pathname: stri
   if (pathname === '/api/assets/compiled-ds-manifest') return verb === 'GET'
   if (pathname === '/api/artifact/list-history') return verb === 'GET'
   return false
+}
+
+/** Browser scope is allowlisted. New dynamic routes therefore default closed. */
+export function isBrowserRouteAllowed(method: string | undefined, pathname: string): boolean {
+  const verb = method || 'GET'
+  return BROWSER_EXACT_ROUTES.has(`${verb} ${pathname}`) || isSharedDynamicRoute(verb, pathname)
+}
+
+/**
+ * 远程主人能走的路由：上表里标了 both 的、带参数的那几条、团队接口（`isTeamRoute` 由调用方用 http-team-routes 的
+ * isTeamRoutePath 判好传进来），外加远程页回"这一轮存好了"。同样默认关。
+ */
+export function isRemoteRouteAllowed(method: string | undefined, pathname: string, isTeamRoute: boolean): boolean {
+  if (isTeamRoute) return true
+  const verb = method || 'GET'
+  if (verb === 'POST' && pathname === '/api/chat/transcript-ack') return true
+  return BROWSER_EXACT_ROUTES.get(`${verb} ${pathname}`) === 'both' || isSharedDynamicRoute(verb, pathname)
 }
 
 export function isPublicRendererPath(method: string | undefined, pathname: string): boolean {

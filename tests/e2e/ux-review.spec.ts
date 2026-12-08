@@ -76,7 +76,7 @@ window.api = {
 async function setup(page: Page, mock = MOCK_API) {
   await page.addInitScript({ content: mock })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
 }
 
 async function streamReply(page: Page, text: string) {

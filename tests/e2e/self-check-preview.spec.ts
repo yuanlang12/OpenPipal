@@ -84,7 +84,7 @@ async function setup(page: Page, opts: { withArtifact?: boolean } = {}): Promise
   const withArtifact = opts.withArtifact !== false
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await bootstrapChat(page, {
     role: 'design',
     messages: [
@@ -175,8 +175,34 @@ test.describe('自检实时画面卡', () => {
     await expect(card).toContainText('发现 3 个问题')
     await expect(card.getByTestId('self-check-issues-icon')).toBeVisible()
     await expect(page.locator('[data-testid="self-check-frame"]')).toBeVisible()
+    // 问题原话摆在卡上（工具结果里的每一条），不只是一个数
+    await expect(card.getByTestId('self-check-problems').locator('li')).toHaveText(['TypeError: x is not a function', '文本重叠: .nav / .title'])
 
     await page.screenshot({ path: `${ARTIFACTS_DIR}/t2b-problems.png`, fullPage: true })
+  })
+
+  // 所有者 2026-11-27：卡只占输入框上面一半 → 左右和输入框对齐；栏够宽时画面在左、结论和问题在右
+  test('T2g 左右和输入框对齐；宽栏画面与结论并排，窄栏（挂靠）上下排', async ({ page }) => {
+    await setup(page)
+    await startSelfCheck(page)
+    await endSelfCheck(page, '渲染发现 5 个问题（修完再交）：\n- 第一条\n- 第二条\n- 第三条\n- 第四条\n- 第五条')
+    const facts = (): Promise<{ left: number; right: number; sideBySide: boolean }> => page.evaluate(() => {
+      const card = document.querySelector('[data-testid="self-check-preview"]')!.getBoundingClientRect()
+      const composer = document.querySelector('.op-composer')!.getBoundingClientRect()
+      const stage = document.querySelector('.op-selfcheck-stage')!.getBoundingClientRect()
+      const body = document.querySelector('.op-selfcheck-body')!.getBoundingClientRect()
+      return { left: Math.round(card.left - composer.left), right: Math.round(card.right - composer.right), sideBySide: stage.right <= body.left + 1 }
+    })
+    // 默认视口是挂靠那么窄：上下排，两边都齐
+    expect(await facts()).toEqual({ left: 0, right: 0, sideBySide: false })
+
+    // 看的是对话这一栏的宽度，不是窗口：左栏和右边的产物面板都开着，窗口要到 1600 这一栏才够 520
+    await page.setViewportSize({ width: 1600, height: 800 })
+    await expect.poll(async () => (await facts()).sideBySide).toBe(true)
+    expect(await facts()).toEqual({ left: 0, right: 0, sideBySide: true })
+    // 最多摆三条，剩下的只说还有几条
+    await expect(page.getByTestId('self-check-problems').locator('li')).toHaveText(['第一条', '第二条', '第三条', '还有 2 条'])
+    await page.screenshot({ path: `${ARTIFACTS_DIR}/t2g-wide-problems.png`, fullPage: true })
   })
 
   test('T2d 结论落下后产物又被改 → 徽标降级"已过时"（不猜"修好了"）', async ({ page }) => {
@@ -224,6 +250,62 @@ test.describe('自检实时画面卡', () => {
 
     await expect(card).toContainText('已过时')
     await expect(card.getByTestId('self-check-stale-icon')).toBeVisible()
+  })
+
+  // 2026-11-27 真 App 量到过：卡里不是那一稿，而是空白，或一条「拿不到外部组件 … ./animations.jsx → ./artifact-….jsx」的报错——
+  // 以前先上一份保底稿、几毫秒后再给同一个 iframe 换成完整稿，属性换了、里面跑着的还是先上的那份
+  test('T2h 场景文件还没取回来时不先上半成品；取回来后完整画面只上屏一次，每一版是一个新的 iframe', async ({ page }) => {
+    await setup(page)
+    const shell = '<!DOCTYPE html><html><head></head><body><x-dc>'
+      + '<x-import component-from-global-scope="Scene" from="./animations.jsx ./artifact-9001.jsx"></x-import>'
+      + '</x-dc></body></html>'
+    await page.evaluate((html) => {
+      // 场景源码由宿主取：先压着不回，看这段时间画面里是什么
+      ;(window as any).api.loadCompiledArtifact = () => new Promise<string>((resolve) => { (window as any).__releaseScene = () => resolve('window.Scene = function Scene() { return null }') })
+      const store = (window as any).__artifactStore.getState()
+      store.addArtifact({ id: 'art-1', type: 'html', title: 'Kyro 落地页', content: html, messageId: 't1', createdAt: Date.now() })
+    }, shell)
+
+    await startSelfCheck(page)
+    const frame = page.locator('[data-testid="self-check-frame"]')
+    await expect(frame).toBeVisible()
+    const srcdoc = (): Promise<string> => frame.evaluate((el) => el.getAttribute('srcdoc') || '')
+    await page.waitForFunction(() => typeof (window as any).__releaseScene === 'function')
+    // 还在等场景：屏幕是空的，没有那份会自己去取文件（然后报错）的半成品
+    expect(await srcdoc()).toBe('')
+    await frame.evaluate((el) => { (el as any).__firstFrame = true })
+
+    await page.evaluate(() => (window as any).__releaseScene())
+    await expect.poll(async () => (await srcdoc()).includes('window.Scene = function Scene()')).toBe(true)
+    expect(await srcdoc()).not.toContain(' from="./animations.jsx ./artifact-9001.jsx"')
+    // 上屏的是一个新的 iframe，不是在等待时那个上面改属性
+    expect(await frame.evaluate((el) => (el as any).__firstFrame === true)).toBe(false)
+  })
+
+  // 所有者 2026-11-27：「有时候看到的就是代码」——改动画时这一轮只动了场景 jsx，薄壳是前几轮建的
+  test('T2i 本轮只改了场景 jsx → 卡里画的是引用它的那张薄壳，不是 jsx 原文', async ({ page }) => {
+    await setup(page, { withArtifact: false })
+    const shell = '<!DOCTYPE html><html><head></head><body><x-dc>'
+      + '<x-import component-from-global-scope="Scene" from="./animations.jsx ./artifact-9001.jsx"></x-import>'
+      + '</x-dc></body></html>'
+    await page.evaluate((html) => {
+      ;(window as any).api.loadCompiledArtifact = async () => 'window.Scene = function Scene() { return null }'
+      const store = (window as any).__artifactStore.getState()
+      store.addArtifact({ id: 'art-shell', type: 'html', title: '片头.dc.html', content: html, messageId: 'old', createdAt: Date.now() })
+      store.addArtifact({ id: 'artifact-9001', type: 'code', language: 'jsx', title: '场景.jsx', content: 'function Scene() { return <div>SCENE_SOURCE_TEXT</div> }', messageId: 't9', createdAt: Date.now() })
+      const chat = (window as any).__chatStore
+      chat.setState({ messages: [...chat.getState().messages, {
+        id: 't9', role: 'assistant', content: 'ok', timestamp: 9, toolName: 'edit_artifact', toolCallId: 'c9',
+        artifactRef: { id: 'artifact-9001', type: 'code', title: '场景.jsx', path: '/x/artifact-9001.jsx' }
+      }] })
+    }, shell)
+
+    await startSelfCheck(page)
+    const card = page.locator('[data-testid="self-check-preview"]')
+    await expect(card).toContainText('片头')
+    const frame = page.locator('[data-testid="self-check-frame"]')
+    await expect.poll(async () => (await frame.evaluate((el) => el.getAttribute('srcdoc') || '')).includes('window.Scene = function Scene()')).toBe(true)
+    expect(await frame.evaluate((el) => el.getAttribute('srcdoc') || '')).not.toContain('SCENE_SOURCE_TEXT')
   })
 
   test('T2f 修稿后复检通过 → 最新结论覆盖旧问题（即使开始/结束落在同一批）', async ({ page }) => {

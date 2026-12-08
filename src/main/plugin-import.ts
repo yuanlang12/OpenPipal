@@ -22,6 +22,8 @@ import {
 import { downloadGithubRepo } from './skill-import'
 import { reloadSkills } from './skill-manager'
 import { reloadMcpServers } from './mcp-manager'
+import { syncPluginPals } from './plugin-pals'
+import { syncSandboxWorkspaceRoots } from './sandbox-manager'
 import { mainError, tMain, type MainErrorPayload } from './main-i18n'
 
 export type PluginInstallSource =
@@ -167,9 +169,13 @@ export async function installPlugin(
 /** 技能索引每轮重扫无需显式刷新,但 MCP 连接是有状态的——涉及 MCP 的变更做全量重连 */
 async function refreshAfterPluginChange(touchesMcp: boolean): Promise<void> {
   reloadSkills()
+  // 插件自带的 Pal 跟着插件走：装上 / 更新 / 卸掉都在这里对齐（要赶在重连 MCP 之前，server 启动时要知道自己有没有 Pal）
+  try { syncPluginPals() } catch (err) { console.warn('[Plugins] 插件自带的 Pal 对齐失败:', err) }
   if (touchesMcp) {
     try { await reloadMcpServers() } catch (err) { console.warn('[Plugins] MCP 重连失败:', err) }
   }
+  // 带后端的插件目录对沙箱里的命令只读，那张名单是拼配置时列的：装了 / 卸了要重拼
+  await syncSandboxWorkspaceRoots()
 }
 
 export async function uninstallPlugin(name: string): Promise<{ ok: boolean; error?: string }> {

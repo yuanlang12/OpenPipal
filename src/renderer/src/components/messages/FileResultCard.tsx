@@ -38,7 +38,11 @@ export function FileResultCard({ message }: { message: ChatMessage }) {
   const fileName = filePath.split('/').pop() || t('shell.workspace.fallback.untitledFile')
   // 错误判定只看内容开头——工具失败时错误文案在头部；全文 includes 会把
   // 内容里恰好含"失败/Error"字样的正常文件（如技能教学文本）误标成失败
-  const isError = /失败|错误|Error|ENOENT|not found/i.test(content.slice(0, 80))
+  const isError = message.toolIsError ?? /失败|错误|Error|ENOENT|not found/i.test(content.slice(0, 80))
+  // edit 带回来的改动对比：行首 + / - / 空格，+ 为新增、- 为删除
+  const diffLines = operationType === 'edit' && message.toolDiff ? message.toolDiff.split('\n') : null
+  const added = diffLines?.filter(line => line.startsWith('+')).length ?? 0
+  const removed = diffLines?.filter(line => line.startsWith('-')).length ?? 0
 
   // 识别 SKILL.md 读取：展示为醒目的"加载技能"卡片而非普通"读取文件"
   // 触发条件：读操作 + 文件名是 SKILL.md + 路径在某个 skills 目录下（built-in/user/agent/_mcp
@@ -74,7 +78,11 @@ export function FileResultCard({ message }: { message: ChatMessage }) {
         </div>
       )}
       <pre className="px-3 py-2.5 text-chat-meta font-mono text-surface-200 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
-        {content || t('chat.fileResult.empty')}
+        {diffLines
+          ? diffLines.map((line, i) => (
+            <div key={i} className={line.startsWith('+') ? 'text-emerald-400' : line.startsWith('-') ? 'text-red-400' : undefined}>{line}</div>
+          ))
+          : content || t('chat.fileResult.empty')}
       </pre>
       <button
         onClick={handleCopy}
@@ -98,7 +106,7 @@ export function FileResultCard({ message }: { message: ChatMessage }) {
             className="w-full flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200/70 dark:border-amber-800/40 hover:bg-amber-100 dark:hover:bg-amber-900/30 transition-colors text-left"
           >
             <BookOpen className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" strokeWidth={1.75} />
-            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-200/70 dark:bg-amber-800/50 text-amber-800 dark:text-amber-200">
+            <span className="shrink-0 text-sw-xs font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-200/70 dark:bg-amber-800/50 text-amber-800 dark:text-amber-200">
               {skillBadge}
             </span>
             <span className="text-chat-label font-medium text-amber-900 dark:text-amber-100 truncate flex-1">
@@ -135,7 +143,7 @@ export function FileResultCard({ message }: { message: ChatMessage }) {
             className="w-full flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200/70 dark:border-emerald-800/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/30 transition-colors text-left"
           >
             <BookOpen className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" strokeWidth={1.75} />
-            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-200/70 dark:bg-emerald-800/50 text-emerald-800 dark:text-emerald-200">
+            <span className="shrink-0 text-sw-xs font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-200/70 dark:bg-emerald-800/50 text-emerald-800 dark:text-emerald-200">
               {isSystem ? t('chat.fileResult.badges.teachingStyle') : t('chat.fileResult.badges.memory')}
             </span>
             <span className="text-chat-label font-medium text-emerald-900 dark:text-emerald-100 truncate flex-1">
@@ -170,21 +178,21 @@ export function FileResultCard({ message }: { message: ChatMessage }) {
         <div className="flex items-center gap-1">
           <button
             onClick={() => setExpanded(!expanded)}
+            title={filePath || undefined}
             className="flex-1 min-w-0 flex items-center gap-2 pl-3 pr-2 py-1.5 border-l border-border hover:bg-surface-50 dark:hover:bg-surface-50/50 rounded-r transition-colors text-left"
           >
             <Icon className={`w-3.5 h-3.5 shrink-0 ${iconColor}`} />
-            {/* 文件名与路径**左侧紧挨**(不是一左一右顶开):路径是文件名的补语,隔半屏读起来
-                要来回扫。名字优先给宽度,路径吃剩下的并截断。 */}
-            <span className="text-chat-label font-medium text-surface-600 truncate shrink-0 max-w-[60%]">
+            <span className="text-chat-label font-medium text-surface-600 truncate min-w-0">
               {label}: {fileName}
             </span>
-            {!expanded && (
-              <span className="text-chat-meta text-surface-400 truncate min-w-0 flex-1">
-                {filePath}
+            {diffLines && (
+              <span className="shrink-0 text-chat-meta font-mono">
+                <span className="text-emerald-500">+{added}</span> <span className="text-red-400">−{removed}</span>
               </span>
             )}
+            {/* 完整路径不摆在行上（一长串目录名对不写代码的人是噪音）：指过去的提示里有，点开后的第一行也有 */}
             <ChevronDown
-              className={`w-3.5 h-3.5 text-surface-300 dark:text-surface-500 shrink-0 transition duration-200 ${expanded ? 'rotate-180' : ''} opacity-0 group-hover/file:opacity-100 group-has-[:focus-visible]/file:opacity-100`}
+              className={`ml-auto w-3.5 h-3.5 text-surface-300 dark:text-surface-500 shrink-0 transition duration-200 ${expanded ? 'rotate-180' : ''} opacity-0 group-hover/file:opacity-100 group-has-[:focus-visible]/file:opacity-100`}
             />
           </button>
           {canPreview && (

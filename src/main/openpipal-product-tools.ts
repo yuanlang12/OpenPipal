@@ -41,7 +41,7 @@ import {
 import { getArtifactStore, evaluateArtifactWriteGuard, buildExternalEditEvidence } from './artifact-registry'
 import { fileToolHint } from './file-tool-hint'
 import { compileDesignSystem } from './ds-compile'
-import { inlineDcForHeadless } from './dc-headless'
+import { inlineDcForHeadless, loadHeadlessHtml } from './dc-headless'
 import { OVERLAP_LINT_JS } from './overlap-lint'
 import { PAGE_TEXT_SUMMARY_JS } from './dc-text-summary'
 import { saveOutput } from './memory-manager'
@@ -51,19 +51,21 @@ import {
 } from './task-store'
 import { getTaskSchedulerControl } from './task-scheduler-control'
 import type { ChildAgentUpdate } from './subagent-runner'
+import { parseSubagentMaxTurnsNotice } from '../shared/runtime-notice'
 import { describeAvailableProfiles, listSubagentProfiles } from './subagent-manager'
-import {
-  addTeamMember, createTeamMember, readTeam, removeTeamMember, renameTeam, resolveTeamScope, setTeamLead, updateTeamMd
-} from './team-store'
-import { ACCESSORY_HINTS, PAL_ACCESSORIES } from '../shared/agent-mark-catalog'
-import { listWorkspaces } from './agent-workspace-store'
+import { foundTeam, readTeam, resolveTeamScope, updateTeamMd } from './team-store'
 import { formatPeerList, listPeerConversations, readPeerConversation, sendPeerMessage } from './conversation-peer'
+import { isTeamMain, listThreads, noteMainTurn, readThread, resolveThread, sendToThread, startThread, teamThreadOf, threadModelChoices, verifierFacts } from './team-threads'
+import { THREAD_GROUP_LABEL, type StartedThread } from '../shared/team-thread'
 import { capInsert, computeStickyInclude } from './prompt-cache-fifo'
-import { normalizeQuestionsPanelTitle, normalizeQuestionsV2Items } from './pi-event-adapter'
+import { collectQuestionsV2Items, normalizeQuestionsPanelTitle, normalizeQuestionsV2Items, questionsV2Parameters, QUESTIONS_V2_SLOTS } from './pi-event-adapter'
+import { applyArtifactEdits, collectArtifactEdits, describeArtifactEditFailures } from './artifact-edit'
 import { dcRuntimeDir, exportArtifactPdf, exportStandaloneHtml, exportZip, exportDcBundle } from './dc-export'
 import { exportArtifactMp4 } from './dc-video-export'
 import { exportArtifactPptx } from './dc-pptx-export'
 import { exportArtifactHandoff } from './dc-handoff-export'
+import { runPageActions, type PageAction } from './page-actions'
+import { armPageSettle, waitForPageSettle, type ArmedPageSettle } from './page-settle'
 import { mp4FormatGateMessage, pptxFormatGateMessage, handoffFormatGateMessage, projectZipFormatGateMessage, formatMp4ValidationText, formatPptxValidationText, formatHandoffValidationText, formatFileValidationText, type Mp4ProbeData } from './export-artifact-validate'
 import { sliceArtifactContent, formatArtifactReadHeader, formatArtifactTruncationNote, formatArtifactOffsetOutOfRangeNote } from './read-artifact-slice'
 import type { ChatSource } from './agent-runtime/contracts'
@@ -213,9 +215,9 @@ function createWebSearchTool(): AgentTool {
     parameters: Type.Object({
       query: Type.String({ description: '搜索关键词' })
     }),
-    execute: async (_id, params) => {
+    execute: async (_id, params, signal) => {
       const query = (params as any).query || ''
-      const outcome = await webSearch(query)
+      const outcome = await webSearch(query, undefined, signal)
       const formatted = formatSearchResults(outcome)
       return {
         content: [{ type: 'text', text: formatted }],
@@ -236,10 +238,12 @@ function createWebSearchTool(): AgentTool {
 function createQuestionsV2Tool(): AgentTool {
   return {
     name: 'questions_v2',
-    label: '整页问答',
-    description: `整页结构化问答面板——比 ask_user 表达力更强，支持色板/图标/多选 chip/滑块等可视化选项。适合需要多维度收集偏好的任务（设计、写作、规划等初始 intake）。
+    label: '问卷',
+    description: `整页问卷——比 ask_user 表达力更强，支持色板/图标/多选 chip/滑块等可视化选项。适合一次要对齐好几件事的任务（设计、写作、规划等初始 intake）；只问一两句、选项简单的用 ask_user。
 
-调用后结束本轮，等用户在整页问答界面提交答案。答案会作为一条新 user message 回到对话。
+调用后结束本轮，问卷在对话旁边的面板里整页展开（全部题目一起摆出来，用户可以比着看、来回改），等用户答完提交。答案会作为一条新 user message 回到对话。
+
+**题目怎么传：一道题一个字段，按顺序写 q1、q2、q3…**（最多 ${QUESTIONS_V2_SLOTS} 道），每个字段是一个 {id, kind, title, options, …} 对象。这样写完一道，用户那边就出现一道。
 
 字段类型（kind）：
 - 'text-options'：文字选项按钮组（用 options 数组；multi=true 允许多选）
@@ -268,56 +272,18 @@ function createQuestionsV2Tool(): AgentTool {
 - 问题 ≥ 4 个
 - **每当问题涉及颜色、圆角、形状、字体、视觉密度、阴影、动效风格，必须用 svg-options，不是 text-options**
 - 目标/受众/信息层级等纯概念问题才用 text-options / multi-chip / freeform
-- 前端自动为 option 类问题附加“其他”。**不要在 options 里写“随便/你决定/交给 AI”这类兜底项**——面板顶部已经写死一条规则：用户没选的题就是交给你判断，提交时会填成“请 AI 根据已有信息判断”
+- 前端自动为 option 类问题附加“其他”。**不要在 options 里写“随便/你决定/交给 AI”这类兜底项**——问卷顶上已经写着一条规则：用户没选的题就是交给你判断，提交时会填成“请 AI 根据已有信息判断”
 - 必须由用户本人裁决的题（写入/保存/删除个人档案这类）设 allowAiDecision: false —— 它会被标成「必答」并拦住提交，不受上面那条豁免
 - 某道题的最准答案是一份原件时（校本模板、上节课教案、学生作业、参考截图、品牌素材），给该题加 attach: true，可配 attachHint 一句引导语——上传位直接长在这道题下方，用户传的文件会标注归属这道题回来。不要为"请传文件"单独占一道题位`,
-    parameters: Type.Object({
-      title: Type.Optional(Type.String({ description: '可选的面板顶部标题，如 "关于音乐 App 首页设计的几个问题"；不传时 UI 使用本地化默认标题' })),
-      questions: Type.Array(
-        // 容错：弱模型偶尔把整个问题元素发成纯字符串（而非 {id,kind,title,...} 对象），
-        // 一律走 Type.Object 会让 Pi 框架在 execute 前就拒绝整条 tool call（校验层面，
-        // execute 里的兜底代码根本收不到参数）。这里 Union 放行字符串，字段也全 Optional
-        // 化（弱模型常漏 id/kind），execute 里统一补默认值。
-        Type.Union([
-          Type.Object({
-            id: Type.Optional(Type.String({ description: '字段 id（snake_case）— 答案 key' })),
-            kind: Type.Optional(Type.String({ description: '字段类型：text-options / svg-options / slider / freeform / multi-chip' })),
-            title: Type.Optional(Type.String({ description: '问题标题' })),
-            subtitle: Type.Optional(Type.String({ description: '问题副标题/提示' })),
-            allowAiDecision: Type.Optional(Type.Boolean({ description: '是否允许用户把这题交给 AI 代选。涉及个人风格写入、保存或删除等本人确认时必须设为 false' })),
-            options: Type.Optional(Type.Array(Type.Any(), { description: '选项数组。text-options/multi-chip 用字符串；svg-options 用 {value, label, svg}' })),
-            multi: Type.Optional(Type.Boolean({ description: 'text-options 多选' })),
-            min: Type.Optional(Type.Number()),
-            max: Type.Optional(Type.Number()),
-            step: Type.Optional(Type.Number()),
-            default: Type.Optional(Type.Any()),
-            placeholder: Type.Optional(Type.String({ description: 'freeform 占位提示' })),
-            attach: Type.Optional(Type.Boolean({ description: '这道题下方放文件上传位——当这道题的最准答案是一份原件（模板/作业/参考图）时设 true' })),
-            attachHint: Type.Optional(Type.String({ description: '上传位引导语（配合 attach），如"直接传几张学生作业照片，比文字描述准"' }))
-          }),
-          Type.String({ description: '容错：直接给字符串时视为该问题的 title，其余字段用默认值（text-options + 是/否）' })
-        ]),
-        { description: '问题列表，建议 ≥ 4 个。元素通常是 {id,kind,title,...} 对象' }
-      )
-    }),
+    parameters: questionsV2Parameters(),
     execute: async (_id, params) => {
       const p = params as any
       // Empty means "use OpenPipal's stable localized default". Do not write a
       // catalogue string into the model-owned title field; the renderer keeps
       // this provenance as titleKey so a system-language change can re-render.
       const title = normalizeQuestionsPanelTitle(p.title)
-      // 容错：有的模型把数组 JSON-stringify 再传；尝试 parse 一次
-      let rawQuestions: any[] = []
-      if (Array.isArray(p.questions)) {
-        rawQuestions = p.questions
-      } else if (typeof p.questions === 'string') {
-        try {
-          const parsed = JSON.parse(p.questions)
-          if (Array.isArray(parsed)) rawQuestions = parsed
-        } catch {
-          // parse 失败就当空数组，下面统一走"无可用问题"报错
-        }
-      }
+      // q1、q2…（每道题一个顶层字段）在前，旧写法 questions 数组里的接在后面
+      const rawQuestions = collectQuestionsV2Items(p)
       // 规范化每个元素（字符串→默认 text-options；对象补 id/kind/title/options 默认值）——
       // 纯函数逻辑放在 pi-event-adapter.ts（零 electron 依赖，供单测直接验证）
       const questions = normalizeQuestionsV2Items(rawQuestions)
@@ -325,7 +291,7 @@ function createQuestionsV2Tool(): AgentTool {
       if (questions.length === 0) {
         // 抛出而非软返回：让框架标记 isError=true，走统一 tool_end 错误路径
         // （chatStore 据此清理僵尸 questions tab），同时把清晰指引带回给模型重试。
-        throw new Error('没有可用问题：questions 数组为空或所有元素都无法规范化。重新调用 questions_v2，并给出至少 1 个 {id, kind, title, options} 对象。')
+        throw new Error('没有可用问题：一道题都没给，或给的都无法规范化。重新调用 questions_v2，题目写在 q1、q2…（每个是一个 {id, kind, title, options} 对象）。')
       }
 
       return {
@@ -340,12 +306,7 @@ function createAskUserTool(resolver: AskUserResolver): AgentTool {
   return {
     name: 'ask_user',
     label: '询问用户',
-    description: `向用户提问并收集信息。支持两种模式：
-
-1. 按钮选择：提供 options 数组，用户点击按钮选择。适合简单的是/否/多选题。
-2. 表单输入：提供 fields 数组，用户在输入框中填写。适合需要收集多项文本信息的场景（如课程名称、目标、时间安排等）。
-
-优先使用 fields 模式收集结构化信息，这比在消息中列出问题清单更友好。用户可以一次性填写所有字段并提交。`,
+    description: `向用户提问并等回答。两种形式二选一：options 给几个按钮（是/否、几选一）；fields 给一张表单，一次收齐几项文字信息（比在消息里列问题清单好填）。`,
     parameters: Type.Object({
       question: Type.String({ description: '主标题或引导语' }),
       options: Type.Optional(Type.Array(
@@ -359,7 +320,7 @@ function createAskUserTool(resolver: AskUserResolver): AgentTool {
         Type.Object({
           label: Type.String({ description: '字段标签，如"课程主题"' }),
           placeholder: Type.Optional(Type.String({ description: '占位提示文字' })),
-          type: Type.Optional(Type.String({ description: '输入类型：text(单行默认)、textarea(多行)、select(下拉)' })),
+          type: Type.Optional(Type.String({ description: 'text(单行，默认)、textarea(多行)、select(下拉)' })),
           options: Type.Optional(Type.Array(Type.String(), { description: 'select 类型的选项列表' })),
           required: Type.Optional(Type.Boolean({ description: '是否必填' }))
         }),
@@ -421,15 +382,11 @@ function createReadArtifactTool(conversationId?: string): AgentTool {
   return {
     name: 'read_artifact',
     label: '读稿',
-    description: `读取已有 artifact 的当前原文内容（不加行号前缀，切出来的片段可直接摘取用作 edit_artifact 的 old_string）。
-
-**修改产物前若不确定其当前内容，先用本工具读取，再用 edit_artifact 精确替换**——跨轮工具消息可能已被历史压缩清理，凭记忆猜片段去 edit 大概率不命中。
-
-默认从头返回全文；内容较长时会在约 800 行或约 30KB 处截断，用 offset/limit 分批继续读取剩余部分。`,
+    description: `读取已有 artifact 的当前原文（不加行号，切出来的片段可直接用作 edit_artifact 的 old_string）。不确定当前内容时先读再改：之前的工具消息可能已被历史压缩清理，凭记忆写的片段大概率对不上。默认从头读；约 800 行或 30KB 处截断，用 offset / limit 接着读。`,
     parameters: Type.Object({
-      id: Type.String({ description: '要读取的 artifact 的 id 或标题（与 edit_artifact 同一解析规则：历史 tool 结果里的 (id: artifact-XXXX)，或直接写它的标题——系统会按本会话标题解析）' }),
-      offset: Type.Optional(Type.Number({ description: '起始行号（1-based），省略则从第 1 行开始' })),
-      limit: Type.Optional(Type.Number({ description: '返回的最大行数，省略则读到文件末尾（仍受单次 30KB 上限保护）' }))
+      id: Type.String({ description: 'artifact 的 id 或标题（工具结果里的 (id: artifact-XXXX)，或直接写标题，按本会话解析）' }),
+      offset: Type.Optional(Type.Number({ description: '起始行号（从 1 起），默认 1' })),
+      limit: Type.Optional(Type.Number({ description: '最多返回几行，默认读到末尾（单次仍不超过 30KB）' }))
     }),
     execute: async (_id, params) => {
       const p = params as any
@@ -478,14 +435,17 @@ function createEditArtifactTool(conversationId?: string): AgentTool {
   return {
     name: 'edit_artifact',
     label: '改稿',
-    description: `对已有 artifact 做精确字符串替换（外科手术式小修改，不重发全文）。
-
-**小改动一律用这个**：改文案 / 换颜色 / 调一段样式 / 修一处 bug / 在锚点后插入一个新区块。old_string 必须在当前内容中**唯一**出现（带上前后几行上下文保证唯一）；new_string 为替换后的完整片段。替换后的完整内容由系统回填预览，你不需要重发文件——**永远不会超输出预算**。
-只有结构性重写（整体换布局/换方向）才用 create_artifact 同 id 全量重发。`,
+    description: `对已有 artifact 做精确字符串替换，不重发全文，替换后的完整内容由系统回填预览。小改动用这个：改文案、换颜色、调一段样式、修一处 bug、在锚点后插入一个区块。每处 old_string 必须和当前内容逐字一致且只出现一次（带上前后几行保证唯一）。
+这一轮要改的几处全放进 edits 一次发完（一处一个调用，每处都多等一个来回）；按顺序依次替换，后一处看到的是前几处改完之后的内容；没对上的会逐条告诉你，其余照常生效，只需重发没对上的。每段上千字的大段填充才分几次发，免得单次输出过长被截断。
+整体换布局 / 换方向这类结构性重写，用 create_artifact 同 id 全量重发。`,
     parameters: Type.Object({
-      id: Type.String({ description: '要修改的 artifact 的 id 或标题（历史 tool 结果里的 (id: artifact-XXXX)，或直接写它的标题——系统会按本会话标题解析）' }),
-      old_string: Type.String({ description: '要替换的原文片段——必须与当前内容逐字一致且唯一' }),
-      new_string: Type.String({ description: '替换后的新片段' })
+      id: Type.String({ description: 'artifact 的 id 或标题' }),
+      edits: Type.Optional(Type.Array(Type.Object({
+        old_string: Type.String({ description: '要替换的原文片段' }),
+        new_string: Type.String({ description: '替换后的片段' })
+      }), { description: '要改的几处，按顺序依次替换' })),
+      old_string: Type.Optional(Type.String({ description: '只改一处时的简写，等同 edits 里放一项' })),
+      new_string: Type.Optional(Type.String({ description: '只改一处时的简写' }))
     }),
     execute: async (_id, params) => {
       const p = params as any
@@ -494,18 +454,21 @@ function createEditArtifactTool(conversationId?: string): AgentTool {
         return { content: [{ type: 'text', text: resolved.error }], details: {} }
       }
       const { file, id: artifactId, corrected } = resolved
-      const content = fs.readFileSync(file, 'utf8')
-      const first = content.indexOf(p.old_string)
-      if (first === -1) {
-        return { content: [{ type: 'text', text: `old_string 在当前内容中不存在（注意逐字一致，包括空白）。可先用 read_artifact 读取当前内容，复制精确片段后重试。` }], details: {} }
+      const edits = collectArtifactEdits(p)
+      if (edits.length === 0) {
+        return { content: [{ type: 'text', text: '没有给出要改的内容：传 edits（要改的几处），或只改一处时传 old_string + new_string。' }], details: {} }
       }
-      if (content.indexOf(p.old_string, first + p.old_string.length) !== -1) {
-        return { content: [{ type: 'text', text: `old_string 出现了不止一次，不唯一——带上更多前后文再试。` }], details: {} }
+      // 替换逻辑在 artifact-edit.ts（零 electron 依赖，供单测直接验证）
+      const result = applyArtifactEdits(fs.readFileSync(file, 'utf8'), edits)
+      const failures = describeArtifactEditFailures(result.failed, edits.length)
+      // 一处都没对上：什么都不写
+      if (result.applied === 0) {
+        return { content: [{ type: 'text', text: failures }], details: {} }
       }
-      const next = content.replace(p.old_string, p.new_string)
+      const next = result.content
       const synErr = dcLogicSyntaxError(next)
       if (synErr) {
-        return { content: [{ type: 'text', text: `已拒绝：这次替换会让逻辑类产生语法错误（${synErr.slice(0, 120)}）——常见原因是插入位置落在了声明中间。检查锚点边界后重试。` }], details: {} }
+        return { content: [{ type: 'text', text: `已拒绝：这次替换会让逻辑类产生语法错误（${synErr.slice(0, 120)}）——常见原因是插入位置落在了声明中间。检查锚点边界后重试。${edits.length > 1 ? '这一批一处都没有写入。' : ''}` }], details: {} }
       }
       fs.writeFileSync(file, next, 'utf8')
       // jsx 场景：改稿后立刻重新预编译同目录 <id>.compiled.js（不等 IPC 存盘），失败回传让模型自修
@@ -532,7 +495,7 @@ function createEditArtifactTool(conversationId?: string): AgentTool {
       // 第三参把写出的全文同步进 diff 证据基线：edit 后的文件（含用户此前的直改）就是 Agent 认可的最新版。
       try { getArtifactStore().touch({ id: artifactId, type: meta.type, title: meta.title, language: language ?? (meta as any).language, path: file }, fs.statSync(file).mtimeMs, next) } catch { /* 竞态删除不阻塞编辑结果 */ }
       return {
-        content: [{ type: 'text', text: `已替换并更新预览: ${meta.title} (id: ${artifactId})，当前 ${next.length} 字符${note}${compileNote}` }],
+        content: [{ type: 'text', text: `${edits.length > 1 ? `已替换 ${result.applied} 处` : '已替换'}并更新预览: ${meta.title} (id: ${artifactId})，当前 ${next.length} 字符${note}${compileNote}${result.failed.length > 0 ? `\n还有 ${result.failed.length} 处没改（其余已生效，只需重发这几处）：\n${failures}` : ''}` }],
         details: { artifact: { id: artifactId, type: meta.type, title: meta.title, content: next, ...(language ? { language } : {}) } }
       }
     }
@@ -543,17 +506,20 @@ export function createRenderArtifactTool(conversationId?: string, workingDir?: s
   return {
     name: 'render_artifact',
     label: '自检',
-    description: `把已有 artifact（或一个本地 HTML 文件）在隐藏窗口里真实渲染一遍，回传 console 错误/警告（含 dc 运行时的"逻辑类语法错误"与"空穴 never resolved"）。
-
-两种用法（二选一）：
-- id：自检会话里的 artifact
-- path：自检磁盘上的 HTML 文件（设计系统的 specimen 预览卡 / ui_kit index.html 用这个——file:// 加载，相对引用的 styles.css / assets 全部生效）
-
-**交付前必自检**：create_artifact / 一轮 edit_artifact / 写完预览卡后调用一次，有报错就修完再交——用户看到坏稿等于白交。返回"渲染干净"只说明没报错；结果会附上截图，**画面类产物要看图核对**（版式、图形、文案位置），画对没画对只在图里，不在 console 里。长页一次截 6 屏（5400 高），结果里写明截到哪、后面还剩多少；要看后面的就再调一次并传 scroll_y，像翻页验收一样一段段看完。`,
+    description: `把已有 artifact 或一个本地 HTML 文件在隐藏窗口里真实渲染一遍，回传 console 错误 / 警告（含 dc 运行时的逻辑类语法错误和没解析的空穴），并附截图。id 与 path 二选一：id 是会话里的 artifact；path 是磁盘上的 HTML 文件（file:// 加载，相对引用的 styles.css / assets 都生效，设计系统的预览卡和 ui_kit index.html 用它）。
+交付前自检一次（create_artifact、一轮 edit_artifact、写完预览卡之后），有报错修完再交。“渲染干净”只说明没报错：画面类产物要看截图核对版式、图形、文案位置——画对没画对只在图里，不在 console 里。长页一次截 6 屏（5400 高），结果里写明截到哪、后面还剩多少；要看后面的再调一次并传 scroll_y。`,
     parameters: Type.Object({
-      id: Type.Optional(Type.String({ description: '要自检的 artifact id 或标题（与 path 二选一；标题按本会话解析）' })),
-      path: Type.Optional(Type.String({ description: '要自检的本地 HTML 文件绝对路径（OpenPipal 数据目录下的 workspace / outputs / design-systems / conversations/artifacts，或本会话工作目录内）' })),
-      scroll_y: Type.Optional(Type.Number({ description: '从页面的这个高度（CSS 像素）起截，默认 0。上一次结果写着"N 以下没截到"就传 N 接着看' }))
+      id: Type.Optional(Type.String({ description: 'artifact 的 id 或标题（与 path 二选一）' })),
+      path: Type.Optional(Type.String({ description: '本地 HTML 文件的绝对路径（OpenPipal 数据目录下的 workspace / outputs / design-systems / conversations/artifacts，或本会话工作目录内）' })),
+      scroll_y: Type.Optional(Type.Number({ description: '从页面的这个高度（CSS 像素）起截，默认 0；上次结果写着"N 以下没截到"就传 N' })),
+      actions: Type.Optional(Type.Array(Type.Object({
+        do: Type.Union([Type.Literal('click'), Type.Literal('type'), Type.Literal('press'), Type.Literal('hold'), Type.Literal('wait'), Type.Literal('eval'), Type.Literal('reload')], { description: 'click=点 selector；type=往 selector（不给就是当前焦点）输入 text；press=按一下 key（如 Enter、ArrowLeft、a）；hold=按住 key 持续 ms（靠按住方向键移动的游戏用）；wait=等 ms；eval=算 js 并回传值；reload=刷新页面（验存档）' }),
+        selector: Type.Optional(Type.String({ description: 'CSS 选择器' })),
+        text: Type.Optional(Type.String({ description: '要输入的文字' })),
+        key: Type.Optional(Type.String({ description: '按键名' })),
+        ms: Type.Optional(Type.Number({ description: '毫秒，最多 10000' })),
+        js: Type.Optional(Type.String({ description: 'JS 表达式，如 document.querySelector("#score").textContent' }))
+      }), { description: '渲染出来后按顺序做这些真实操作（真点、真按键），每步回一行结果，然后才截图：网页 / 小游戏能不能用，点过才知道。最多 30 步' }))
     }),
     execute: async (_id, params) => {
       const p = params as any
@@ -617,6 +583,7 @@ export function createRenderArtifactTool(conversationId?: string, workingDir?: s
           if (problems.length < 20) problems.push(msg.slice(0, 200))
         }
       })
+      let actionLines: string[] = []
       let shotPath = ''
       let shotHeight = 900
       let docHeight = 0
@@ -634,13 +601,25 @@ export function createRenderArtifactTool(conversationId?: string, workingDir?: s
       // 页面文本摘要（核心修复）：dc 有 frame 结构就按 frame 分组，否则整页兜底
       let summary: { frames: Array<{ label: string | null; text: string }> } | null = null
       const shotName = resolvedId || path.basename(file).replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_')
+      let settle: ArmedPageSettle | null = null
       try {
+        // 探针要在页面脚本之前装上（见 page-settle.ts），所以先附加调试器再加载
+        settle = await armPageSettle(win.webContents)
         if (fileMode) {
           await win.loadURL('file://' + encodeURI(file).replace(/#/g, '%23'))
         } else {
-          await win.loadURL('data:text/html;base64,' + Buffer.from(html, 'utf8').toString('base64'))
+          await loadHeadlessHtml(win, html)
         }
-        await new Promise((r) => setTimeout(r, 5000)) // 等 CDN React + boot + 首帧
+        // 等 CDN React 下完、启动、画出首帧：页面一安静就往下走，最多 5 秒（以前固定干等 5 秒）
+        const settleOptions = (capMs?: number) => ({ capMs, inflightRequests: settle?.inflightRequests })
+        const waited = await waitForPageSettle(win.webContents, settleOptions())
+        console.log(`[render_artifact] 等页面就绪 ${waited.waitedMs}ms${waited.settled ? '' : `（到上限还在忙：${waited.busy}）`}`)
+        // 上手用一遍（验收用）：真点、真按键，做完再截图——截到的是操作之后的画面
+        if (Array.isArray(p.actions) && p.actions.length) {
+          actionLines = await runPageActions(win.webContents, p.actions as PageAction[], (capMs) => waitForPageSettle(win.webContents, settleOptions(capMs)))
+        }
+        // 下面整页截图要自己附加调试器
+        settle?.detach()
         // 首屏帧：动画多帧自检拿它做"合成器有没有冻结"的基准（下方 varying 判定），窗口始终 1280×900 不动
         const baseBuf = (await win.webContents.capturePage()).toPNG()
         capturedBuf = baseBuf
@@ -744,7 +723,7 @@ export function createRenderArtifactTool(conversationId?: string, workingDir?: s
               } else {
                 const stub = `<script>Object.defineProperty(window,'localStorage',{configurable:true,value:{getItem:function(k){return /:t$/.test(k)?'${time}':null},setItem:function(){},removeItem:function(){},clear:function(){},key:function(){return null},length:0}});</script>`
                 const framed = html.replace(/<head([^>]*)>/i, (m) => `${m}${stub}`)
-                await win.loadURL('data:text/html;base64,' + Buffer.from(framed, 'utf8').toString('base64'))
+                await loadHeadlessHtml(win, framed)
               }
               await settleAt(time)
               candidates.push({ pct, time, buf: (await win.webContents.capturePage()).toPNG() })
@@ -768,6 +747,7 @@ export function createRenderArtifactTool(conversationId?: string, workingDir?: s
       } catch (err: any) {
         problems.push(`页面加载失败: ${err?.message || err}`)
       } finally {
+        settle?.detach()
         win.destroy()
       }
       // 模型能力位：默认（undefined）按支持图片处理，显式 false 才是纯文本模型
@@ -856,9 +836,10 @@ export function createRenderArtifactTool(conversationId?: string, workingDir?: s
           : summary.frames.map((f, i) => `【${f.label || `#${i + 1}`}】${truncate(f.text, 400)}`).join('\n')
         summaryNote = `\n\n📄 页面文本摘要（核对文案/品牌名/数据用——"渲染干净"只代表无 JS 错误，不代表内容正确）：\n${animPrefix}${body}`
       }
+      const actionsNote = actionLines.length ? `\n\n🖱 操作记录（截图是做完这些之后的画面；✗ 的那步没成）：\n${actionLines.join('\n')}` : ''
       const text = problems.length
-        ? `渲染发现 ${problems.length} 个问题（修完再交）：\n${problems.map((m) => `- ${m}`).join('\n')}${shotNote}${framesNote}${summaryNote}`
-        : `渲染干净：无 console 错误、无未解析空穴。${shotNote}${framesNote}${summaryNote}`
+        ? `渲染发现 ${problems.length} 个问题（修完再交）：\n${problems.map((m) => `- ${m}`).join('\n')}${actionsNote}${shotNote}${framesNote}${summaryNote}`
+        : `渲染干净：无 console 错误、无未解析空穴。${actionsNote}${shotNote}${framesNote}${summaryNote}`
       const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [
         { type: 'text', text }
       ]
@@ -902,7 +883,14 @@ async function probeMp4(filePath: string): Promise<Mp4ProbeData | { error: strin
     if (!width || !height || !Number.isFinite(durationSec) || durationSec <= 0) {
       return { error: 'ffprobe 未能解析视频元数据（文件可能损坏）' }
     }
-    return { width, height, durationSec, frames: Number.isFinite(frames) ? frames : 0 }
+    // 有没有声音照成片读：动画声明了声音时，模型据此确认声音真的进了 mp4
+    const audio = await execFileAsync(bin, [
+      '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=duration', '-of', 'json', filePath
+    ]).then(({ stdout }) => Number(JSON.parse(stdout)?.streams?.[0]?.duration), () => NaN)
+    return {
+      width, height, durationSec, frames: Number.isFinite(frames) ? frames : 0,
+      ...(Number.isFinite(audio) && audio > 0 ? { audioSec: audio } : {})
+    }
   } catch (err: any) {
     if (err?.code === 'ENOENT') {
       return { error: 'ffprobe 未安装（brew install ffmpeg）——已导出但无法自动校验，请人工确认视频可正常播放' }
@@ -926,25 +914,22 @@ function createExportArtifactTool(conversationId?: string): AgentTool {
   return {
     name: 'export_artifact',
     label: '导出',
-    description: `把已有 artifact 导出成可交付的文件，落本会话的产物目录 ~/.openpipal/outputs/<会话id>/（结果里带完整路径；用户可在“作品”中回看，不用另外找路径）。
-
-六种格式：
-- mp4：逐帧导出动画视频（无声）。**只对动画 dc 有效**（引用 animations.jsx / 用 useSprite·useTime / 定义 Stage 的产物），非动画产物会被拒绝并给出可选格式提示
-- pptx：每页一张整幅截图的 PowerPoint（像素级还原、不可编辑）。**只对幻灯片（deck-stage）dc 有效**（引用 deck-stage.js 的产物），非 deck 产物会被拒绝并给出可选格式提示
-- handoff：交接包（HANDOFF.md + design 源文件 + reference 截图 + tokens.json），给任意 coding agent（Claude Code/Cursor/Codex 等）拿去实现，不绑定任何目标框架。**对所有 dc 产物都有效**（deck/动画/静态页/画板，只要是 dc 就能导出），只有非 dc 产物会被拒绝
-- pdf：文档/静态页直出 PDF（doc-page 分页文档效果最好）
-- standalone-html：离线自足单文件 HTML（内联运行时+依赖，断网可开）
-- project-zip：打包成 zip（含 support.js + React vendor，方便整体分享）
-
-导出成功后返回文本里带**校验数据**（mp4 是分辨率/时长/帧数，pptx 是页数/分辨率，handoff 是截图数/文件数，其余是文件大小）——先核对这些数据再告诉用户"已导出"；数据明显异常（比如文件小到不合理）就重新导出一次或如实告知问题，不要盲目宣称成功。`,
+    description: `把已有 artifact 导出成可交付的文件，落本会话的产物目录（结果里带完整路径，用户可在“作品”里回看）。格式：
+- mp4：逐帧导出动画视频（无声），只对动画 dc 有效
+- pptx：每页一张整幅截图的 PowerPoint（像素级还原、不可编辑），只对幻灯片（deck-stage）dc 有效
+- handoff：交接包（HANDOFF.md + design 源文件 + reference 截图 + tokens.json），给任意 coding agent 拿去实现，任何 dc 产物都能导
+- pdf：文档 / 静态页直出 PDF（doc-page 分页文档效果最好）
+- standalone-html：离线自足的单文件 HTML（断网可开）
+- project-zip：打包成 zip（含 support.js + React vendor）
+格式不适用会被拒绝并提示可选格式。结果里带校验数据（mp4 是分辨率 / 时长 / 帧数，pptx 是页数 / 分辨率，handoff 是截图数 / 文件数，其余是文件大小）：核对过再告诉用户已导出，数据明显异常就重导一次或如实说明。`,
     parameters: Type.Object({
-      id: Type.String({ description: '要导出的 artifact 的 id 或标题（历史 tool 结果里的 (id: artifact-XXXX)，或直接写它的标题——系统会按本会话解析）' }),
+      id: Type.String({ description: 'artifact 的 id 或标题' }),
       format: Type.Union(
         [Type.Literal('mp4'), Type.Literal('pptx'), Type.Literal('handoff'), Type.Literal('pdf'), Type.Literal('standalone-html'), Type.Literal('project-zip')],
-        { description: '导出格式：mp4(动画视频，仅动画 dc) / pptx(截图版演示文稿，仅幻灯片 deck-stage dc) / handoff(交接包，给 coding agent 实现，任意 dc) / pdf(文档直出) / standalone-html(离线单文件) / project-zip(打包分享)' }
+        { description: '导出格式' }
       )
     }),
-    execute: async (_id, params) => {
+    execute: async (_id, params, signal) => {
       const p = params as any
       const resolved = resolveArtifactId(p.id, conversationId)
       if ('error' in resolved) {
@@ -966,9 +951,12 @@ function createExportArtifactTool(conversationId?: string): AgentTool {
         if (gate) {
           return { content: [{ type: 'text', text: `已拒绝：${gate}` }], details: {} }
         }
-        const res = await exportArtifactMp4(title, content, artifactId, {}, outRoot)
+        const res = await exportArtifactMp4(title, content, artifactId, { signal }, outRoot)
+        if (res.aborted) {
+          return { content: [{ type: 'text', text: '已停止：视频没有导出。' }], details: {} }
+        }
         if (!res.ok || !res.path) {
-          return { content: [{ type: 'text', text: `mp4 导出失败：${res.error || '未知错误'}` }], details: {} }
+          return { content: [{ type: 'text', text: `mp4 导出失败：${res.error || '未知错误'}` }], details: { error: true } }
         }
         const probe = await probeMp4(res.path)
         if ('error' in probe) {
@@ -985,7 +973,7 @@ function createExportArtifactTool(conversationId?: string): AgentTool {
         }
         const res = await exportArtifactPptx(title, content, artifactId, outRoot)
         if (!res.ok || !res.path) {
-          return { content: [{ type: 'text', text: `pptx 导出失败：${res.error || '未知错误'}` }], details: {} }
+          return { content: [{ type: 'text', text: `pptx 导出失败：${res.error || '未知错误'}` }], details: { error: true } }
         }
         const size = fs.statSync(res.path).size
         return exportedFileResult(
@@ -1006,7 +994,7 @@ function createExportArtifactTool(conversationId?: string): AgentTool {
         }
         const res = await exportArtifactHandoff(title, content, artifactId, outRoot)
         if (!res.ok || !res.path) {
-          return { content: [{ type: 'text', text: `交接包导出失败：${res.error || '未知错误'}` }], details: {} }
+          return { content: [{ type: 'text', text: `交接包导出失败：${res.error || '未知错误'}` }], details: { error: true } }
         }
         const size = fs.statSync(res.path).size
         return exportedFileResult(
@@ -1023,7 +1011,7 @@ function createExportArtifactTool(conversationId?: string): AgentTool {
       if (format === 'pdf') {
         const res = await exportArtifactPdf(title, content, outRoot, artifactId)
         if (!res.ok || !res.path) {
-          return { content: [{ type: 'text', text: `pdf 导出失败：${res.error || '未知错误'}` }], details: {} }
+          return { content: [{ type: 'text', text: `pdf 导出失败：${res.error || '未知错误'}` }], details: { error: true } }
         }
         const size = fs.statSync(res.path).size
         return exportedFileResult(title, res.path, formatFileValidationText('pdf', res.path, size))
@@ -1032,7 +1020,7 @@ function createExportArtifactTool(conversationId?: string): AgentTool {
       if (format === 'standalone-html') {
         const res = exportStandaloneHtml(title, content, artifactId, outRoot)
         if (!res.ok || !res.path) {
-          return { content: [{ type: 'text', text: `html 导出失败：${res.error || '未知错误'}` }], details: {} }
+          return { content: [{ type: 'text', text: `html 导出失败：${res.error || '未知错误'}` }], details: { error: true } }
         }
         const size = fs.statSync(res.path).size
         return exportedFileResult(title, res.path, formatFileValidationText('standalone-html', res.path, size))
@@ -1045,11 +1033,11 @@ function createExportArtifactTool(conversationId?: string): AgentTool {
       }
       const bundle = exportDcBundle(title, [{ title, content, artifactId }], outRoot)
       if (!bundle.ok || !bundle.dir) {
-        return { content: [{ type: 'text', text: `zip 导出失败：${bundle.error || '装配失败（可能不是 Design Component 内容）'}` }], details: {} }
+        return { content: [{ type: 'text', text: `zip 导出失败：${bundle.error || '装配失败（可能不是 Design Component 内容）'}` }], details: { error: true } }
       }
       const res = await exportZip(bundle.dir, title, outRoot)
       if (!res.ok || !res.path) {
-        return { content: [{ type: 'text', text: `zip 导出失败：${res.error || '未知错误'}` }], details: {} }
+        return { content: [{ type: 'text', text: `zip 导出失败：${res.error || '未知错误'}` }], details: { error: true } }
       }
       const size = fs.statSync(res.path).size
       return exportedFileResult(title, res.path, formatFileValidationText('project-zip', res.path, size))
@@ -1072,21 +1060,14 @@ function createArtifactTool(
   return {
     name: 'create_artifact',
     label: '预览',
-    description: `创建或更新一个 artifact（侧边栏的持久化预览作品）。
-
-**迭代是默认操作，不是开新作品**：
-- 用户说"改一下颜色 / 把那段改成 X / 标题再大点"——是迭代上一个 artifact，**必须**传入它的 id 来更新（同 id 会原地替换内容）
-- 用户不满意要**推倒重做**也一样：沿用原 id 全量重发（原地替换）——只有用户明确说"新做一个 / 再做一份 / 保留旧版" 才创建新 artifact
-- 新建时省略 id（由系统生成，不要自己编）；已有产物的 id 和标题在系统提示的 <session-artifacts> 清单里（本轮工具结果里也有 \`(id: artifact-XXXX)\`），改稿/重做时直接复用
-
-不适用场景：轻量绘图/图表请用 create_visualizer。`,
+    description: `创建或更新一个 artifact（侧边栏里持久保存、可预览的作品）。改已有作品时传它的 id，内容原地替换——小改和推倒重做都是这样；只有用户明确要「新做一个 / 再做一份 / 保留旧版」才新建。新建时省略 id（由系统生成，不要自己编）。已有作品的 id 和标题在系统提示的 <session-artifacts> 清单里，工具结果里也有 (id: artifact-XXXX)。轻量的图 / 图表用 create_visualizer。`,
     parameters: Type.Object({
-      id: Type.Optional(Type.String({ description: '已有 artifact 的 id 或标题（迭代修改/推倒重做时必传，会原地替换；写不出完整 id 时可直接写它的标题，系统按本会话解析）。新建时省略——id 由系统生成。' })),
-      force_new: Type.Optional(Type.Boolean({ description: '强制新建：仅当用户明确要求"另做一份/保留旧版对比"时传 true，跳过同名/相近标题拦截。' })),
-      type: Type.String({ description: '内容类型：html(网页/组件)、code(代码示例)、markdown(文档)、svg(矢量图)、document(结构化富文本文档，暂以 markdown 降级渲染)、canvas(真实可绘画的手写白板，学生可在上面手写/画图/擦除——非占位符)、design-system(设计系统画廊指针——技能收尾专用，content 填 {"name":"<文件夹名>"})' }),
+      id: Type.Optional(Type.String({ description: '已有 artifact 的 id 或标题（改稿 / 重做时传，原地替换；标题按本会话解析）。新建时省略' })),
+      force_new: Type.Optional(Type.Boolean({ description: '用户明确要求"另做一份 / 保留旧版对比"时传 true，跳过同名 / 相近标题拦截' })),
+      type: Type.String({ description: '内容类型：html(网页/组件)、code(代码)、markdown(文档)、svg(矢量图)、document(富文本文档，暂按 markdown 渲染)、canvas(真能手写的白板，用户在上面写、画、擦)、design-system(设计系统画廊指针，技能收尾专用，content 填 {"name":"<文件夹名>"})' }),
       title: Type.String({ description: '内容标题' }),
-      content: Type.String({ description: '完整内容。HTML 类型应包含完整的 <!DOCTYPE html> 文档，可内联 <style> 和 <script>。document 暂填 Markdown 源。canvas 类型固定填空字符串 \'{}\'——表示空白画布,学生会自己开始画;不要试图用 JSON 预生成笔迹。' }),
-      language: Type.Optional(Type.String({ description: 'code 类型时指定编程语言，如 python、javascript、typescript' }))
+      content: Type.String({ description: '完整内容。html 是完整的 <!DOCTYPE html> 文档，可内联 <style> 和 <script>；document 填 Markdown；canvas 固定填 \'{}\'（空白画布，不要预生成笔迹）' }),
+      language: Type.Optional(Type.String({ description: 'code 类型的编程语言，如 python、typescript' }))
     }),
     execute: async (_id, params) => {
       const p = params as any
@@ -1208,7 +1189,7 @@ function createArtifactTool(
           /const\s*\{[^}]*\b(Stage|Sprite)\b[^}]*\}\s*=\s*window/.test(c)
         const { error: jsxErr } = looksScene ? compileJsxArtifact(c) : { error: '' }
         if (jsxErr) {
-          return { content: [{ type: 'text', text: `已拒绝：jsx 预编译失败（${jsxErr.slice(0, 120)}）——疑似被截断或有语法错。**别整篇重发**（大概率又截断）：先留一个能编译的骨架，再用 edit_artifact 补齐/修正缺失的幕。` }], details: {} }
+          return { content: [{ type: 'text', text: `已拒绝：jsx 预编译失败（${jsxErr.slice(0, 120)}）——疑似被截断或有语法错。**别整篇重发**（大概率又截断）：先留一个能编译的骨架，再用 edit_artifact 补齐/修正缺失的幕。` }], details: { error: true } }
         }
       }
       const isUpdate = !!p.id
@@ -1284,12 +1265,7 @@ function createUpdateTodosTool(conversationId?: string): AgentTool {
   return {
     name: 'update_todos',
     label: '任务清单',
-    description: `记录并更新一个多步任务的待办清单，帮你在长任务里保持方向不偏离。
-
-**全量替换语义**：每次调用发送**完整的当前 todo 列表**，完全覆盖上一次——不是增量追加。改一项状态就重发整个列表。
-**不阻塞**：调完立刻继续下一步，不用等用户确认。
-
-何时用：任务有 3 步以上、或需要跨多轮保持方向时。开工先列计划（全 pending，把第一步标 in_progress）；每完成一步就把它标 completed、把下一步标 in_progress。`,
+    description: `记录并更新一个多步任务的待办清单。每次发送完整的当前列表，整份覆盖上一次（改一项状态也重发全部）；不阻塞，调完直接继续。任务有 3 步以上、或要跨多轮保持方向时用：开工先列计划并把第一步标 in_progress，每完成一步标 completed、把下一步标 in_progress。`,
     parameters: Type.Object({
       todos: Type.Array(
         Type.Object({
@@ -1299,7 +1275,7 @@ function createUpdateTodosTool(conversationId?: string): AgentTool {
             { description: 'pending 未开始 / in_progress 进行中 / completed 已完成' }
           )
         }),
-        { description: '完整的当前 todo 列表（全量替换上一次，不是增量）' }
+        { description: '完整的当前列表' }
       )
     }),
     execute: async (_id, params) => {
@@ -1352,7 +1328,7 @@ function createVisualizerTool(): AgentTool {
   return {
     name: 'create_visualizer',
     label: '可视化',
-    description: '轻量绘图和可视化的默认工具——直接嵌入对话气泡内显示，不打开侧边面板。\n\n渲染位置：内联在对话消息中。\n适用场景：用户想直观「看到」某个东西——一张图、一个图表、一段示意——作为对话的一部分。内容是一次性展示的，不需要后续编辑或持久保存。典型高度 <400px。\n\n不适用：完整网页、交互式应用等需要独立窗口交互的复杂内容，应使用 create_artifact。',
+    description: `在对话气泡里内联显示一张轻量的图、图表或示意：一次性展示，不进侧边面板，之后不能再编辑，典型高度 <400px。完整网页、交互式应用、要保存或继续改的作品用 create_artifact。`,
     parameters: Type.Object({
       type: Type.String({ description: 'Content type: html(HTML snippet), svg(SVG graphic), chart(chart data)' }),
       title: Type.String({ description: 'Visualization title shown in the inline card header' }),
@@ -1439,6 +1415,8 @@ export interface CodeExecutionRequest {
   command: string
   workingDir: string
   signal?: AbortSignal
+  /** 代码原文：本机按 command 跑本机的临时文件；云电脑上看不到那个文件，照这份原文在云上重写一份再跑 */
+  source?: { language: 'python' | 'javascript' | 'bash'; code: string }
 }
 
 export interface CodeExecutionResult {
@@ -1489,7 +1467,8 @@ export function createExecuteCodeTool(
         const result = await backend({
           command,
           workingDir: workingDir || getWorkingDir(),
-          signal
+          signal,
+          source: { language: lang, code }
         })
 
         const elapsed = Date.now() - startTime
@@ -1533,8 +1512,16 @@ export function createExecuteCodeTool(
 function createManageTaskTool(
   contextWorkspaceId: string | undefined,
   contextConversationId: string | undefined,
-  roleName: string
+  roleName: string,
+  /** 在项目的主对话里：建出来的自动化归项目（到点发进这条主对话），list 只看这个项目的 */
+  team?: { teamId: string; channel?: string }
 ): AgentTool {
+  const ofTeam = (t: { teamId?: string; channel?: string }): boolean =>
+    !!team && t.teamId === team.teamId && (t.channel ?? undefined) === (team.channel ?? undefined)
+  const teamLabel = (): string => {
+    const scope = team ? resolveTeamScope(team.teamId, team.channel) : null
+    return scope ? (scope.channel ? `${scope.name} › ${scope.channel}` : scope.name) : '这个项目'
+  }
   return {
     name: 'manage_task',
     label: '自动化',
@@ -1548,7 +1535,7 @@ function createManageTaskTool(
         Type.Literal('toggle')
       ], { description: '操作类型' }),
       name: Type.Optional(Type.String({ description: '任务名称' })),
-      prompt: Type.Optional(Type.String({ description: '触发时发给 Agent 的消息（create/update 时必需）。webhook 触发时，请求 body + 关键 headers 会自动追加在 prompt 之后（"## Webhook 事件数据"小节），写 prompt 时可以提示 Agent 解析它（例如："根据下方事件数据中的 task_id 字段查询..."）' })),
+      prompt: Type.Optional(Type.String({ description: '触发时发给 Agent 的消息（create / update 必需）。webhook 触发时，请求 body 和关键 headers 会接在它后面（"## Webhook 事件数据"小节），可以在这里写明怎么解析' })),
       trigger_type: Type.Optional(Type.Union([
         Type.Literal('fixed'), Type.Literal('interval'), Type.Literal('cron'), Type.Literal('webhook')
       ], { description: '触发类型: fixed=固定时间, interval=时间间隔, cron=Cron表达式, webhook=HTTP 回调' })),
@@ -1557,10 +1544,10 @@ function createManageTaskTool(
       interval_minutes: Type.Optional(Type.Number({ description: '间隔分钟数 (trigger_type=interval)' })),
       cron: Type.Optional(Type.String({ description: '5字段 Cron (trigger_type=cron)' })),
       webhook_secret: Type.Optional(Type.String({ description: 'Webhook secret，校验请求头 X-OpenPipal-Secret (trigger_type=webhook 必需)' })),
-      smart_silence: Type.Optional(Type.Boolean({ description: '智能免打扰（默认开启）。开启时 Agent 判断事件不重要会静默处理，记入审计日志而不打扰用户。设 false 强制每次都通知' })),
+      smart_silence: Type.Optional(Type.Boolean({ description: '智能免打扰，默认开：Agent 判断事件不重要就静默处理、只记审计日志；false = 每次都通知' })),
       task_id: Type.Optional(Type.String({ description: '任务 ID (update/delete/toggle 必需)' })),
       enabled: Type.Optional(Type.Boolean({ description: '启用/禁用 (toggle 时使用)' })),
-      workspace_id: Type.Optional(Type.String({ description: 'Workspace Agent ID。提供后任务挂在该 workspace 下；在 workspace 上下文中自动填充' })),
+      workspace_id: Type.Optional(Type.String({ description: '任务挂到这个 Workspace Agent 下；在 workspace 里会自动填' })),
       agent_id: Type.Optional(Type.String({ description: '全局任务指定的 Agent 模板 ID (与 workspace_id 互斥)' })),
       conversation_mode: Type.Optional(Type.Union([Type.Literal('persistent'), Type.Literal('per-run')], { description: 'persistent=累积在同一会话, per-run=每次新建会话 (默认 per-run)' })),
     }),
@@ -1570,16 +1557,16 @@ function createManageTaskTool(
 
       switch (p.action) {
         case 'list': {
-          const tasks = listTasks()
-          if (tasks.length === 0) return textResult('当前没有任务。')
+          const tasks = team ? listTasks({ teamId: team.teamId }).filter(ofTeam) : listTasks()
+          if (tasks.length === 0) return textResult(team ? `项目「${teamLabel()}」还没有自动化。` : '当前没有任务。')
           const summary = tasks.map(t => {
             const status = t.enabled ? '启用' : '禁用'
             const next = t.nextRun ? new Date(t.nextRun).toLocaleString('zh-CN') : '—'
-            const scope = t.workspaceId ? `ws=${t.workspaceId.slice(0,8)}` : 'global'
+            const scope = t.teamId ? 'team' : t.workspaceId ? `ws=${t.workspaceId.slice(0,8)}` : 'global'
             const triggerDesc = t.trigger.type === 'schedule' ? t.trigger.schedule.type : t.trigger.type
             return `- [${status}] ${t.name} (${triggerDesc}) | ${scope} | 下次: ${next} | ID: ${t.id}`
           }).join('\n')
-          return textResult(`共 ${tasks.length} 个任务:\n${summary}`)
+          return textResult(team ? `项目「${teamLabel()}」共 ${tasks.length} 个自动化:\n${summary}` : `共 ${tasks.length} 个任务:\n${summary}`)
         }
 
         case 'create': {
@@ -1602,13 +1589,21 @@ function createManageTaskTool(
             else { schedule.cron = p.cron || '0 9 * * *' }
             trigger = { type: 'schedule', schedule }
           }
+          // 先试算一次下次运行：cron / 时间写错就在写任务文件前挡下。否则文件先落盘、调度才抛错，
+          // 留下一条永远不跑的"已启用"任务，模型换个写法重试还会再建一条
+          try { scheduler.nextRun(trigger) } catch (err) {
+            return textResult(`错误: 触发时间无效（${err instanceof Error ? err.message : String(err)}），任务没有创建。cron 是 5 段「分 时 日 月 周」，如每天 9 点 = "0 9 * * *"；time 用 HH:MM`)
+          }
 
           const task = createTask({
             name: p.name,
             enabled: true,
             role: roleName,
-            // agent_id 是老参数（曾指模板）：模板并入 Pal 后就是 Pal id，一律进 workspaceId
-            workspaceId: wsId || (p.agent_id || undefined),
+            // 团队主对话里建的归团队（不归这条对话）：到点发进主对话，照常分流。
+            // 否则：agent_id 是老参数（曾指模板）：模板并入 Pal 后就是 Pal id，一律进 workspaceId
+            ...(team
+              ? { teamId: team.teamId, ...(team.channel ? { channel: team.channel } : {}) }
+              : { workspaceId: wsId || (p.agent_id || undefined) }),
             trigger,
             prompt: p.prompt,
             conversationMode: p.conversation_mode || 'per-run',
@@ -1620,14 +1615,17 @@ function createManageTaskTool(
           })
           scheduler.schedule(task)  // webhook 类型会被 scheduler 忽略（内部判断 type）
 
-          const scope = task.workspaceId ? `Workspace ${task.workspaceId.slice(0,8)}` : '全局'
+          // 项目里"任务"指主对话开出去的活，这里叫自动化，免得把两样东西混成一样
+          const scope = team ? `项目「${teamLabel()}」的` : task.workspaceId ? `Workspace ${task.workspaceId.slice(0,8)}` : '全局'
+          const noun = team ? '自动化' : '任务'
+          const where = team ? '\n它归这个项目，不归这条对话；触发时它的消息会发到这条主对话（第一行是「[自动化 · 名字]」），照平常一样分流。' : ''
           if (p.trigger_type === 'webhook') {
             const url = `http://localhost:3031/webhook/task/${task.id}`
             const curl = `curl -X POST -H 'X-OpenPipal-Secret: ${p.webhook_secret!.trim()}' '${url}'`
-            return textResult(`已创建${scope} Webhook 任务「${task.name}」\n\nURL: ${url}\n示例: ${curl}`)
+            return textResult(`已创建${scope} Webhook ${noun}「${task.name}」\n\nURL: ${url}\n示例: ${curl}${where}`)
           }
           const next = task.nextRun ? new Date(task.nextRun).toLocaleString('zh-CN') : '即将计算'
-          return textResult(`已创建${scope}任务「${task.name}」(ID: ${task.id})，下次执行: ${next}`)
+          return textResult(`已创建${scope}${noun}「${task.name}」(ID: ${task.id})，下次执行: ${next}${where}`)
         }
 
         case 'update': {
@@ -1652,6 +1650,10 @@ function createManageTaskTool(
               schedule.cron = p.cron || old.cron || '0 9 * * *'
             }
             updates.trigger = { type: 'schedule', schedule }
+            // 同 create：先校验再写，写坏了原来那条能跑的任务就停了
+            try { scheduler.nextRun(updates.trigger) } catch (err) {
+              return textResult(`错误: 触发时间无效（${err instanceof Error ? err.message : String(err)}），任务没有改动。cron 是 5 段「分 时 日 月 周」，如每天 9 点 = "0 9 * * *"；time 用 HH:MM`)
+            }
           }
 
           const updated = updateTask(p.task_id, updates)
@@ -1721,15 +1723,11 @@ export function createCopyStarterComponentTool(options?: { workingDir?: string; 
   return {
     name: 'copy_starter_component',
     label: '拷贝预制件',
-    description: `把 OpenPipal 自带的 dc 预制件拷进当前工作目录，让 HTML 里的 \`./xxx.js\` 相对引用在磁盘上成立（本地双击、自己截图、交接都能跑）。
-可选 kind（文件名原样传）：${kinds.join(', ') || '（运行时目录不可用）'}
-- support.js：dc 运行时，会连同 vendor/react*.js 一起拷；本地打开需在它之前加两行 \`<script src="./vendor/react.production.min.js">\` / \`<script src="./vendor/react-dom.production.min.js">\`（App 预览与导出会自行处理）
-- 其它预制件（deck-stage.js 等）：support.js 不联网也不读盘，**不会自己去取 x-import 的 from 文件**——本地打开必须在 support.js 之前再加一行 \`<script src="./deck-stage.js"></script>\` 预载，x-import 的 from 照写不删
-- 这些文件是冻结的运行时，不必 read；接口看对应技能的 SKILL.md
-- 用 create_artifact 交付时不需要调本工具，宿主渲染会内联；写到工作区文件、要本地打开时才需要
-- 不要去磁盘上搜这些文件，它们不在工作区里`,
+    description: `把 OpenPipal 自带的 dc 预制件拷进工作目录，让 HTML 里的 \`./xxx.js\` 相对引用在磁盘上成立（本地双击、自己截图、交接都能跑）。写到工作区文件、要本地打开时才需要；用 create_artifact 交付时宿主渲染会内联，不用调。这些文件不在工作区里，不用去磁盘上找；它们是冻结的运行时，不必 read，接口看对应技能的 SKILL.md。
+- support.js：dc 运行时，连同 vendor/react*.js 一起拷；本地打开要在它之前加 \`<script src="./vendor/react.production.min.js">\` 和 \`<script src="./vendor/react-dom.production.min.js">\`
+- 其它预制件：support.js 不会自己去取 x-import 的 from 文件，本地打开要在 support.js 之前再加一行预载（如 \`<script src="./deck-stage.js"></script>\`），x-import 的 from 照写不删`,
     parameters: Type.Object({
-      kind: Type.String({ description: `要拷的预制件文件名，必须是：${kinds.join(' | ')}` }),
+      kind: Type.String({ description: `预制件文件名：${kinds.join(' | ') || '（运行时目录不可用）'}` }),
       directory: Type.Optional(Type.String({ description: '工作目录下的子目录（如 "deck/"），默认工作目录根' }))
     }),
     execute: async (_id, rawParams: unknown) => {
@@ -1776,13 +1774,7 @@ function createGetEnvironmentTool(): AgentTool {
   return {
     name: 'get_environment',
     label: '读取环境',
-    description: `查询 OpenPipal 当前运行环境（挂靠模式、前台应用、是否全屏）。
-返回 JSON：{ mode: 'orb'|'docked'|'undocked', foregroundApp: string, isFullscreen: boolean }
-- mode='orb'：用户在全屏应用（如 ClassIn 黑板）中，OpenPipal 缩为悬浮球，用户**完全看不到**对话 UI。此时纯文本回复会丢失——必须调 present_to_user 或 ask_user 把输出推到屏幕
-- mode='docked'：用户在普通应用旁，OpenPipal 为 400px 侧栏，用户**能直接看到**对话
-- mode='undocked'：用户把 OpenPipal 拖离，独立窗口模式
-
-宿主会在需要时把环境告诉你：orb 模式下每轮运行时上下文带一行提示，create_artifact / create_visualizer 的结果里也会提示。**不必在做事前先调本工具**；只有用户问起当前环境、或要按前台应用做判断时才调。`,
+    description: `查询 OpenPipal 当前运行环境，返回 JSON：{ mode: 'orb'|'docked'|'undocked', foregroundApp, isFullscreen }。orb = 用户在全屏应用里，OpenPipal 缩成悬浮球，用户看不到对话；docked = 侧栏挂在应用旁；undocked = 独立窗口。orb 模式宿主会在每轮运行时上下文里说明，不必在做事前先调本工具；用户问起当前环境、或要按前台应用做判断时才调。`,
     parameters: Type.Object({}),
     execute: async () => {
       const snap = getEnvironmentSnapshot()
@@ -1798,27 +1790,9 @@ function createPresentToUserTool(): AgentTool {
   return {
     name: 'present_to_user',
     label: '呈现到屏幕',
-    description: `把最终答案"推送"到用户当前看到的屏幕上——**orb 模式的必备工具**。
-
-**orb 模式下的核心约束**：用户看不到聊天 UI，所以：
-- ❌ 纯文本回复等于沉默——用户不会收到
-- ❌ 追问/澄清问题（"你是指哪个工具？"）会丢失——用户看不到追问
-- ✅ **必须**要么 best-effort 产出内容并调 present_to_user，要么调 ask_user（它有独立 UI 浮层会显示）
-
-**orb 模式的最佳行为模式**：
-1. 收到语音请求后，如果请求**大致清楚**（即使 STT 有轻微误识别也能推测意图），直接产出
-2. 产出后：短文本用 kind='text' 粘贴到前台应用；可视化/代码/长文用 kind='interactive' 开 Presenter
-3. 只有请求**完全无法解析**时，才调 ask_user（有浮层 UI 用户能看到）；**不要**用纯文本输出追问
-
-kind 选择：
-- 'text'：短文本结论、公式、一句话回答（≤200 字）→ 粘贴到前台应用（ClassIn 黑板吃 HTML/图 paste）
-- 'interactive'：可交互的 HTML/Artifact（函数图、表格、演示）→ 开 OpenPipal Presenter 窗口浮在上层，学生/观众从屏幕共享能看见
-
-示例：
-- text: present_to_user({ content: "答案是 x = 5", kind: "text" })
-- interactive: present_to_user({ content: "<html>...可交互函数图...</html>", kind: "interactive", title: "f(x)=x²" })
-
-docked 模式下用户能直接看对话，**不要调用**本工具。`,
+    description: `把内容推到用户正在看的屏幕上。orb 模式用：那时用户在全屏应用里看不到对话，纯文本回复和纯文本追问都到不了（要追问用 ask_user，它有自己的浮层）。
+kind='text'：短结论、公式、一句话（≤200 字），粘贴到前台应用；kind='interactive'：完整 HTML（函数图、表格、演示），开 Presenter 窗口浮在上层，屏幕共享的观众也能看见。
+用户能直接看到对话时（docked / undocked）不用调。`,
     parameters: Type.Object({
       content: Type.String({ description: 'text: 文本内容；interactive: 完整 HTML 字符串' }),
       kind: Type.Union([Type.Literal('text'), Type.Literal('interactive')], {
@@ -1858,6 +1832,10 @@ docked 模式下用户能直接看对话，**不要调用**本工具。`,
   }
 }
 
+const VERIFIER_PROFILE = 'verifier'
+/** 一轮里最多独立验收几次（首验 + 两次复验），与提示词「最多三轮」同一个数 */
+export const VERIFIER_MAX_PER_TURN = 3
+
 /**
  * subagent 工具：把一个子任务委派给 ~/.openpipal/subagents/ 里定义的子 agent 档位。
  *
@@ -1885,30 +1863,19 @@ function createSubagentTool(overrides?: {
   modelPresetId?: string
   teamId?: string
   channel?: string
+  /** 父对话开着云电脑：子 agent 也在同一台上干活 */
+  cloudComputer?: boolean
 }): AgentTool {
-  // 团队话题：同一个工具加一个 `pal` 参数就是"交接给成员"（不新造工具，设计稿 §4）。
-  // 可交接的 = 名单里除了自己（跑这条话题的 Lead）以外的人；交接次数按本轮给预算（§8 拐杖，team.md `handoff-budget: off` 关掉）
-  const team = overrides?.teamId ? resolveTeamScope(overrides.teamId, overrides.channel) : null
-  const handoffTargets = team ? team.members.filter(m => m.id !== overrides?.workspaceId) : []
-  const handoffBudget = team ? team.handoffBudget : 'off'
-  let handoffsUsed = 0
-  // 团队话题里这个工具只做交接（所有者 2026-09-14：团队里的活给成员做，不放通用子 agent）：
-  // 没有 profile 参数、pal 必填；要新角色先 manage_team 建成员再交接。规则住在参数 schema 里，说明只是把它讲给模型听
-  const description = team
-    ? `把活交接给团队「${team.name}」的成员：\`pal\` 填成员 id，它以自己的人设、记忆、技能做完再把结果带回来。\n` +
-      `可交接的成员：\n` +
-      (handoffTargets.map(m => `- ${m.name}：pal = ${m.id}${m.description ? `（${m.description}）` : ''}`).join('\n') || '- （名单里只有你自己；先用 manage_team 建成员）') +
-      `\n交接条写在 task 里：任务 / 依据（文件路径与事实）/ 输出放哪 / 没解决的 / 下一步谁。成员看不到本话题，背景要写全。\n` +
-      `本话题里没有通用子 agent：需要一个名单上没有的角色，先用 manage_team 的 create_member 把它建成成员，再交接给它。` +
-      (handoffBudget === 'off' ? '' : `本轮最多交接 ${handoffBudget} 次。`)
-    : `把一个独立子任务委派给隔离上下文的子 agent 完成。可用档位（从 ~/.openpipal/subagents/ 加载）：\n${describeAvailableProfiles()}\n\n` +
-      `调用时机：当主任务需要"开一个干净的上下文窗口"做信息收集 / 评估 / 调研 / 执行隔离子任务时。\n` +
-      `子 agent 不能调用 ask_user/questions_v2/create_artifact/create_visualizer/generate_document/present_to_user/subagent —— ` +
-      `这些工具的语义是"主 agent 决定"，子 agent 只能把结果汇报回来由主 agent 决定下一步。\n` +
-      `子 agent 跑完会返回它的 final text，作为本次工具的结果。`
+  // 团队（项目）对话里请帮手和普通对话一样选档位（所有者 2026-12-01：没有成员可交接了，独立验收也是请 verifier 档位）。
+  // 只多两样：帮手在项目的范围里跑（subagent-runner 按 teamId 收窄），一轮能请几次按 team.md 的 handoff-budget 算（§8 拐杖，`off` 关掉）
+  const budget = overrides?.teamId ? resolveTeamScope(overrides.teamId, overrides.channel)?.handoffBudget ?? 'off' : 'off'
+  let used = 0
+  let verified = 0
+  const description = `把一个独立子任务委派给隔离上下文的子 agent：它看不到主对话，跑完把最终文字作为本工具的结果返回。要开一个干净的上下文做信息收集 / 评估 / 调研 / 隔离执行时用。子 agent 不能向用户提问、不能交付作品（ask_user / create_artifact 这类由主 agent 决定），也不能再请子 agent。档位：\n${describeAvailableProfiles(!!overrides?.teamId)}` +
+    (budget === 'off' ? '' : `\n这条对话一轮最多请 ${budget} 次子 agent。`)
   return {
     name: 'subagent',
-    label: team ? '交接给成员' : '委派子 agent',
+    label: '委派子 agent',
     // 注：曾尝试加 executionMode: 'parallel' (per-tool 并发 override)，实测无效——
     // Pi 框架 agent-loop.js:235 逻辑是"global toolExecution='sequential' 一票否决所有
     // per-tool parallel"。要让 subagent 真并发 execute 需要全局改 'parallel' 并给所有
@@ -1918,68 +1885,64 @@ function createSubagentTool(overrides?: {
     // 但一次返回多个 toolCall block 仍能减少主 agent 的重复决策轮数。
     description,
     parameters: Type.Object({
-      ...(team
-        ? { pal: Type.String({ description: `要交接的成员的 Pal id（见工具说明里的名单）。` }) }
-        : { profile: Type.String({ description: `档位名（必须是上面列出的）。决定子 agent 的工具白名单和默认 system prompt。` }) }),
+      profile: Type.String({ description: '档位名（上面列出的之一），决定子 agent 的工具和默认提示词' }),
       task: Type.String({
-        description: `委派给子 agent 的任务描述。要具体、范围明确——子 agent 看不到主对话历史，所以任务里要包含完成它需要的全部背景。`,
+        description: '任务说明：子 agent 看不到主对话，完成它需要的背景都写在这里，范围要明确',
       }),
       persona: Type.Optional(
         Type.String({
-          description: `可选 inline 系统提示，会追加在档位默认 prompt 后。用于本次任务的额外角色细化（如"这次特别关注 React 18 之后的变化"）。不需要就省略。`,
+          description: '追加在档位默认提示词后面的一段，本次任务要额外强调什么时才给',
         })
       ),
       model: Type.Optional(
         Type.String({
-          description: `可选 model 字符串，必须是用户已经在 OpenPipal Settings 配过的预设（如 'gpt-4o-mini'）。找不到就 fallback 到主 agent 当前模型。多数情况不传，让它继承主模型即可。`,
+          description: '用户在设置里配过的模型预设名；不传或找不到就用主 agent 当前的模型',
         })
       ),
     }),
     execute: async (toolCallId, params, signal, onUpdate) => {
-      const { profile, pal, task, persona, model } = params as {
+      const { profile, task, persona, model } = params as {
         profile?: string
-        pal?: string
         task: string
         persona?: string
         model?: string
       }
       const fail = (text: string, errorMessage = text) => ({
         content: [{ type: 'text' as const, text }],
-        details: { subagent: { status: 'error', errorMessage, profileName: profile ?? pal } },
+        details: { subagent: { status: 'error', errorMessage, profileName: profile } },
         isError: true,
       })
 
-      // 参数 schema 已按有没有团队只留 pal 或 profile 一个；这两条只兜直接调 execute 的路（规则跳过校验时）
-      if (team && !pal) {
-        return fail('团队话题里 subagent 只做交接：pal 填成员的 id。需要名单上没有的角色，先用 manage_team 的 create_member 把它建成成员，再交接给它。')
+      // 参数 schema 里 profile 是必填的；这一条只兜直接调 execute 的路（规则跳过校验时）
+      if (!profile) return fail('要填 profile（子 agent 档位）')
+      // 提前校验 profile 名 —— 给主 agent 一个清晰错误而不是直接抛
+      const profiles = listSubagentProfiles(!!overrides?.teamId)
+      if (!profiles.find(p => p.name === profile)) {
+        const available = profiles.map(p => p.name).join(', ') || '(none)'
+        return fail(`未知 profile: "${profile}"。可用: ${available}`, `Unknown profile: ${profile}`)
       }
-      if (pal) {
-        // 交接给成员：名单校验 + 本轮预算。拒绝理由要带下一步（可交接的名单 / 先汇总再说）
-        if (!team) return fail('本会话不属于任何团队，没有可交接的成员')
-        const member = handoffTargets.find(m => m.id === pal)
-        if (!member) {
-          const list = handoffTargets.map(m => `${m.name}（${m.id}）`).join('、') || '（无）'
-          return fail(`「${pal}」不是本团队可交接的成员。可交接：${list}`)
-        }
-        if (handoffBudget !== 'off' && handoffsUsed >= handoffBudget) {
-          return fail(`本轮交接次数已用完（${handoffBudget} 次）。先把已有结果汇总回复，或如实回报卡在哪；下一轮再交接。`)
-        }
-        handoffsUsed++
-        console.log(`[Team] 交接 → ${member.name} (${member.id.slice(0, 8)})，本轮第 ${handoffsUsed} 次${handoffBudget === 'off' ? '' : ` / ${handoffBudget}`}`)
-      } else if (!profile) {
-        return fail('要填 profile（子 agent 档位）')
-      } else {
-        // 提前校验 profile 名 —— 给主 agent 一个清晰错误而不是直接抛
-        const profiles = listSubagentProfiles()
-        if (!profiles.find(p => p.name === profile)) {
-          const available = profiles.map(p => p.name).join(', ') || '(none)'
-          return fail(`未知 profile: "${profile}"。可用: ${available}`, `Unknown profile: ${profile}`)
-        }
+      // 本轮次数：拒绝理由要带下一步（先汇总再说）
+      if (budget !== 'off' && used >= budget) {
+        return fail(`这一轮已经请了 ${budget} 次子 agent，到上限了。先把已有结果汇总回复，或如实说明卡在哪；下一轮再请。`)
       }
-      const remaining = pal && handoffBudget !== 'off' ? `\n\n（本轮剩余交接次数：${handoffBudget - handoffsUsed}）` : ''
+      // 独立验收另有一道上限：提示词写的「最多三轮」弱模型不听，为打磨一直验下去（2026-12-01 ds 4.1 flash：
+      // 45 分钟请了 5 次、一次 4–6 分钟，任务没收尾）。`handoff-budget: off` 连它一起关
+      const verifying = budget !== 'off' && profile === VERIFIER_PROFILE
+      if (verifying && verified >= VERIFIER_MAX_PER_TURN) {
+        return fail(`这一轮已经独立验收 ${VERIFIER_MAX_PER_TURN} 次，到上限了。现在收尾：照最近一次验收的结果，逐条写清哪些通过、哪些没通过、哪些修了但没再验，直接汇报。`)
+      }
+      if (verifying) verified++
+      used++
+      // 项目任务请验收帮手：主人的原话、改代码的分支和起点由代码附上（做的人写的说明和标准可能比原话少）
+      const facts = profile === VERIFIER_PROFILE && overrides?.teamId ? verifierFacts(overrides.conversationId) : ''
+      if (overrides?.teamId) console.log(`[Team] 请子 agent ${profile}，本轮第 ${used} 次${budget === 'off' ? '' : ` / ${budget}`}${facts ? `，附上 App 取的事实 ${facts.length} 字` : ''}`)
+      const remaining = budget === 'off' ? ''
+        : verifying ? `\n\n（独立验收这一轮还能再请 ${VERIFIER_MAX_PER_TURN - verified} 次${verified >= VERIFIER_MAX_PER_TURN ? '：修完阻断问题就如实汇报收尾，不再验' : ''}）`
+        : `\n\n（这一轮还能再请 ${budget - used} 次子 agent）`
 
-      // 透传 runner 的 onUpdate 给 Pi 的 onUpdate
-      // 当前 pi-event-adapter 忽略 tool_execution_update（P4 会处理）—— 链路就位但 UI 端要 P4 才能看到流式
+      // 透传 runner 的 onUpdate 给 Pi 的 onUpdate：pi-event-adapter 把它转成 tool_progress（actor / childTool / path），
+      // 对话里那颗转圈的胶囊就能写出"谁在做、正在用什么工具、动哪个文件"，而不是干巴巴的「执行 Subagent…」
+      const actor = profile
       const onChildUpdate = onUpdate
         ? (partial: ChildAgentUpdate) => {
             const summary = partial.lastTool
@@ -1991,7 +1954,7 @@ function createSubagentTool(overrides?: {
                   : `子 agent 错误: ${partial.errorMessage || '未知'}`
             onUpdate({
               content: [{ type: 'text', text: summary }],
-              details: { subagent: partial },
+              details: { subagent: partial, actor },
             })
           }
         : undefined
@@ -2000,10 +1963,9 @@ function createSubagentTool(overrides?: {
         const { runChildAgent } = await import('./subagent-runner')
         const result = await runChildAgent({
           profile,
-          pal,
           teamId: overrides?.teamId,
           channel: overrides?.channel,
-          task,
+          task: facts ? `${task}\n\n${facts}` : task,
           persona,
           modelOverride: model,
           signal,
@@ -2013,20 +1975,28 @@ function createSubagentTool(overrides?: {
           roleName: overrides?.roleName,
           workingDir: overrides?.workingDir,
           modelPresetId: overrides?.modelPresetId,
+          cloudComputer: overrides?.cloudComputer,
           onUpdate: onChildUpdate,
         })
 
-        if (pal) console.log(`[Team] 交接完成 ← ${result.profileName}：${result.errorMessage ? `出错 ${result.errorMessage.slice(0, 80)}` : `${result.usage.turns} 轮，${(result.finalText || '').length} 字回报`}`)
+        // 中途停下（撞轮数上限、模型服务重试后仍断）时 finalText 只是它停下前最后一段话，常是"接下来我写第二部分…"；
+        // 原因以前只进 details，模型看不到，就把半句话当完整回报收了。这里把事实写在最前面，怎么接手由主 agent 判断
+        const maxTurns = result.errorMessage ? parseSubagentMaxTurnsNotice(result.errorMessage) : null
+        const stopped = result.errorMessage
+          ? `【子 agent 没做完就停了：${maxTurns !== null ? `用满了 ${maxTurns} 轮上限` : result.errorMessage.slice(0, 300)}】下面是它停下前最后说的话，只是半截，不是完整回报。\n\n`
+          : ''
+        const reply = stopped + (result.finalText || '(子 agent 无输出)')
         // details.subagent 是给 pi-event-adapter 用的 — adapter 会把这些字段序列化进
         // mcpArgs JSON（cardData），SubagentCard 展开态从 message.toolArgs 反序列化渲染
-        // 完整 child history（inline 折叠展示，不进 Workspace 侧栏）
+        // 完整 child history（inline 折叠展示，不进 Workspace 侧栏）。
+        // 跨轮回放的工具结果取的是这里的 finalText（adapter 的 mcpResult；卡片不展示它），停下的说明要一起带上，
+        // 否则下一轮回看历史时又只剩那半句话
         return {
-          content: [{ type: 'text', text: (result.finalText || (pal ? '(成员无输出)' : '(子 agent 无输出)')) + remaining }],
+          content: [{ type: 'text', text: reply + remaining }],
           details: {
             subagent: {
               status: result.errorMessage ? 'error' : 'complete',
               profileName: result.profileName,
-              ...(result.palId ? { palId: result.palId } : {}),
               modelId: result.modelId,
               task,
               persona,
@@ -2034,28 +2004,19 @@ function createSubagentTool(overrides?: {
               usage: result.usage,
               stopReason: result.stopReason,
               errorMessage: result.errorMessage,
-              finalText: result.finalText,
+              finalText: stopped ? reply : result.finalText,
             },
           },
           isError: !!result.errorMessage,
         }
       } catch (e) {
         const msg = (e as Error).message
-        console.error(`[Subagent] 执行失败 ${pal ? `pal=${pal}` : `profile=${profile}`}:`, e)
-        return fail(`${pal ? '交接' : 'Subagent'} 执行失败: ${msg}`, msg)
+        console.error(`[Subagent] 执行失败 profile=${profile}:`, e)
+        return fail(`Subagent 执行失败: ${msg}`, msg)
       }
     },
   }
 }
-
-/**
- * manage_team：团队自己的事（改名 / 章程 / 名单 / Lead）。只给**在 App 里跟主人聊的 Lead**——
- * 定时 / webhook 话题没有它（章程不能在没人看的时候漂），成员也没有（子代理黑名单）。
- * 这是设计稿 §5 第④层"治理只有人能改"的具体形态：人在场、由 Lead 代笔，写的还是同一份 team.md。
- */
-/** create_member 的 look 参数说明：配饰清单 + 像什么角色。清单是常量，只拼一次 */
-const LOOK_DESCRIPTION = '新成员头像上的配饰（create_member，可选）：按它的角色挑一个最像的，其余（颜色、轮廓）自动组合。可选：' +
-  PAL_ACCESSORIES.map(a => `${a}=${ACCESSORY_HINTS[a]}`).join('；')
 
 /**
  * 跨会话（所有者 2026-09-16）：列 / 读 / 发消息到这台机器上的其他单对话。一个工具三个动作，不拆三个。
@@ -2066,7 +2027,7 @@ function createConversationsTool(ctx: { conversationId: string }): AgentTool {
     name: 'conversations',
     label: '其他对话',
     description:
-      '这台机器上的其他对话（不含团队话题）：list 列出，read 读某条的记录，send 把消息发过去——对方会在它自己的对话里回复，' +
+      '这台机器上的其他对话（不含项目里的对话）：list 列出，read 读某条的记录，send 把消息发过去——对方会在它自己的对话里回复，' +
       '回复直接带回来；对方正忙就排队送达、稍后用 read 看结果。多线程任务要互通进展、问对方结论时用。',
     parameters: Type.Object({
       action: Type.Union([Type.Literal('list'), Type.Literal('read'), Type.Literal('send')], { description: 'list=列出其他对话；read=读记录；send=发消息' }),
@@ -2098,77 +2059,153 @@ function createConversationsTool(ctx: { conversationId: string }): AgentTool {
   }
 }
 
-function createManageTeamTool(ctx: { teamId: string; leadId: string }): AgentTool {
-  const listPals = (): string => {
-    const team = readTeam(ctx.teamId)
-    const members = new Set(team?.members ?? [])
-    const others = listWorkspaces().filter(w => !members.has(w.id))
-    return others.length
-      ? others.map(w => `- ${w.name}（pal_id: ${w.id}）${w.description ? `：${w.description}` : ''}`).join('\n')
-      : '（没有可加入的现成 Pal；需要角色就 create_member）'
+/**
+ * 团队（项目）主对话里的 team_thread：把活开成任务、跟进、看进展（形状见 shared/team-thread.ts，逻辑在 team-threads）。
+ * 只在主对话里有；任务对话和子 agent（子代理黑名单）都拿不到——任务不能再开任务。
+ * start / send 立即返回，任务在后台跑，做完汇报自动发回主对话。每条任务都是同一个 AI 自己做（所有者 2026-12-01：没有成员）。
+ */
+function createTeamThreadTool(ctx: { mainId: string }): AgentTool {
+  // 只有一个模型时没得挑，不占说明；名字是界面上的显示名（内置的只叫「内置模型」，见 threadModelChoices）
+  const models = threadModelChoices()
+  const modelNames = models.length >= 2 ? models.flatMap(m => m.name ? [m.name] : []) : []
+  return {
+    name: 'team_thread',
+    label: '项目任务',
+    description:
+      '把活开成任务：start 开一条新任务（立即返回，你在一条单独的任务对话里把它做完，做完汇报会自动发回这条对话）；' +
+      'send 给已有任务补要求 / 退回返工 / 转达主人的答复；list 看所有任务在哪一步；read 看某条任务具体做了什么；resolve 把主人认可的任务标成已完成。' +
+      (modelNames.length ? `\n任务默认用项目给任务定的模型；某一条想换（比如简单的活用小一点的模型），start 时填 model。能用的模型：${modelNames.join('、')}` : ''),
+    parameters: Type.Object({
+      action: Type.Union([Type.Literal('start'), Type.Literal('send'), Type.Literal('list'), Type.Literal('read'), Type.Literal('resolve')], { description: 'start=开任务；send=跟进；list=看进展；read=读记录；resolve=标成已完成' }),
+      title: Type.Optional(Type.String({ description: 'start：任务标题，十来个字，主人在任务列表里看到的就是它' })),
+      brief: Type.Optional(Type.String({ description: 'start：交给任务的话。任务看不到这条对话，要写全：主人的原话、要交什么、依据（文件路径与事实）、哪些必须先问主人' })),
+      repo: Type.Optional(Type.String({ description: 'start：要改的代码仓库的文件夹（项目共享文件夹里的，或项目的工作目录）。填了，这条任务会有自己的仓库副本和分支，和别的任务、主人的工作区互不影响。项目的工作目录本身就是仓库时不用填' })),
+      model: Type.Optional(Type.String({ description: 'start：这一条用哪个模型跑（填模型名）；不填就用项目给任务定的，一般不用填' })),
+      thread_id: Type.Optional(Type.String({ description: 'send / read / resolve：任务 id（start 的结果或 list 里有）' })),
+      message: Type.Optional(Type.String({ description: 'send：要补的要求、差在哪、或主人的答复' })),
+      limit: Type.Optional(Type.Number({ description: 'read 读最近几条，默认 30，最多 200' })),
+    }),
+    execute: async (_id, params) => {
+      const p = params as { action: string; title?: string; brief?: string; model?: string; repo?: string; thread_id?: string; message?: string; limit?: number }
+      switch (p.action) {
+        case 'start': {
+          const r = await startThread({ mainId: ctx.mainId, title: p.title ?? '', brief: p.brief ?? '', model: p.model, repo: p.repo })
+          if (!r.ok) return textResult(`没开成：${r.error}`)
+          const started: StartedThread = { id: r.threadId, title: (p.title ?? '').trim() }
+          return textResult(
+            `已开任务「${p.title}」（任务 id ${r.threadId}，任务文件夹 ${r.folder}${r.repo ? `，代码分支 ${r.repo.branch}` : ''}）。${r.uncommitted ? `主人的工作区里有 ${r.uncommitted} 处没提交的改动，不在这条任务的副本里，告诉他一声。` : ''}它在后台做，做完汇报会自动发回这里——现在告诉主人开了什么，然后结束这一轮，不用等。`,
+            { args: { startedThread: started } }
+          )
+        }
+        case 'send': {
+          if (!p.thread_id) return textResult('send 需要 thread_id')
+          const r = await sendToThread({ mainId: ctx.mainId, threadId: p.thread_id, text: p.message ?? '' })
+          return textResult(r.ok
+            ? `已发给任务「${r.title}」${r.queued ? '（它正在忙，排在这一轮之后）' : ''}。它做完汇报会自动发回这里，不用等。`
+            : `没发出去：${r.error}`)
+        }
+        case 'list': {
+          const threads = listThreads(ctx.mainId)
+          return textResult(threads.length
+            ? threads.map(t => `- ${t.id} · ${t.title} · ${THREAD_GROUP_LABEL[t.group]}${t.note ? ` · ${t.note}` : ''}`).join('\n')
+            : '还没有开过任务。')
+        }
+        case 'read': {
+          if (!p.thread_id) return textResult('read 需要 thread_id')
+          const r = await readThread(ctx.mainId, p.thread_id, p.limit)
+          return textResult(r.ok ? r.text : r.error)
+        }
+        case 'resolve': {
+          if (!p.thread_id) return textResult('resolve 需要 thread_id')
+          const owned = listThreads(ctx.mainId).some(t => t.id === p.thread_id)
+          return textResult(owned && await resolveThread(p.thread_id) ? '已标成已完成。' : `没有这条任务：${p.thread_id}`)
+        }
+        default:
+          return textResult(`未知 action: ${p.action}`)
+      }
+    }
   }
+}
+
+/** 章程参数的说明：组建和改章程同一份 */
+const CHARTER_DESCRIPTION = '章程正文：项目自己的目标（要交付什么、做到什么算完成）/ 怎么干活 / 东西放哪 / 几条坑。写成项目的口吻（"我们要交付…"），别写成"主人要求…""依据后续需求…"这种转述——项目里每条对话开工前都整篇读，读到的应该是目标本身。200 行以内'
+
+/**
+ * 普通对话里的 manage_team：只有「组建」一个动作（所有者 2026-11-11 定的：建团队是一次设置，不是一条话题）。
+ * 主人在普通对话里说"建个项目做 X"时，一次调用建好名字和章程；活在项目的主对话里做，不在这条对话里做。
+ * 结果里带 foundedTeam，对话流据此画一张进项目的卡。只给桌面面：人在场才动团队。
+ * 2026-12-01 起项目里没有成员和组长：不再建 Pal。
+ */
+function createFoundTeamTool(): AgentTool {
+  return {
+    name: 'manage_team',
+    label: '项目',
+    description:
+      '给主人建一个项目：围着一件长期的事（一个产品、一门课、一份周报）的一条主对话，主人什么都发到那里，要动手的活在那里开成任务分头做。主人要"建个项目 / 长期做一件事"时用。不同性质的活各建各的项目。\n' +
+      '建好后项目出现在左栏；项目的活在项目的主对话里做——这条对话里不做，你也开不了那边的任务。\n' +
+      '主人同一句话里已经说了要项目做什么，就把那件事照原话写进 first_task：对话里的卡片会给主人一个「开始做」按钮，点了就带着这段话进项目的主对话，不用再说一遍。',
+    parameters: Type.Object({
+      action: Type.Literal('found', { description: 'found=建一个新项目' }),
+      name: Type.String({ description: '项目名' }),
+      charter: Type.Optional(Type.String({ description: CHARTER_DESCRIPTION })),
+      first_task: Type.Optional(Type.String({ description: '主人这次要项目做的事：照主人的原话写全，要求和限制一条都别丢。主人只让建项目、没说做什么，或说了先别开始，就不填' })),
+    }),
+    execute: async (_id, params) => {
+      const p = params as { name?: string; charter?: string; first_task?: string }
+      if (!p.name?.trim()) return textResult('错误：请给项目名（name）')
+      const firstTask = p.first_task?.trim()
+      try {
+        // 带着活来却没写章程：章程至少写上目标，否则主对话会当它是空项目、先拉着主人聊这个项目做什么
+        const team = foundTeam({ name: p.name, charter: p.charter?.trim() || (firstTask ? `## 我们要交付的\n${firstTask}` : undefined) })
+        return textResult(
+          `项目「${team.name}」已建好，已出现在左栏。\n` +
+          (firstTask
+            ? '对话里有一张卡，主人点「开始做」就带着刚才的要求进到项目的主对话，在那里接着做。请这样告诉主人（一两句就够）；项目的活不在这条对话里做。'
+            : '对话里有一张卡，主人点了就进到项目的主对话，在那里说要做什么。请这样告诉主人；项目的活不在这条对话里做。'),
+          { args: { foundedTeam: { id: team.id, name: team.name, ...(firstTask ? { firstTask } : {}) } } }
+        )
+      } catch (error) {
+        return textResult(`失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+}
+
+/**
+ * 项目对话里的 manage_team：看、改名、写章程。只给主人在场的项目对话（桌面 / 远程面），任务里没有——
+ * 定时 / webhook / 任务汇报那几轮没有它（章程不能在没人看的时候漂），子 agent 也没有（子代理黑名单）。
+ * 这是设计稿 §5 第④层"治理只有人能改"的具体形态：人在场、由 AI 代笔，写的还是同一份 team.md。
+ */
+function createManageTeamTool(ctx: { teamId: string }): AgentTool {
   const describeTeam = (): string => {
     const team = readTeam(ctx.teamId)
-    if (!team) return '团队不存在'
-    const names = team.members.map(id => {
-      const w = listWorkspaces().find(x => x.id === id)
-      return `${w?.name ?? id.slice(0, 8)}${id === team.lead ? '（Lead）' : ''}（${id}）`
-    })
-    return `团队「${team.name}」\n成员：${names.join('、')}\n天花板：${team.tier}\n章程：${team.charter ? `\n${team.charter}` : '（空）'}`
+    if (!team) return '项目不存在'
+    return `项目「${team.name}」\n天花板：${team.tier}\n章程：${team.charter ? `\n${team.charter}` : '（空）'}`
   }
   return {
     name: 'manage_team',
-    label: '团队',
-    description:
-      '团队自己的事：起名字、写章程、加成员、建新成员、移出成员、换 Lead。跟主人聊清楚一段就落一段，不用等最后。\n' +
-      `主人现有、可以直接加进来的 Pal：\n${listPals()}`,
+    label: '项目',
+    description: '项目自己的事：看现状、起名字、写章程。跟主人聊清楚一段就落一段，不用等最后。',
     parameters: Type.Object({
-      action: Type.Union([
-        Type.Literal('show'), Type.Literal('rename'), Type.Literal('set_charter'), Type.Literal('add_member'),
-        Type.Literal('create_member'), Type.Literal('remove_member'), Type.Literal('set_lead')
-      ], { description: 'show=看当前状态；rename=改团队名；set_charter=整篇写章程（会替换）；add_member=加现成 Pal；create_member=建一个新成员；remove_member=移出；set_lead=换 Lead' }),
-      name: Type.Optional(Type.String({ description: '团队名（rename）或新成员的名字（create_member）' })),
-      charter: Type.Optional(Type.String({ description: '章程正文（set_charter）：目的 / 名单各管什么 / 怎么干活 / 东西放哪 / 几条坑。200 行以内，成员每次开工都整篇读' })),
-      pal_id: Type.Optional(Type.String({ description: 'Pal id（add_member / remove_member / set_lead）' })),
-      description: Type.Optional(Type.String({ description: '新成员的一句话介绍（create_member）' })),
-      persona: Type.Optional(Type.String({ description: '新成员的人设（create_member）：它做什么、怎么做、不做什么；写成 Markdown' })),
-      look: Type.Optional(Type.String({ description: LOOK_DESCRIPTION })),
+      action: Type.Union([Type.Literal('show'), Type.Literal('rename'), Type.Literal('set_charter')], { description: 'show=看当前状态；rename=改项目名；set_charter=整篇写章程（会替换）' }),
+      name: Type.Optional(Type.String({ description: '项目名（rename）' })),
+      charter: Type.Optional(Type.String({ description: `${CHARTER_DESCRIPTION}（set_charter）` })),
     }),
     execute: async (_id, params) => {
-      const p = params as { action: string; name?: string; charter?: string; pal_id?: string; description?: string; persona?: string; look?: string }
+      const p = params as { action: string; name?: string; charter?: string }
       try {
         switch (p.action) {
           case 'show':
             return textResult(describeTeam())
           case 'rename': {
-            if (!p.name?.trim()) return textResult('错误：请给团队名（name）')
-            const team = renameTeam(ctx.teamId, p.name)
-            return textResult(`团队已改名为「${team.name}」`)
+            if (!p.name?.trim()) return textResult('错误：请给项目名（name）')
+            const team = updateTeamMd(ctx.teamId, { name: p.name })
+            return textResult(`项目已改名为「${team.name}」`)
           }
           case 'set_charter': {
             if (p.charter === undefined) return textResult('错误：请给章程正文（charter）')
             updateTeamMd(ctx.teamId, { charter: p.charter })
             return textResult(`章程已写入（${p.charter.trim().split('\n').length} 行）`)
-          }
-          case 'add_member': {
-            if (!p.pal_id?.trim()) return textResult('错误：请给 pal_id')
-            const team = addTeamMember(ctx.teamId, p.pal_id.trim())
-            return textResult(`已加入。现在的名单：${team.members.length} 人\n${describeTeam()}`)
-          }
-          case 'create_member': {
-            if (!p.name?.trim() || !p.persona?.trim()) return textResult('错误：建成员要给 name 和 persona')
-            const { memberId, mark } = createTeamMember(ctx.teamId, { name: p.name, description: p.description, persona: p.persona, look: p.look })
-            return textResult(`成员「${p.name.trim()}」已建好并加入名单（pal_id: ${memberId}，头像：${mark.accessory} / ${mark.hue}+${mark.accent} / ${mark.shape}）。交接给它时 subagent 的 pal 填这个 id。`)
-          }
-          case 'remove_member': {
-            if (!p.pal_id?.trim()) return textResult('错误：请给 pal_id')
-            const team = removeTeamMember(ctx.teamId, p.pal_id.trim())
-            return textResult(`已移出。现在的名单：${team.members.length} 人`)
-          }
-          case 'set_lead': {
-            if (!p.pal_id?.trim()) return textResult('错误：请给 pal_id')
-            const team = setTeamLead(ctx.teamId, p.pal_id.trim())
-            return textResult(`Lead 已换成 ${team.lead}。注意：这条话题仍由你跑完；新话题起由新 Lead 接。`)
           }
           default:
             return textResult(`未知 action: ${p.action}`)
@@ -2194,9 +2231,11 @@ export interface OpenPipalProductToolOptions {
   executeCodeBackend?: CodeExecutionBackend
   /** 会话级权限档位（编码助手专属）。'readonly' 时写类工具连 schema 都不发给模型。 */
   permissionTier?: PermissionTier
-  /** 团队话题：subagent 工具据此开放 `pal` 交接 */
+  /** 团队（项目）对话：manage_team / team_thread 据此开放，subagent 据此按项目的范围跑、按 handoff-budget 限次 */
   teamId?: string
   channel?: string
+  /** 本对话开着云电脑：委派出去的子 agent 也用同一台 */
+  cloudComputer?: boolean
 }
 
 export function buildOpenPipalProductTools(
@@ -2230,8 +2269,10 @@ export function buildOpenPipalProductTools(
   // 沿用原行为，每次现算，不参与跨轮前缀缓存）
   const cid = overrides?.conversationId
   const sticky = cid ? toolStickiness.get(cid) : undefined
-  // 团队话题里 subagent 是交接原语，没有 profile 也要在
-  const includeSubagent = listSubagentProfiles().length > 0 || !!sticky?.subagent || !!overrides?.teamId
+  // 项目的主对话：有 team_thread；2026-12-05 起也有 subagent（主对话自己做的活，要独立验收时自己请；预算和项目里别的对话一样按 handoff-budget）
+  const teamMain = !!overrides?.teamId && isTeamMain(cid)
+  if (teamMain && cid) noteMainTurn(cid)
+  const includeSubagent = listSubagentProfiles(!!overrides?.teamId).length > 0 || !!sticky?.subagent
   const includeBrowser = isBrowserControlAvailable() || !!sticky?.browser
   if (cid) {
     // includeSubagent/includeBrowser 已经是"曾经true || 现在true"，直接写回即单调只进不出
@@ -2244,7 +2285,7 @@ export function buildOpenPipalProductTools(
     createAskUserTool(askUserResolver),
     createQuestionsV2Tool(),
     // 定规则：只递交要求，文件由后台 Evolver 写（hooks/set-rule-tool）
-    createSetRuleTool({ conversationId: overrides?.conversationId, roleName, workspaceId: overrides?.workspaceId }),
+    createSetRuleTool({ conversationId: overrides?.conversationId, roleName, workspaceId: overrides?.workspaceId, teamId: overrides?.teamId, channel: overrides?.channel }),
     createGenerateDocumentTool(overrides?.workspaceId, overrides?.conversationId),
     createVisualizerTool(),
     createArtifactTool(overrides?.conversationId, roleName, overrides?.roleBrief, agentPolicies),
@@ -2256,13 +2297,18 @@ export function buildOpenPipalProductTools(
     createCopyStarterComponentTool({ workingDir: overrides?.workingDir }),
     createUpdateTodosTool(overrides?.conversationId),
     createExecuteCodeTool(overrides?.workingDir, overrides?.executeCodeBackend),
-    createManageTaskTool(overrides?.workspaceId, overrides?.conversationId, roleName),
-    // 跨会话：有会话身份才有（语音桥 / 无 conversationId 的路径拿不到）；Pal 是否拿到由档案白名单决定（filterOpenPipalTools）
-    ...(overrides?.conversationId ? [createConversationsTool({ conversationId: overrides.conversationId })] : []),
-    // 团队自己的事：只给在 App 里跟主人聊的 Lead（scheduler 面没有；成员在子代理黑名单里拿不到）
-    ...(overrides?.teamId && source === 'desktop' && overrides.workspaceId && overrides.workspaceId === resolveTeamScope(overrides.teamId, overrides.channel)?.lead
-      ? [createManageTeamTool({ teamId: overrides.teamId, leadId: overrides.workspaceId })]
+    createManageTaskTool(overrides?.workspaceId, overrides?.conversationId, roleName,
+      teamMain && overrides?.teamId ? { teamId: overrides.teamId, ...(overrides.channel ? { channel: overrides.channel } : {}) } : undefined),
+    // 跨会话：有会话身份才有（语音桥 / 无 conversationId 的路径拿不到）；Pal 是否拿到由档案白名单决定（filterOpenPipalTools）。
+    // 项目里的对话没有：项目里协调走 team_thread；以前它们由 Pal 跑、本来就拿不到，换成默认助手跑之后照旧不给
+    ...(overrides?.conversationId && !overrides?.teamId ? [createConversationsTool({ conversationId: overrides.conversationId })] : []),
+    // 项目自己的事（改名 / 章程）：只给主人在场的项目对话（scheduler 面没有）；任务里没有，子 agent 在黑名单里拿不到
+    ...(overrides?.teamId && (source === 'desktop' || source === 'remote') && !teamThreadOf(cid)
+      ? [createManageTeamTool({ teamId: overrides.teamId })]
       : []),
+    ...(teamMain && cid ? [createTeamThreadTool({ mainId: cid })] : []),
+    // 普通对话（不在项目里）：同名工具只开「组建」一个动作，也只给桌面面
+    ...(!overrides?.teamId && (source === 'desktop' || source === 'remote') ? [createFoundTeamTool()] : []),
     // subagent 委派工具 —— 本会话内曾经有 profile 就粘滞保留（opt-in 文件约定 + 前缀缓存粘滞）
     ...(includeSubagent
       ? [createSubagentTool({
@@ -2273,7 +2319,8 @@ export function buildOpenPipalProductTools(
           workingDir: overrides?.workingDir,
           modelPresetId: overrides?.modelPresetId,
           teamId: overrides?.teamId,
-          channel: overrides?.channel
+          channel: overrides?.channel,
+          cloudComputer: overrides?.cloudComputer
         })]
       : []),
     // 浏览器控制工具 —— 本会话内曾经连接过扩展就粘滞保留（断连后调用由工具自身报错兜底）

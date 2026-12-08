@@ -2,11 +2,13 @@
  * 运行时配置管理
  * 优先从 ~/.openpipal/config.json 读取模型配置，.env 作为回退
  */
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, statSync, copyFileSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { randomUUID } from 'crypto'
 import { resolveCacheRetentionForModel } from './prompt-cache-fifo'
+import { DEFAULT_CLOUD_ALLOWED_SITES, normalizeCloudSite } from '../shared/cloud-site-contract'
+import { WHATS_NEW_ID, whatsNewDue } from '../shared/whats-new'
 import {
   normalizeLocalePreference,
   type LocalePreference
@@ -150,6 +152,38 @@ export interface SearchConfig {
   apiKey: string
 }
 
+/**
+ * 云电脑服务配置（AI 在云端带桌面的电脑上干活）。
+ * v1 服务商只有 E2B；没有内置 key —— 用户不填就是没配，不做回退。
+ */
+export interface CloudComputerConfig {
+  provider: 'e2b'
+  apiKey: string
+  /** 没活干多少分钟后自动休眠；缺省 10。只收 CLOUD_COMPUTER_IDLE_MINUTES 里的档位 */
+  idleMinutes?: number
+  /** 云电脑能上哪些网站：limited = 只上 allowedSites 里的（缺省）；open = 不限制 */
+  network?: CloudComputerNetwork
+  /** limited 时能上的网站；没存过 = DEFAULT_CLOUD_ALLOWED_SITES。用户在设置里删过、加过就存整张 */
+  allowedSites?: string[]
+}
+
+export type CloudComputerNetwork = 'limited' | 'open'
+export { DEFAULT_CLOUD_ALLOWED_SITES, normalizeCloudSite }
+
+function normalizeSiteList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const sites = value.map(item => typeof item === 'string' ? normalizeCloudSite(item) : null).filter((s): s is string => !!s)
+  return Array.from(new Set(sites))
+}
+
+/** 设置页可选的闲置休眠档位。上限 60：E2B 免费档单次最长只能开 1 小时 */
+export const CLOUD_COMPUTER_IDLE_MINUTES = [5, 10, 15, 30, 60] as const
+export const DEFAULT_CLOUD_COMPUTER_IDLE_MINUTES = 10
+
+function normalizeIdleMinutes(value: unknown): number {
+  return CLOUD_COMPUTER_IDLE_MINUTES.includes(value as never) ? value as number : DEFAULT_CLOUD_COMPUTER_IDLE_MINUTES
+}
+
 export interface VoiceConfig {
   /** openai (兼容 302.ai) | azure */
   provider: string
@@ -193,6 +227,7 @@ export interface OpenPipalConfig {
   autoMemoryEnabled?: boolean      // 自动记忆提取（默认 true）
   lastExportDir?: string           // 产物导出目录（默认 ~/Downloads；用户在导出弹窗改过就记住）
   searchConfig?: SearchConfig      // web_search 的搜索服务配置（缺省回退 .env 内置 key）
+  cloudComputerConfig?: CloudComputerConfig // 云电脑服务配置（无内置回退）
   voiceConfig?: VoiceConfig        // P2: 语音通话服务配置
   voiceConfigDoubao?: VoiceConfig  // 豆包同声传译2.0:仅 interpreter 角色语音走它(与 voiceConfig 并存,不互踩)
   /**
@@ -215,6 +250,8 @@ export interface OpenPipalConfig {
    * 用户点完成或跳过,写入 true,后续启动不再弹出。
    */
   onboardingCompleted?: boolean
+  /** 看过的那一批「这次更新了什么」（shared/whats-new.ts 的 WHATS_NEW_ID）；和当前这批不一样就摆一次 */
+  whatsNewSeen?: string
 }
 
 // 预设服务商
@@ -352,15 +389,31 @@ export function loadConfig(): OpenPipalConfig {
       }
       return config
     }
-  } catch {
-    // ignore
+  } catch (err: any) {
+    // 读不出来（多半是坏 JSON）时下面按空配置继续——而每个 setter 都是 读→改→存，下一次保存就会把
+    // 这份文件盖成只剩一个字段。盖之前留一份原件，模型预设和 key 还救得回来。
+    const corruptCopy = `${CONFIG_PATH}.corrupt`
+    try {
+      if (existsSync(CONFIG_PATH) && !existsSync(corruptCopy)) {
+        copyFileSync(CONFIG_PATH, corruptCopy)
+        console.error(`[Config] config.json 读取失败，原件已留在 ${corruptCopy}:`, err?.message)
+      }
+    } catch { /* 留底失败不阻断启动 */ }
   }
   return {}
 }
 
-export function saveConfig(config: OpenPipalConfig): void {
+/** 先写临时文件再改名：写到一半崩溃时原文件保持完整，不会留下半截 JSON。 */
+function writeConfigFile(config: unknown): void {
   ensureDir()
-  writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2))
+  const tmp = `${CONFIG_PATH}.${process.pid}.tmp`
+  const mode = existsSync(CONFIG_PATH) ? statSync(CONFIG_PATH).mode & 0o777 : undefined
+  writeFileSync(tmp, JSON.stringify(config, null, 2), { encoding: 'utf-8', mode })
+  renameSync(tmp, CONFIG_PATH)
+}
+
+export function saveConfig(config: OpenPipalConfig): void {
+  writeConfigFile(config)
 }
 
 // ---- 服务商实体化（configVersion 2）----
@@ -484,6 +537,25 @@ export function getOnboardingCompleted(): boolean {
 export function setOnboardingCompleted(value: boolean): void {
   const config = loadConfig()
   config.onboardingCompleted = value
+  // 新用户刚看完整套引导，不再接着给他讲「比上一版多了什么」
+  if (value) config.whatsNewSeen = WHATS_NEW_ID
+  saveConfig(config)
+}
+
+/** 装上新版后第一次打开：要不要摆「这次更新了什么」（规则在 shared/whats-new.ts） */
+export function isWhatsNewDue(): boolean {
+  const config = loadConfig()
+  return whatsNewDue({
+    onboardingCompleted: config.onboardingCompleted === true,
+    seen: config.whatsNewSeen,
+    isolated: !!process.env.OPENPIPAL_ISOLATED_HOME?.trim()
+  })
+}
+
+export function markWhatsNewSeen(): void {
+  const config = loadConfig()
+  if (config.whatsNewSeen === WHATS_NEW_ID) return
+  config.whatsNewSeen = WHATS_NEW_ID
   saveConfig(config)
 }
 
@@ -522,11 +594,30 @@ export function getEffectiveModelConfig(): ModelConfig {
  * 红线：判定生效配置是否在用内置凭证（.env 注入或 builtin 服务商实体的 key）。
  * 以 key 等值判定——要遮蔽的正是这份凭证对应的连接信息与模型名。
  */
+/** 标了 builtin 的服务商实体里的 key（团队搬上云端电脑前，传出去的包要和它们逐个比对） */
+export function builtinProviderKeys(): string[] {
+  return (loadConfig().modelProviders || []).filter(p => p.builtin && p.apiKey).map(p => p.apiKey)
+}
+
 export function isBuiltinModelCredential(mc: ModelConfig): boolean {
   if (!mc.apiKey) return false
   if (process.env.OPENAI_API_KEY && mc.apiKey === process.env.OPENAI_API_KEY) return true
   const config = loadConfig()
   return (config.modelProviders || []).some(p => p.builtin && !!p.apiKey && p.apiKey === mc.apiKey)
+}
+
+/**
+ * 内置服务商名下的模型名。用量流水里记的是真名，按模型归并给界面看之前要拿这份名单换成「内置模型」
+ * （红线：内置模型的名字不出主进程）。自己另配的预设恰好同名时也一并算进去——宁可并错，不可露出。
+ */
+export function builtinModelNames(): Set<string> {
+  const config = loadConfig()
+  const builtinIds = new Set((config.modelProviders || []).filter(p => p.builtin).map(p => p.id))
+  const names = new Set((config.modelPresets || []).filter(p => p.providerId && builtinIds.has(p.providerId)).map(p => p.config.model))
+  const effective = getEffectiveModelConfig()
+  if (isBuiltinModelCredential(effective)) names.add(effective.model)
+  names.delete('')
+  return names
 }
 
 /**
@@ -634,6 +725,75 @@ export function clearSearchConfig(): void {
   console.log('[Config] 已清除自定义搜索配置，回退到内置')
 }
 
+// ─── 云电脑配置 ──────────────────────────────────────────────────────────────
+
+/** 当前云电脑配置；每次现读，设置页保存后下一次使用即生效。 */
+export function getCloudComputerConfig(): Required<CloudComputerConfig> {
+  const config = loadConfig()
+  return {
+    provider: 'e2b',
+    apiKey: config.cloudComputerConfig?.apiKey || '',
+    idleMinutes: normalizeIdleMinutes(config.cloudComputerConfig?.idleMinutes),
+    network: config.cloudComputerConfig?.network === 'open' ? 'open' : 'limited',
+    allowedSites: normalizeSiteList(config.cloudComputerConfig?.allowedSites) ?? [...DEFAULT_CLOUD_ALLOWED_SITES]
+  }
+}
+
+/** 展示口径：key 恒掩码，明文不出主进程。 */
+export function getCloudComputerConfigForDisplay(): Required<CloudComputerConfig> & { configured: boolean } {
+  const cc = getCloudComputerConfig()
+  return { ...cc, apiKey: maskApiKey(cc.apiKey), configured: !!cc.apiKey }
+}
+
+export type CloudComputerConfigPatch = {
+  provider: 'e2b'
+  apiKey?: string
+  idleMinutes?: number
+  network?: CloudComputerNetwork
+  allowedSites?: string[]
+}
+
+/** key 以外用户调过的几样（休眠档位、上网名单）：删 key 时留着，没调过就不写 */
+function cloudComputerPreferences(cc: CloudComputerConfig | undefined): Omit<CloudComputerConfig, 'provider' | 'apiKey'> {
+  return {
+    ...(cc?.idleMinutes !== undefined ? { idleMinutes: cc.idleMinutes } : {}),
+    ...(cc?.network ? { network: cc.network } : {}),
+    ...(cc?.allowedSites ? { allowedSites: cc.allowedSites } : {})
+  }
+}
+
+/**
+ * 保存云电脑配置（patch 语义）。空 apiKey = 保留原值；没带的项保留原值。
+ * 什么都没有时不写空壳。休眠档位、上网名单都可以先于 key 单独保存。
+ */
+export function saveCloudComputerConfig(patch: CloudComputerConfigPatch): void {
+  const config = loadConfig()
+  const existing = config.cloudComputerConfig
+  const apiKey = (patch.apiKey || '').trim() || existing?.apiKey || ''
+  const preferences = cloudComputerPreferences({
+    ...existing,
+    provider: 'e2b',
+    apiKey,
+    ...(patch.idleMinutes !== undefined ? { idleMinutes: normalizeIdleMinutes(patch.idleMinutes) } : {}),
+    ...(patch.network === 'open' || patch.network === 'limited' ? { network: patch.network } : {}),
+    ...(patch.allowedSites !== undefined ? { allowedSites: normalizeSiteList(patch.allowedSites) ?? [] } : {})
+  })
+  if (!apiKey && Object.keys(preferences).length === 0) return
+  config.cloudComputerConfig = { provider: 'e2b', apiKey, ...preferences }
+  saveConfig(config)
+  console.log('[Config] 云电脑配置已更新: e2b')
+}
+
+/** 删除 key；用户调过的休眠档位、上网名单留着。 */
+export function clearCloudComputerConfig(): void {
+  const config = loadConfig()
+  const preferences = cloudComputerPreferences(config.cloudComputerConfig)
+  if (Object.keys(preferences).length > 0) config.cloudComputerConfig = { provider: 'e2b', apiKey: '', ...preferences }
+  else delete config.cloudComputerConfig
+  saveConfig(config)
+  console.log('[Config] 已清除云电脑 key')
+}
+
 // ─── Voice (Realtime) 配置 ───────────────────────────────────────────────────
 
 /**
@@ -707,13 +867,6 @@ export function setInterpretTargetLanguage(target: string): void {
   config.voiceConfigDoubao = { ...config.voiceConfigDoubao, sourceLanguage: source, targetLanguage: target }
   saveConfig(config)
   console.log(`[Config] 同传 ${source}→${target}`)
-}
-
-/**
- * 获取当前模型名
- */
-export function getCurrentModel(): string {
-  return getEffectiveModelConfig().model
 }
 
 function nonApiResponseMessage(baseUrl: string): string {
@@ -877,6 +1030,17 @@ export function supportsEffortDial(mc: ModelConfig): boolean {
   }
 
   if (mc.provider === 'custom' && mc.apiFormat === 'anthropic') return true
+  // 自定义 Responses 端点：档位字段是 Pi 自己生成的（reasoning.effort / configuration_update），
+  // 模型对象借的是目录里同名模型的档位表（见 createCustomResponsesModel），问它就是正确答案。
+  // 漏了这一条时 custom + openai-responses 掉进下面的 completions 判定、一律答"没有档位"：
+  // 桌面输入框只剩开关，ACP 传 high 也照发 low（2026-11-16 外部应用 gpt-6.1-terra 实案）。
+  if (mc.provider === 'custom' && mc.apiFormat === 'openai-responses') {
+    try {
+      return getSupportedThinkingLevels(buildModelFromConfig(mc)).filter((level) => level !== 'off').length > 1
+    } catch {
+      return false
+    }
+  }
   if (mc.provider === 'anthropic' || mc.provider === 'openai') return true
   if (!usesOpenAICompletions(mc)) return false
   const format = resolveThinkingFormat(mc)
@@ -1041,6 +1205,28 @@ function ensureQwenBudgetOutputHeadroom(payload: Record<string, any>, thinkingBu
       return
     }
   }
+}
+
+/**
+ * 请求体里实际带出去的思考参数，给日志对账用（只读，不改请求）。
+ * 各家方言字段不同：Responses 是 reasoning.effort，Chat Completions 是 reasoning_effort，
+ * Anthropic 是 thinking / output_config，Qwen 是 enable_thinking / thinking_budget。
+ * 一个都没带时返回 '-'。
+ */
+export function describeRequestThinking(payload: unknown): string {
+  if (!payload || typeof payload !== 'object') return '-'
+  const source = payload as Record<string, unknown>
+  const parts = ['reasoning', 'reasoning_effort', 'thinking', 'output_config', 'enable_thinking', 'thinking_budget']
+    .filter(key => source[key] !== undefined)
+    .map(key => `${key}=${JSON.stringify(source[key])}`)
+  // 支持对话中途换档的 Responses 模型：顶层 reasoning.effort 恒为 medium，真正的档位在 input 里
+  // 最后一条 configuration_update 上（Pi 的做法）。只看顶层会把 high 和 low 都读成 medium。
+  const updates = Array.isArray(source.input)
+    ? (source.input as any[]).filter(item => item?.type === 'configuration_update')
+    : []
+  const last = updates[updates.length - 1]
+  if (last) parts.push(`configuration_update=${JSON.stringify(last.reasoning)}`)
+  return parts.join(' ') || '-'
 }
 
 /**
@@ -1473,6 +1659,19 @@ function borrowThinkingLevelMap(modelId: string | undefined): Record<string, unk
   return piLevelMapIndex.get(id) || undefined
 }
 
+/**
+ * 自定义 OpenAI 兼容端点只向模板借**协议形状**（api / provider），模型自己的事实不借——
+ * 模板是 groq 目录里随手挑的一个，它是谁由 Pi 的目录决定，不由我们决定。
+ *
+ * 2026-12-08 升 Pi 1.8.0 时实撞：groq 目录从 7 个模型减到 4 个、已经没有不带思考的，回落到的
+ * gpt-oss-120b 把三样东西带给了**所有**自定义端点——"思考关不掉"的档位表（设置里「关闭思考」
+ * 那一行消失、关思考被挪成 low）、65536 的输出上限（原来 131072）、它自己的单价（用量里的花费
+ * 高出约 7 倍）。下面两个数沿用升级前那个模板（llama-3.1-8b-instant）给的值，行为不变；
+ * 自定义端点的真实单价我们并不知道。档位表见 borrowThinkingLevelMap：借得到用借的，借不到就没有。
+ */
+const CUSTOM_COMPAT_MAX_TOKENS = 131072
+const CUSTOM_COMPAT_COST = { input: 0.05, output: 0.08, cacheRead: 0, cacheWrite: 0 }
+
 function createCustomCompatModel(mc: ModelConfig): Model<any> {
   const thinkingFormat = resolveThinkingFormat(mc)
   if (thinkingFormat === 'zai') {
@@ -1524,7 +1723,10 @@ function createCustomCompatModel(mc: ModelConfig): Model<any> {
     baseUrl: mc.baseUrl,
     reasoning: !!mc.supportsThinking,  // Pi 内部条件之一：model.reasoning 必须为真
     compat,
-    ...(borrowedLevels ? { thinkingLevelMap: borrowedLevels } : {}),
+    // 显式写出来、不用条件展开：没借到时要盖掉模板自带的表（见 CUSTOM_COMPAT_MAX_TOKENS 上方的说明）
+    thinkingLevelMap: borrowedLevels,
+    maxTokens: CUSTOM_COMPAT_MAX_TOKENS,
+    cost: { ...CUSTOM_COMPAT_COST },
     input: mc.supportsImages === false ? ['text'] : ['text', 'image'],
     // 用户填的窗口必须传给 pi-ai：它每次请求前按 contextWindow − 估算载荷 − 4096 夹 max_tokens，
     // 最低夹到 1。2026-09-18 实案：deepseek-flash 预设填了 1M，这里漏传、pi-ai 拿到模板的 131072，
@@ -1605,7 +1807,12 @@ function createCustomAnthropicModel(mc: ModelConfig): Model<any> {
  */
 function createCustomResponsesModel(mc: ModelConfig): Model<any> {
   const openaiModels = piGetModels('openai' as any)
-  const template = openaiModels.find((m: any) => !m.reasoning) || openaiModels[0]
+  // 目录里有同名的 Responses 模型就拿它当模板：协议是用户声明的、地址是用户的，但模型自身的事实
+  // （思考档位表、单价、输出上限）跟着模型名走。否则这些全是无关模板的值——gpt-6.1-sol 不能关思考
+  // （thinkingLevelMap.off=null），照旧模板发 effort:'none' 会被接口 400 拒掉，子代理 / 团队成员
+  // （固定关思考）一上来就死（2026-11-12 实案）；花费也按模板的 30/60 美元算，高出十几倍。
+  const sameId = openaiModels.find((m: any) => m.id === (mc.model || '').trim() && m.api === 'openai-responses')
+  const template = sameId || openaiModels.find((m: any) => !m.reasoning) || openaiModels[0]
   if (!template) {
     // 理论不可达：Pi 内置 openai 模型表非空（截至集成时有 gpt-4/gpt-4-turbo 等多个条目）。
     throw new Error('[Config] Pi 内置 openai 模型表为空，无法构造自定义 Responses 端点')
@@ -1668,6 +1875,16 @@ function normalizeEndpoint(baseUrl: string | undefined): string {
  */
 let piEndpointIndex: Map<string, string> | null = null
 
+/**
+ * Pi 1.3 起把 OpenCode Zen / Go 搬到按协议分的 /inference/* 地址，用户存过的自定义端点还是旧的
+ * 官方地址。旧地址仍认作同一家——认领到的是 Pi 的真条目，请求随条目走 Pi 现在的官方地址（同一家、同一把 key）。
+ * 【日落条件】存量配置里不再有这两个地址时删掉。
+ */
+const LEGACY_PI_ENDPOINTS: Record<string, string> = {
+  'https://opencode.ai/zen/v1': 'opencode',
+  'https://opencode.ai/zen/go/v1': 'opencode-go'
+}
+
 function getPiEndpointIndex(): Map<string, string> {
   if (piEndpointIndex) return piEndpointIndex
   const index = new Map<string, string>()
@@ -1684,6 +1901,10 @@ function getPiEndpointIndex(): Map<string, string> {
     }
   } catch { /* 目录读不出来就当没有索引，退回自定义兼容路径 */ }
   ambiguous.forEach((key) => index.delete(key))
+  const providers = new Set(index.values())
+  for (const [endpoint, provider] of Object.entries(LEGACY_PI_ENDPOINTS)) {
+    if (providers.has(provider) && !index.has(endpoint)) index.set(endpoint, provider)
+  }
   piEndpointIndex = index
   return index
 }
@@ -1710,7 +1931,7 @@ function resolvePiCatalogModelForEndpoint(mc: ModelConfig): Model<any> | undefin
     return undefined
   }
   if (!model) return undefined
-  return patchStaleGlmThinkingLevels({
+  return patchPiThinkingLevels({
     ...model,
     ...(mc.supportsThinking !== undefined ? { reasoning: mc.supportsThinking } : {}),
     ...(mc.supportsImages === false ? { input: ['text'] } : {}),
@@ -1735,6 +1956,27 @@ function patchStaleGlmThinkingLevels(model: Model<any>): Model<any> {
     thinkingLevelMap: { ...GLM_ALWAYS_THINKING_LEVEL_MAP },
     compat: { ...(model as any).compat, supportsReasoningEffort: true }
   } as Model<any>
+}
+
+/**
+ * Pi 1.5.0 目录把 opencode go 上的 deepseek-v4.1-flash 标成思考关不掉（`thinkingLevelMap.off = null`），
+ * 实测不对：2026-11-17 直连 opencode.ai/inference/go 发 `thinking:{type:'disabled'}`，200、
+ * reasoning_tokens=0、流里没有 reasoning_content；同一个模型的 DeepSeek 官方条目
+ * （deepseek/deepseek-flash）本来就没有这一项。照目录走的后果：输入框不画「关」，存着「关」的
+ * 对话也被压成 low。去掉 off 这一项，Pi 关思考时就照常发 disabled（openai-completions 的 deepseek 分支）。
+ * 【日落条件】Pi 的 opencode-go/deepseek-v4.1-flash 条目不再写 off: null 后删掉。
+ */
+function patchOpencodeGoDeepseekOff(model: Model<any>): Model<any> {
+  const map = (model as any).thinkingLevelMap
+  if ((model as any).provider !== 'opencode-go' || (model as any).id !== 'deepseek-v4.1-flash') return model
+  if (map?.off !== null) return model
+  const { off: _off, ...levels } = map
+  return { ...model, thinkingLevelMap: levels } as Model<any>
+}
+
+/** Pi 目录条目的思考档位表补丁，三个取条目的出口共用 */
+function patchPiThinkingLevels(model: Model<any>): Model<any> {
+  return patchOpencodeGoDeepseekOff(patchStaleGlmThinkingLevels(model))
 }
 
 /**
@@ -1791,7 +2033,7 @@ function resolveModelFromConfig(mc: ModelConfig): Model<any> {
     }
     if (model) {
       console.log(`[Config] Pi 模型已映射: ${piProvider}/${mc.model}`)
-      return patchStaleGlmThinkingLevels(model)
+      return patchPiThinkingLevels(model)
     }
     console.warn(`[Config] Pi 内置模型表没有 ${piProvider}/${mc.model}`)
     const models = piGetModels(piProvider as any)
@@ -1855,7 +2097,7 @@ function piCatalogModelFor(mc: ModelConfig): Model<any> | undefined {
   if (piProvider) {
     try {
       const model = piGetModel(piProvider as any, (mc.model || '').trim() as any)
-      return model ? patchStaleGlmThinkingLevels(model) : undefined
+      return model ? patchPiThinkingLevels(model) : undefined
     } catch {
       return undefined
     }
@@ -1958,15 +2200,25 @@ export function resolveAuxThinkingLevel(mc: ModelConfig, model: { reasoning?: un
  * completions 路径 pi-ai 不自动加思考余量，reasoning token 计入 completion 预算，
  * 标题生成的 30 tokens 会在思考阶段就被截断。+2048 对齐 pi 自身 low 档思考预算
  * （simple-options adjustMaxTokensForThinking 的默认值）。
+ *
+ * temperature 只发给不思考的模型。OpenAI 的推理模型（gpt-5.x / 6.x）带上它就 400
+ * "Unsupported parameter: 'temperature'"——2026-11-06 验收实测 gpt-6.1-sol / gpt-5.6-sol / gpt-6-luna
+ * 的标题生成每轮都失败、退回截断。Anthropic 开思考时也不许改 temperature，别家推理模型多半直接忽略它，
+ * 所以只要模型是推理模型、或这次要开思考，就不发。
  */
 export function auxCompletionTuning(
   mc: ModelConfig,
   model: { reasoning?: unknown },
-  baseMaxTokens: number
-): { reasoning: 'low' | undefined; maxTokens: number } {
-  return resolveAuxThinkingLevel(mc, model) === 'low'
-    ? { reasoning: 'low', maxTokens: baseMaxTokens + 2048 }
-    : { reasoning: undefined, maxTokens: baseMaxTokens }
+  baseMaxTokens: number,
+  temperature?: number
+): { reasoning: 'low' | undefined; maxTokens: number; temperature: number | undefined } {
+  const thinking = resolveAuxThinkingLevel(mc, model) === 'low'
+  const sendTemperature = !thinking && !model.reasoning
+  return {
+    reasoning: thinking ? 'low' : undefined,
+    maxTokens: thinking ? baseMaxTokens + 2048 : baseMaxTokens,
+    temperature: sendTemperature ? temperature : undefined
+  }
 }
 
 
@@ -2058,8 +2310,25 @@ export function updateModelPreset(id: string, name: string, mc: ModelConfig): bo
 
 export function deleteModelPreset(id: string): void {
   const config = loadConfig()
+  const removed = (config.modelPresets || []).find(p => p.id === id)
   config.modelPresets = (config.modelPresets || []).filter(p => p.id !== id)
-  if (config.activePresetId === id) delete config.activePresetId
+  if (config.activePresetId === id) {
+    // 删的是正在用的：换到剩下的（先挑非内置，同设置页选中项的回落顺序）；一个不剩就连快照一起清——
+    // 留着 modelConfig，getAvailableModels 会把它补录回来，删了又冒出来
+    const providers = config.modelProviders || []
+    const next = config.modelPresets.find(p => !providers.find(x => x.id === p.providerId)?.builtin) ?? config.modelPresets[0]
+    if (next) {
+      config.activePresetId = next.id
+      config.modelConfig = resolvePresetConfig(next, config)
+    } else {
+      delete config.activePresetId
+      delete config.modelConfig
+    }
+  }
+  // 服务商名下不剩模型 → 实体连同 key 一起删（设置页本来就不显示空壳，留着只是把 key 永远存在盘上）
+  if (removed?.providerId && !config.modelPresets.some(p => p.providerId === removed.providerId)) {
+    config.modelProviders = (config.modelProviders || []).filter(p => p.id !== removed.providerId)
+  }
   saveConfig(config)
 }
 
@@ -2175,8 +2444,11 @@ export function getAvailableModels(): Array<{ id: string; name: string; model: s
     }
   }
 
-  // 自动补录：modelConfig 存在但不在预设中 → 创建真实预设
-  if (config.modelConfig?.apiKey) {
+  // 自动补录：modelConfig 存在但不在预设中 → 创建真实预设。
+  // activePresetId 指着现存预设时 modelConfig 就是它的解析快照，不能拿预设缓存去比——
+  // 服务商改过网关后缓存里的 baseUrl 是旧的，会误补出一条重复预设并把"正在用"挪过去
+  const activeExists = config.modelPresets.some(p => p.id === config.activePresetId)
+  if (config.modelConfig?.apiKey && !activeExists) {
     const exists = config.modelPresets.some(p =>
       p.config.model === config.modelConfig!.model && p.config.baseUrl === config.modelConfig!.baseUrl
     )
@@ -2289,7 +2561,7 @@ export function clearWorkingDir(): void {
     if (!existsSync(CONFIG_PATH)) return
     const config = JSON.parse(readFileSync(CONFIG_PATH, 'utf-8'))
     delete config.workingDir
-    writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf-8')
+    writeConfigFile(config)
   } catch (err) {
     console.error('[Config] 清除工作目录失败:', err)
   }
@@ -2304,8 +2576,7 @@ export function setWorkingDir(dir: string): void {
       config = JSON.parse(readFileSync(CONFIG_PATH, 'utf-8'))
     }
     config.workingDir = dir
-    ensureDir()
-    writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf-8')
+    writeConfigFile(config)
   } catch (err) {
     console.error('[Config] 保存工作目录失败:', err)
   }

@@ -54,7 +54,7 @@ function ReviewButtons({
         aria-label={t('designSystemBrowser.gallery.review.approvedAction')}
         aria-pressed="true"
         onClick={() => onVerdict(rel, 'up')}
-        className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-brand-600 bg-brand-50 dark:text-brand-300 dark:bg-brand-500/15 px-1.5 py-0.5 rounded-full hover:bg-brand-100 dark:hover:bg-brand-500/25 transition-colors"
+        className="inline-flex items-center gap-1 shrink-0 text-sw-xs font-medium text-brand-600 bg-brand-50 dark:text-brand-300 dark:bg-brand-500/15 px-1.5 py-0.5 rounded-full hover:bg-brand-100 dark:hover:bg-brand-500/25 transition-colors"
       >
         ✓ {t('designSystemBrowser.gallery.review.approved')}
       </button>
@@ -111,7 +111,7 @@ function ReviewCommentBox({
       placeholder={t('designSystemBrowser.gallery.review.commentPlaceholder')}
       rows={2}
       onBlur={(e) => onComment(rel, e.target.value)}
-      className="mt-1 w-full text-xs px-2 py-1.5 rounded border border-red-200 dark:border-red-500/30 bg-white dark:bg-surface-0 text-surface-700 placeholder:text-surface-400 resize-none focus:outline-none focus:border-red-300"
+      className="mt-1 w-full text-sw-sm px-2 py-1.5 rounded border border-red-200 dark:border-red-500/30 bg-white dark:bg-surface-0 text-surface-700 placeholder:text-surface-400 resize-none focus:outline-none focus:border-red-300"
     />
   )
 }
@@ -287,7 +287,7 @@ export function DesignSystemGallery({ name }: { name: string }): JSX.Element {
     return (
       <div
         data-testid="ds-gallery"
-        className="flex-1 flex items-center justify-center text-xs text-surface-400"
+        className="flex-1 flex items-center justify-center text-sw-sm text-surface-400"
       >
         {status === 'loading'
           ? t('designSystemBrowser.gallery.loading')
@@ -304,13 +304,13 @@ export function DesignSystemGallery({ name }: { name: string }): JSX.Element {
       {/* 头部 */}
       <div className="px-5 pt-5 pb-4 border-b border-surface-100">
         <div className="flex items-center gap-2 flex-wrap">
-          <h1 className="text-lg font-semibold text-surface-900 break-words">
+          <h1 className="text-sw-lg font-semibold text-surface-900 break-words">
             {manifest.title || manifest.name}
           </h1>
           {compiledCount !== null && (
             <span
               data-testid="ds-compiled-badge"
-              className="inline-flex items-center gap-1 shrink-0 rounded-full bg-brand-50 dark:bg-brand-500/15 px-2 py-0.5 text-[11px] font-medium text-brand-600 dark:text-brand-300"
+              className="inline-flex items-center gap-1 shrink-0 rounded-full bg-brand-50 dark:bg-brand-500/15 px-2 py-0.5 text-sw-xs font-medium text-brand-600 dark:text-brand-300"
               title={t('designSystemBrowser.gallery.compiledTitle')}
             >
               {t('designSystemBrowser.gallery.compiled', { count: compiledCount })}
@@ -318,11 +318,11 @@ export function DesignSystemGallery({ name }: { name: string }): JSX.Element {
           )}
         </div>
         {manifest.description && (
-          <p className="mt-1.5 text-sm text-surface-600 leading-relaxed break-words">
+          <p className="mt-1.5 text-sw-base text-surface-600 leading-relaxed break-words">
             {manifest.description}
           </p>
         )}
-        <div className="mt-2 text-[11px] font-mono text-surface-400 break-all">
+        <div className="mt-2 text-sw-xs font-mono text-surface-400 break-all">
           {manifest.path}
         </div>
       </div>
@@ -330,7 +330,7 @@ export function DesignSystemGallery({ name }: { name: string }): JSX.Element {
       {/* 分组卡墙 */}
       {manifest.groups.map(section => (
         <section key={section.group} className="px-5 py-4 border-b border-surface-100">
-          <div className="mb-3 text-[11px] font-medium uppercase tracking-wide text-surface-500">
+          <div className="mb-3 text-sw-xs font-medium uppercase tracking-wide text-surface-500">
             {section.group}
           </div>
           <div className="flex flex-wrap gap-4">
@@ -357,11 +357,11 @@ export function DesignSystemGallery({ name }: { name: string }): JSX.Element {
                 <div className="mt-1.5 px-0.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-medium text-surface-700 truncate">
+                      <div className="text-sw-sm font-medium text-surface-700 truncate">
                         {card.name}
                       </div>
                       {card.subtitle && (
-                        <div className="text-[11px] text-surface-400 truncate">{card.subtitle}</div>
+                        <div className="text-sw-xs text-surface-400 truncate">{card.subtitle}</div>
                       )}
                     </div>
                     <ReviewButtons rel={card.rel} entry={review[card.rel]} t={t} onVerdict={setVerdict} />
@@ -377,14 +377,14 @@ export function DesignSystemGallery({ name }: { name: string }): JSX.Element {
       {/* UI Kits */}
       {manifest.kits.length > 0 && (
         <section className="px-5 py-4 border-b border-surface-100">
-          <div className="mb-3 text-[11px] font-medium uppercase tracking-wide text-surface-500">
+          <div className="mb-3 text-sw-xs font-medium uppercase tracking-wide text-surface-500">
             {t('designSystemBrowser.gallery.uiKits')}
           </div>
           <div className="space-y-5">
             {manifest.kits.map(kit => (
               <div key={kit.rel} data-testid="ds-gallery-kit" className="flex flex-col">
                 <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <div className="text-xs font-medium text-surface-700">
+                  <div className="text-sw-sm font-medium text-surface-700">
                     {kit.label}
                   </div>
                   <ReviewButtons rel={kit.rel} entry={review[kit.rel]} t={t} onVerdict={setVerdict} />
@@ -412,7 +412,7 @@ export function DesignSystemGallery({ name }: { name: string }): JSX.Element {
       {/* 规范文档 */}
       {readmeText && (
         <section className="px-5 py-4">
-          <div className="mb-3 text-[11px] font-medium uppercase tracking-wide text-surface-500">
+          <div className="mb-3 text-sw-xs font-medium uppercase tracking-wide text-surface-500">
             {t('designSystemBrowser.gallery.guidelines')}
           </div>
           <div className="prose-light max-w-none">
@@ -427,7 +427,7 @@ export function DesignSystemGallery({ name }: { name: string }): JSX.Element {
           data-testid="ds-review-bar"
           className="sticky bottom-0 border-t border-surface-200 bg-white/95 dark:bg-surface-0/95 backdrop-blur px-5 py-2.5 flex flex-wrap items-center justify-between gap-3"
         >
-          <div className="flex min-w-0 flex-wrap gap-x-2 gap-y-1 text-xs text-surface-500">
+          <div className="flex min-w-0 flex-wrap gap-x-2 gap-y-1 text-sw-sm text-surface-500">
             <span className="font-medium text-brand-600 dark:text-brand-300">
               {t('designSystemBrowser.gallery.review.confirmed', { count: counts.up })}
             </span>
@@ -442,7 +442,7 @@ export function DesignSystemGallery({ name }: { name: string }): JSX.Element {
             data-testid="ds-review-send"
             disabled={counts.up + counts.down === 0 || feedbackSent}
             onClick={sendFeedback}
-            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-md bg-brand-500 text-ink-on-accent hover:bg-brand-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            className="inline-flex items-center gap-1.5 text-sw-sm font-medium px-3 py-1.5 rounded-md bg-brand-500 text-ink-on-accent hover:bg-brand-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             <Send size={12} />
             {feedbackSent

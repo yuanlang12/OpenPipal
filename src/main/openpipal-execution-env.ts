@@ -1,15 +1,19 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { constants as fsConstants } from 'node:fs'
-import { access } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { constants as fsConstants, type Stats } from 'node:fs'
+import { access, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { constants as osConstants, homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ExecutionError,
+  FileError,
+  type ExecResult,
+  type ExecutionEnv,
+  type FileErrorCode,
+  type FileInfo,
   type Result,
   type ShellExecOptions
-} from '@earendil-works/pi-agent-core'
-import { NodeExecutionEnv } from '@earendil-works/pi-agent-core/node'
+} from './execution-env'
 import {
   getGitDotenvExcludesFile,
   getGitTemplateDir,
@@ -17,8 +21,11 @@ import {
   isSandboxed,
   pickGitCredentialEnv,
   sanitizeEnvironment,
-  wrapCommandStrict
+  wrapCommandStrict,
+  wrapCommandWithSites
 } from './sandbox-manager'
+import { allowedConversationSites } from './local-site-access'
+import type { SandboxTenant } from './pi-security'
 import { detectGitRemoteUse } from './git-policy'
 import { hasGitGrant } from './git-policy-store'
 import { buildGitCredentialEnv, resolveGitToken } from './git-credential-bridge'
@@ -127,6 +134,29 @@ function shellQuote(value: string): string {
 
 function toError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
+}
+
+const NODE_FILE_ERROR_CODES: Record<string, FileErrorCode> = {
+  ABORT_ERR: 'aborted',
+  ENOENT: 'not_found',
+  EACCES: 'permission_denied',
+  EPERM: 'permission_denied',
+  ENOTDIR: 'not_directory',
+  EISDIR: 'is_directory',
+  EINVAL: 'invalid'
+}
+
+function toFileError(error: unknown, fallbackPath: string): FileError {
+  if (error instanceof FileError) return error
+  const cause = toError(error)
+  const nodeError = error as NodeJS.ErrnoException
+  const code = (nodeError?.code && NODE_FILE_ERROR_CODES[nodeError.code]) || 'unknown'
+  return new FileError(code, cause.message, typeof nodeError?.path === 'string' ? nodeError.path : fallbackPath, cause)
+}
+
+function toFileInfo(filePath: string, stats: Stats): FileInfo | null {
+  const kind = stats.isFile() ? 'file' : stats.isDirectory() ? 'directory' : stats.isSymbolicLink() ? 'symlink' : null
+  return kind && { name: path.basename(filePath), path: filePath, kind, size: stats.size, mtimeMs: stats.mtimeMs }
 }
 
 function resolvePath(cwd: string, requestedPath: string): string {
@@ -396,15 +426,15 @@ function killProcessTree(child: ChildProcess): void {
 }
 
 /**
- * Product-owned policy wrapper around pi-core's public Node execution backend.
+ * This computer as an ExecutionEnv.
  *
- * Filesystem operations continue to use the public NodeExecutionEnv. Process
- * execution is implemented here because the upstream exec() return path buffers
- * stdout and stderr without a ceiling. OpenPipal keeps bounded tail buffers,
- * supplies a finite timeout, kills the complete process group on cancellation,
- * and never inherits provider credentials.
+ * File operations are plain `node:fs` with paths resolved against cwd (`~`,
+ * `~/…` and `file://` expanded). Commands keep bounded tail buffers, a finite
+ * timeout, kill the whole process group on cancellation, and never inherit
+ * provider credentials.
  */
-export class OpenPipalNodeExecutionEnv extends NodeExecutionEnv {
+export class OpenPipalNodeExecutionEnv implements ExecutionEnv {
+  readonly cwd: string
   private readonly safeEnv: Record<string, string>
   private readonly policy: OpenPipalExecutionPolicy
   private readonly activeExecutions = new Set<ActiveExecution>()
@@ -415,22 +445,26 @@ export class OpenPipalNodeExecutionEnv extends NodeExecutionEnv {
   private readonly conversationId?: string
   /** bash（macOS / Linux 原生，Windows 走 Git Bash）或 powershell（仅 Windows） */
   private readonly shell: OpenPipalShellKind
+  /** 谁在跑命令（Pal / 团队）：沙箱按它加租户墙。缺省 = 默认助手，沙箱与以前一样 */
+  private readonly tenant?: SandboxTenant
   private closed = false
 
   constructor(
     cwd: string,
     policy: Partial<OpenPipalExecutionPolicy> = {},
     conversationId?: string,
-    shell: OpenPipalShellKind = 'bash'
+    shell: OpenPipalShellKind = 'bash',
+    tenant?: SandboxTenant
   ) {
     const safeEnv = Object.fromEntries(
       Object.entries(getSanitizedEnv())
         .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
     )
-    super({ cwd, shellEnv: safeEnv })
+    this.cwd = cwd
     this.safeEnv = safeEnv
     this.conversationId = conversationId
     this.shell = shell
+    this.tenant = tenant
     this.policy = {
       defaultTimeoutSeconds: policy.defaultTimeoutSeconds ?? OPENPIPAL_DEFAULT_SHELL_TIMEOUT_SECONDS,
       maxTimeoutSeconds: policy.maxTimeoutSeconds ?? OPENPIPAL_MAX_SHELL_TIMEOUT_SECONDS,
@@ -440,10 +474,72 @@ export class OpenPipalNodeExecutionEnv extends NodeExecutionEnv {
     validatePolicy(this.policy)
   }
 
-  override async exec(
+  private async file<T>(
+    requestedPath: string,
+    abortSignal: AbortSignal | undefined,
+    operation: (resolved: string) => Promise<T>
+  ): Promise<Result<T, FileError>> {
+    const resolved = resolvePath(this.cwd, requestedPath)
+    if (abortSignal?.aborted) return { ok: false, error: new FileError('aborted', 'aborted', resolved) }
+    try {
+      return { ok: true, value: await operation(resolved) }
+    } catch (error) {
+      return { ok: false, error: toFileError(error, resolved) }
+    }
+  }
+
+  async absolutePath(requestedPath: string): Promise<Result<string, FileError>> {
+    return { ok: true, value: resolvePath(this.cwd, requestedPath) }
+  }
+
+  canonicalPath(requestedPath: string): Promise<Result<string, FileError>> {
+    return this.file(requestedPath, undefined, resolved => realpath(resolved))
+  }
+
+  fileInfo(requestedPath: string): Promise<Result<FileInfo, FileError>> {
+    return this.file(requestedPath, undefined, async (resolved) => {
+      const info = toFileInfo(resolved, await lstat(resolved))
+      if (!info) throw new FileError('invalid', 'Unsupported file type', resolved)
+      return info
+    })
+  }
+
+  readTextFile(requestedPath: string, abortSignal?: AbortSignal): Promise<Result<string, FileError>> {
+    return this.file(requestedPath, abortSignal, resolved => readFile(resolved, { encoding: 'utf8', signal: abortSignal }))
+  }
+
+  readBinaryFile(requestedPath: string, abortSignal?: AbortSignal): Promise<Result<Uint8Array, FileError>> {
+    return this.file(requestedPath, abortSignal, resolved => readFile(resolved, { signal: abortSignal }))
+  }
+
+  writeFile(requestedPath: string, content: string | Uint8Array, abortSignal?: AbortSignal): Promise<Result<void, FileError>> {
+    return this.file(requestedPath, abortSignal, async (resolved) => {
+      await mkdir(path.dirname(resolved), { recursive: true })
+      if (abortSignal?.aborted) throw new FileError('aborted', 'aborted', resolved)
+      await writeFile(resolved, content, { signal: abortSignal })
+    })
+  }
+
+  createDir(requestedPath: string, options: { recursive?: boolean; abortSignal?: AbortSignal } = {}): Promise<Result<void, FileError>> {
+    return this.file(requestedPath, options.abortSignal, async (resolved) => {
+      await mkdir(resolved, { recursive: options.recursive ?? true })
+    })
+  }
+
+  remove(
+    requestedPath: string,
+    options: { recursive?: boolean; force?: boolean; abortSignal?: AbortSignal } = {}
+  ): Promise<Result<void, FileError>> {
+    return this.file(requestedPath, options.abortSignal, resolved => rm(resolved, {
+      recursive: options.recursive ?? false,
+      force: options.force ?? false
+    }))
+  }
+
+  async exec(
     command: string,
     options?: ShellExecOptions
-  ): Promise<Result<{ stdout: string; stderr: string; exitCode: number }, ExecutionError>> {
+  ): Promise<Result<ExecResult, ExecutionError>> {
     if (this.closed || options?.abortSignal?.aborted) {
       return { ok: false, error: new ExecutionError('aborted', 'aborted') }
     }
@@ -452,6 +548,7 @@ export class OpenPipalNodeExecutionEnv extends NodeExecutionEnv {
     if (!timeoutResult.ok) return timeoutResult
 
     let script: ReturnType<typeof createTemporaryCodeFile> | undefined
+    let releaseSites: (() => void) | undefined
     let executableCommand = command
     const sandboxed = isSandboxed()
     if (sandboxed && this.shell === 'powershell') {
@@ -465,7 +562,15 @@ export class OpenPipalNodeExecutionEnv extends NodeExecutionEnv {
     try {
       if (sandboxed) {
         script = createTemporaryCodeFile('sh', command)
-        executableCommand = await wrapCommandStrict(`bash ${shellQuote(script.path)}`)
+        // 这条对话里用户批过的网站，只给这条对话的命令多放行（没批过任何网站时走原路，一个字节都不变）
+        const sites = allowedConversationSites(this.conversationId)
+        if (sites.length > 0) {
+          const wrapped = await wrapCommandWithSites(`bash ${shellQuote(script.path)}`, this.tenant, sites)
+          executableCommand = wrapped.command
+          releaseSites = wrapped.release
+        } else {
+          executableCommand = await wrapCommandStrict(`bash ${shellQuote(script.path)}`, this.tenant)
+        }
         if (this.closed || options?.abortSignal?.aborted) {
           return { ok: false, error: new ExecutionError('aborted', 'aborted') }
         }
@@ -539,6 +644,7 @@ export class OpenPipalNodeExecutionEnv extends NodeExecutionEnv {
       }
     } finally {
       script?.dispose()
+      releaseSites?.()
     }
   }
 
@@ -660,7 +766,7 @@ export class OpenPipalNodeExecutionEnv extends NodeExecutionEnv {
       child.once('error', (error) => {
         settle({ ok: false, error: new ExecutionError('spawn_error', error.message, error) })
       })
-      child.once('close', (code) => {
+      child.once('close', (code, signal) => {
         if (terminationReason === 'callback_error') {
           const cause = callbackError ?? new Error('Shell output callback failed')
           settle({ ok: false, error: new ExecutionError('callback_error', cause.message, cause) })
@@ -692,14 +798,15 @@ export class OpenPipalNodeExecutionEnv extends NodeExecutionEnv {
           value: {
             stdout: stdout.value(),
             stderr: stderr.value(),
-            exitCode: code ?? 0
+            // 被信号杀掉时 code 是 null——报成 0 会让被 OOM 杀掉的构建看起来像成功
+            exitCode: code ?? (signal ? 128 + (osConstants.signals[signal] ?? 0) : 1)
           }
         })
       })
     })
   }
 
-  override async cleanup(): Promise<void> {
+  async cleanup(): Promise<void> {
     this.closed = true
     const pending = Array.from(this.activeExecutions)
     for (const execution of pending) execution.terminateAsAborted()
@@ -713,12 +820,6 @@ export class OpenPipalNodeExecutionEnv extends NodeExecutionEnv {
         })
       ])
       if (timeoutId) clearTimeout(timeoutId)
-    }
-
-    // Retain the public backend's best-effort cleanup for temporary files made
-    // by read/bash capture helpers and for any future upstream resources.
-    try { await super.cleanup() } catch {
-      // Upstream cleanup is best effort; OpenPipal-owned executions are already settled.
     }
   }
 }

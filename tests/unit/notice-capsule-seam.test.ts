@@ -52,7 +52,7 @@ describe('胶囊提醒', () => {
     expect(isDialogueMessage(notice)).toBe(false)
     expect(isDialogueMessage(snapshot)).toBe(false)
     expect(formatDialogue([notice, snapshot, said], { maxMessages: 1, maxChars: 100 })).toBe('[用户] 以后都遮名字')
-    for (const rel of ['src/main/evolver-agent.ts', 'src/main/agent-dreamer.ts', 'src/main/agent-extractor.ts']) {
+    for (const rel of ['src/main/evolver-agent.ts', 'src/main/agent-dreamer.ts']) {
       const source = read(rel)
       expect(source, rel).toMatch(/import \{ formatDialogue \} from '\.\/dialogue-format'/)
       expect(source, rel).not.toMatch(/m\.role === 'user' \|\| m\.role === 'assistant'/)

@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 import remarkGfm from 'remark-gfm'
+import { remarkCjkStrong } from './remarkCjkStrong'
 import { handleLinkClick } from '../../utils/openInWorkspace'
 
 // MermaidBlock 懒加载:React.lazy 要求 default export,MermaidBlock 是具名导出,这里做一层适配
@@ -49,5 +50,5 @@ export const COMPONENTS = {
 }
 
 // 模块级常量数组,刻意保持引用稳定(避免 ReactMarkdown 重挂载)——无数学语法场景的基础插件集
-export const BASE_REMARK_PLUGINS = [remarkGfm]
+export const BASE_REMARK_PLUGINS = [remarkGfm, remarkCjkStrong]
 export const BASE_REHYPE_PLUGINS: never[] = []

@@ -1,6 +1,6 @@
 ---
 name: html-email
-description: 要发进真实邮箱的单文件 HTML 邮件（`.html`，走非 DC 路径）的说明书——门闩逃生舱口的准确写法、table + 全内联的下限、bulletproof 按钮、Outlook 现存的两套渲染引擎、Gmail 的体积裁剪与整块丢 `<style>`、暗色模式反转、以及预览与真实邮箱之间的差距。判据：交付物最终要被邮件工具发出去（taskType=HTML email，或用户说邮件 / EDM / newsletter / 推送周报）就必读；这条路不套 dc-authoring 的文件骨架，写第一行之前读完。
+description: 要发进真实邮箱的单文件 HTML 邮件（.html，走非 DC 路径）的说明书：table + 全内联、bulletproof 按钮、Outlook / Gmail 的渲染差异、暗色模式、预览与真实邮箱的差距。判据：交付物最终要被邮件工具发出去（taskType=HTML email，或用户说邮件 / EDM / newsletter / 推送周报）就必读，写第一行之前读完；这条路不套 dc-authoring 的文件骨架。
 ---
 
 # HTML 邮件（单文件 · 非 DC 路径）

@@ -61,32 +61,6 @@ export const MARK_ACCENTS: Record<MarkHue, readonly [MarkHue, MarkHue]> = {
 /** 身体色的搭子：pick 偶数取头一个、奇数取第二个 */
 export const accentFor = (hue: MarkHue, pick = 0): MarkHue => MARK_ACCENTS[hue][pick & 1]
 
-/** 配饰像什么角色——给组长挑头像时看的一句话 */
-export const ACCESSORY_HINTS: Record<AccessoryId, string> = {
-  none: '不戴（通用）',
-  scarf: '文艺、编辑、写作',
-  question: '提问、调研、访谈',
-  palette: '设计、视觉、前端',
-  briefcase: '产品、项目、运营',
-  headphones: '客服、音频、播客',
-  glasses: '分析、评审、审阅',
-  gradcap: '教学、辅导、学术',
-  chefhat: '烹饪、配方、流程',
-  hardhat: '工程、基建、部署',
-  stetho: '医疗、健康、诊断',
-  coffee: '陪聊、日常、助理',
-  pencil: '出题、文案、起草',
-  magnifier: '测试、QA、查错',
-  wrench: '开发、修理、集成',
-  crown: '决策、评委、终审',
-  bowtie: '主持、礼仪、接待',
-  antenna: '通信、集成、信号',
-  catears: '轻松、陪伴、社群',
-  flower: '生活、园艺、疗愈',
-  note: '音乐、韵律、配乐',
-  badge: '负责人、审核、把关',
-}
-
 export const isAccessoryId = (v: unknown): v is AccessoryId =>
   typeof v === 'string' && (ACCESSORY_IDS as readonly string[]).includes(v)
 export const isMarkHue = (v: unknown): v is MarkHue =>
@@ -104,7 +78,7 @@ function hashSeed(seed: string): number {
 const TEAM_ACCESSORY: AccessoryId = 'badge'
 const TEAM_SHAPE: MarkShape = 'hexagon'
 const VIVID_HUES = MARK_HUES.filter(h => h !== 'ink')
-/** 组长建成员时可挑的配饰（manage_team 的 look 参数只列这些） */
+/** Pal 组合头像时可挑的配饰（避开团队专用的徽章和「不戴」） */
 export const PAL_ACCESSORIES = ACCESSORY_IDS.filter(a => a !== 'none' && a !== TEAM_ACCESSORY)
 const PAL_SHAPES = MARK_SHAPES.filter(s => s !== TEAM_SHAPE)
 

@@ -1,4 +1,4 @@
-import type { ExecutionEnv, ExecutionToolContext } from '@earendil-works/pi-agent-core'
+import type { ExecutionEnv, ExecutionToolContext } from '../execution-env'
 
 /**
  * 发现类工具（grep / find / ls）需要的执行上下文。
@@ -7,7 +7,7 @@ import type { ExecutionEnv, ExecutionToolContext } from '@earendil-works/pi-agen
  * （见 openpipal-search-tools.ts 的 resolveSearchRoot）。此前调用方直接
  * `new NodeExecutionEnv({ cwd })` 把一整个执行环境交出去，代价有两处：
  *
- *   1. `@earendil-works/pi-agent-core/node` 被**静态**拉进 pi-tools.ts。
+ *   1. 执行后端被**静态**拉进 pi-tools.ts。
  *      那条边界的意义正是「选了 legacy 回滚路径，就不该在 import 期加载新
  *      后端」——同一文件里的 execute_code 与 bash 都特意走了 await import。
  *   2. 交出去的是完整环境。原注释写着 "never spawns a child process"，但没有
@@ -21,8 +21,8 @@ import type { ExecutionEnv, ExecutionToolContext } from '@earendil-works/pi-agen
 export function createDiscoveryToolContext(cwd: string): ExecutionToolContext {
   let backend: Promise<ExecutionEnv> | undefined
   const load = (): Promise<ExecutionEnv> => {
-    backend ??= import('@earendil-works/pi-agent-core/node')
-      .then(({ NodeExecutionEnv }) => new NodeExecutionEnv({ cwd }))
+    backend ??= import('../openpipal-execution-env')
+      .then(({ OpenPipalNodeExecutionEnv }) => new OpenPipalNodeExecutionEnv(cwd))
     return backend
   }
 

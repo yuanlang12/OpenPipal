@@ -121,6 +121,17 @@ describe('入口文档进系统提示词', () => {
     expect(notInjected).not.toContain('**不要重复 read**')
   })
 
+  // 以前这里写死「读不了」：用户自己连上了能读 Figma 的服务，Pal 照样不去用
+  it('给了 Figma 链接：先找已连接的能读 Figma 的工具，有就用；没有才如实说读不了，并说怎么连', () => {
+    const assets = [{ category: 'refs', path: 'https://www.figma.com/design/abc123/Home?node-id=1-2', sourceType: 'figma', fileName: 'Home (Figma)' }]
+    const prompt = render({ conversationId: 'conv-figma', initialAssets: assets })
+    const rule = prompt.split('\n').find(line => line.startsWith('- source="figma"')) ?? ''
+    expect(rule).toContain('tools.search("figma")')
+    expect(rule).toContain('如实告诉用户现在读不了这个 Figma 链接')
+    expect(rule).toContain('「插件 → 工具」')
+    expect(rule).not.toContain('尚未接入')
+  })
+
   it('位置在工作空间之后、会话简报之前 —— 项目规矩先于本次任务的具体交代', () => {
     const repo = makeRepo('规矩')
     const prompt = render({

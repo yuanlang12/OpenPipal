@@ -12,6 +12,7 @@ export type ProcessRenderItem =
   | { kind: 'file-group'; path: string; items: ChatMessage[] }
   | { kind: 'archive-group'; info: FileDisplayInfo; items: ChatMessage[] }
   | { kind: 'explore-group'; files: number; searches: number; items: ChatMessage[] }
+  | { kind: 'command-group'; items: ChatMessage[] }
 
 /**
  * 「探索」类步骤——翻文件、找文件、搜网页。它们是**过程里最碎的一类**:一轮里读七八个
@@ -26,6 +27,23 @@ export function exploreKind(m: ChatMessage): 'file' | 'search' | null {
     case 'web_search': case 'read_page_content': return 'search'
     default: return null
   }
+}
+
+/**
+ * 跑命令的步骤。一段活里连跑五六条命令是常态（建目录、下载、解压、试跑…），逐条铺开对不写代码的人
+ * 就是一墙看不懂的字（所有者 2026-11-13 截图："普通用户关心这些信息吗"）。相邻的并成一行「执行命令 · N 条」，
+ * 点开才看每一条跑了什么。
+ */
+export function isCommandStep(m: ChatMessage): boolean {
+  return getMessageKind(m) === 'tool' && (m.toolName === 'bash' || m.toolName === 'powershell')
+}
+
+/** 命令跑完但没成功（退出码不是 0）。还没出结果的不算 */
+export function commandFailed(m: ChatMessage): boolean {
+  const output = m.content || ''
+  if (m.toolIsError) return true
+  const code = output.match(/\[exit code: (-?\d+)\]|exited with code (-?\d+)/)
+  return !!code && (code[1] ?? code[2]) !== '0'
 }
 
 /** edit/write 工具消息的目标文件路径（三键兼容收口在 toolArgsFilePath），其余消息 null */
@@ -74,6 +92,12 @@ export function buildProcessRenderItems(messages: ChatMessage[]): ProcessRenderI
         searches: explore === 'search' ? 1 : 0,
         items: [m]
       })
+      continue
+    }
+
+    if (isCommandStep(m)) {
+      if (last?.kind === 'command-group') { last.items.push(m); continue }
+      items.push({ kind: 'command-group', items: [m] })
       continue
     }
 

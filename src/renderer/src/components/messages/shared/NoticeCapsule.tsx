@@ -34,7 +34,7 @@ export function NoticeCapsule({
   return (
     <div className="flex justify-center my-2 animate-fade-in">
       <div
-        className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-[11px] max-w-[90%] ${TONES[tone]}`}
+        className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-sw-xs max-w-[90%] ${TONES[tone]}`}
         data-testid="inject-notice"
         data-subtype={subtype}
         title={title}

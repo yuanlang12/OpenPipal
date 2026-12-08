@@ -21,7 +21,7 @@ import {
   resolveThinkingFormat,
   type ModelConfig
 } from '../../src/main/config-manager'
-import { clampThinkingLevel, getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
+import { clampThinkingLevel, getSupportedThinkingLevels, getModel as piGetModel } from '@earendil-works/pi-ai/compat'
 
 const base = { provider: 'custom' as const, baseUrl: 'https://x/v1', apiKey: 'k', supportsThinking: true }
 
@@ -307,6 +307,17 @@ describe('档位显隐以 Pi 目录为准', () => {
     const mc = { provider: 'custom', baseUrl: 'https://gateway.example.com/v1', model: 'mystery-v3', ...key } as ModelConfig
     expect(supportsEffortDial(mc)).toBe(true)   // 兜底 openai 方言 → 有 reasoning_effort
   })
+
+  // 2026-11-16 外部应用实案：自定义服务商 + Responses 接口 + gpt-6.1-terra，桌面输入框只有开关、
+  // ACP 传 high 照发 low——这条组合掉进了 completions 方言推导，被一律判成"没有档位"
+  it('自定义 Responses 端点：档位由借来的 Pi 同名条目回答', () => {
+    const responses = { provider: 'custom', baseUrl: 'https://gateway.example.com/v1', apiFormat: 'openai-responses', ...key } as ModelConfig
+    expect(supportsEffortDial({ ...responses, model: 'gpt-6.1-terra' })).toBe(true)
+    expect(resolveThinkingLevels({ ...responses, model: 'gpt-6.1-terra' })).toEqual(['low', 'medium', 'high', 'max'])
+    expect(supportsEffortDial({ ...responses, model: 'mystery-responses-v1' })).toBe(true)   // 目录里没有：Responses 本身就有 effort
+    expect(supportsEffortDial({ ...responses, model: 'gpt-5-pro' })).toBe(false)            // Pi 说它只有 high 一档
+    expect(supportsEffortDial({ ...responses, model: 'gpt-6.1-terra', supportsThinking: false })).toBe(false)
+  })
 })
 
 /**
@@ -365,6 +376,35 @@ describe('思考关不掉的模型：界面不该画"关闭思考"那一行', ()
     expect(thinkingCannotBeDisabled({ ...base, model: 'glm-5.2' } as ModelConfig)).toBe(false)
     expect(thinkingCannotBeDisabled({ ...base, model: 'mystery-gateway-v3' } as ModelConfig)).toBe(false)
     expect(thinkingCannotBeDisabled({ ...base, model: 'glm-5.3', supportsThinking: false } as ModelConfig)).toBe(false)
+  })
+})
+
+/**
+ * 2026-11-17 探针直连 opencode go：deepseek-v4.1-flash 发 thinking:{type:'disabled'} 返回 200、
+ * reasoning_tokens=0——关得掉。Pi 1.5.0 目录却写着 off: null，输入框因此不画「关」、存着「关」的对话被压成 low。
+ */
+describe('opencode go 上的 deepseek-v4.1-flash 能关思考', () => {
+  const viaProvider = { provider: 'opencode-go', baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4.1-flash', apiKey: 'sk-test', supportsThinking: true } as ModelConfig
+  const viaCustomEndpoint = { ...viaProvider, provider: 'custom' } as ModelConfig
+
+  it('Pi 目录仍标 off: null（这条变红 = Pi 修好了，删掉 patchOpencodeGoDeepseekOff）', () => {
+    expect((piGetModel('opencode-go' as any, 'deepseek-v4.1-flash' as any) as any).thinkingLevelMap?.off).toBeNull()
+  })
+
+  it('服务商直选与自定义端点认领两条路都关得掉，档位不变', () => {
+    for (const mc of [viaProvider, viaCustomEndpoint]) {
+      const model = buildModelFromConfig(mc) as any
+      expect(model.provider).toBe('opencode-go')
+      expect(model.thinkingLevelMap?.off).toBeUndefined()   // Pi 的 deepseek 分支据此发 thinking:{type:'disabled'}
+      expect(resolveThinkingOffLevel(model)).toBe('off')
+      expect(thinkingCannotBeDisabled(mc)).toBe(false)
+      expect(resolveThinkingLevels(mc)).toEqual(['low', 'high', 'max'])
+    }
+  })
+
+  it('不波及同中继上的其他 deepseek 条目', () => {
+    const pro = buildModelFromConfig({ ...viaProvider, model: 'deepseek-v4-pro' } as ModelConfig) as any
+    expect(pro.thinkingLevelMap).toEqual((piGetModel('opencode-go' as any, 'deepseek-v4-pro' as any) as any).thinkingLevelMap)
   })
 })
 

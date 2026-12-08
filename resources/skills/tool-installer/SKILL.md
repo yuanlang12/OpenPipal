@@ -1,12 +1,6 @@
 ---
 name: tool-installer
-description: >
-  Install and configure MCP servers, CLI tools, and their companion skills for
-  the user. Use when the user asks to: add/install a tool or plugin, connect
-  an external service (Feishu, GitHub, Slack, etc.), set up an MCP server,
-  register a CLI command, or asks "what tools can I add". Also triggers when
-  the user mentions a specific service name and implies wanting to use it
-  through OpenPipal.
+description: Install and configure MCP servers, CLI tools, and their companion skills. Use when the user asks to add or install a tool or plugin, connect an external service (Feishu, GitHub, Slack, etc.), set up an MCP server, register a CLI command, asks what tools can be added, or names a service they want to use through OpenPipal.
 ---
 
 # Tool Installer

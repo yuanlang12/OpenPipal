@@ -1,19 +1,21 @@
 @import 'katex/dist/katex.min.css';
 @import './fonts.css';
+/* 部件层（按钮 / 输入框 / 页面骨架…）：写在 @layer components 里，排在 utilities 之前 */
+@import './components.css';
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 /* 外观设置的「UI 字号」不能只影响聊天：根字号让 rem 化的布局与控件一同
- * 合理让位；下面的兼容层覆盖历史遗留的 text-[12px] 一类固定 UI 字号。
+ * 合理让位；文字的字号另走 tokens.css 的 text-sw-* 那一把尺子。
  * HTML/网页 Artifact 在 iframe 内，有自己的文档和字号，故不会被这里拉伸。 */
 :root {
   font-size: calc(16px * var(--sw-ui-zoom));
 }
 
-/* 已迁移的 text-sw-* 走 tokens.css。这里给 Tailwind 默认字号和旧的任意 px
- * 工具类补同一条缩放链，避免侧栏、历史列表和 Artifact 控件留在旧字号。 */
+/* 字号一律走 text-sw-*（tokens.css 那一把尺子）。下面只剩两类例外，都不是"文字"：
+ * Tailwind 默认的大字号类——用来定 emoji 头像 / 图标的大小；8px——缩略图角上那个"×"。 */
 :root .text-xs { font-size: calc(0.75rem * var(--sw-content-scale)); }
 :root .text-sm { font-size: calc(0.875rem * var(--sw-content-scale)); }
 :root .text-base { font-size: calc(1rem * var(--sw-content-scale)); }
@@ -26,17 +28,6 @@
 :root .text-6xl { font-size: calc(3.75rem * var(--sw-content-scale)); }
 
 :root [class~='text-[8px]'] { font-size: calc(8px * var(--sw-ui-text-scale)); }
-:root [class~='text-[9px]'] { font-size: calc(9px * var(--sw-ui-text-scale)); }
-:root [class~='text-[10px]'] { font-size: calc(10px * var(--sw-ui-text-scale)); }
-:root [class~='text-[11px]'] { font-size: calc(11px * var(--sw-ui-text-scale)); }
-:root [class~='text-[12px]'] { font-size: calc(12px * var(--sw-ui-text-scale)); }
-:root [class~='text-[13px]'] { font-size: calc(13px * var(--sw-ui-text-scale)); }
-:root [class~='text-[14px]'] { font-size: calc(14px * var(--sw-ui-text-scale)); }
-:root [class~='text-[15px]'] { font-size: calc(15px * var(--sw-ui-text-scale)); }
-:root [class~='text-[16px]'] { font-size: calc(16px * var(--sw-ui-text-scale)); }
-:root [class~='text-[17px]'] { font-size: calc(17px * var(--sw-ui-text-scale)); }
-:root [class~='text-[18px]'] { font-size: calc(18px * var(--sw-ui-text-scale)); }
-:root [class~='text-[34px]'] { font-size: calc(34px * var(--sw-ui-text-scale)); }
 
 @layer base {
   * {
@@ -114,7 +105,16 @@
     line-height: var(--sw-leading-normal);
   }
   .prose-light ul, .prose-light ol { padding-left: 1.4em; margin: 0.5em 0; }
+  /* 列表要有记号。Tailwind 的 preflight 把 ul / ol 的 list-style 清成了 none，这里以前只补了缩进没补记号，
+   * 于是回答里的「步骤 1 2 3」和要点全是光秃秃的缩进行，分不清是列表还是换行（2026-11-18 截图）。 */
+  .prose-light ul { list-style: disc; }
+  .prose-light ol { list-style: decimal; }
+  .prose-light ul ul { list-style: circle; }
+  .prose-light ul ul ul { list-style: square; }
   .prose-light li { margin: 0.25em 0; }
+  .prose-light li::marker { color: var(--sw-fg-tertiary); }
+  /* 任务清单（- [ ]）自带勾选框，不再叠一个圆点 */
+  .prose-light li.task-list-item { list-style: none; margin-left: -1.4em; }
   .prose-light blockquote {
     border-left: 2px solid var(--sw-accent);
     padding-left: 12px;
@@ -164,7 +164,46 @@
   .sw-chat-prose {
     font-size: var(--sw-chat-text);
     line-height: var(--sw-chat-leading);
+    /* 回答正文用主文字色。以前跟着文档预览的 prose 用次级色（墨色 65% 透明），白底上对比度只有 5:1 上下——
+     * 这是用户读得最多的字，却是全屏最浅的一档；只有加粗和标题是深的，一段话读起来深一块浅一块。 */
+    color: var(--sw-fg-primary);
   }
+  .sw-chat-prose blockquote { color: var(--sw-fg-secondary); }
+
+  /* 流式文字的光标：接在最后一段文字的末尾，跟着字走。以前是单独一个块挂在正文下面，
+   * 永远另起一行，看着像页面上多了一根竖线。代码块 / 表格在长的时候不画光标（内容自己在长）。 */
+  .op-streaming > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  .op-streaming > :is(ul, ol):last-child > li:last-child:not(:has(> p, > ul, > ol))::after,
+  .op-streaming > :is(ul, ol):last-child > li:last-child > p:last-child::after {
+    content: '';
+    display: inline-block;
+    width: 2px;
+    height: 1.05em;
+    margin-left: 2px;
+    border-radius: 1px;
+    vertical-align: text-bottom;
+    background: var(--sw-fg-secondary);
+    animation: op-caret 1s steps(2, jump-none) infinite;
+  }
+
+  /* 回答下面那一行（复制 / 重新生成 / 时间）：最新一条常显；更早的平时不显、指过去才出。
+   * 行本身一直占着位置，出现和消失都不推动版面。 */
+  .op-msg-foot[data-quiet='true'] { opacity: 0; transition: opacity var(--sw-duration-fast) var(--sw-ease-in-out); }
+  .group:hover > .op-msg-foot[data-quiet='true'],
+  .op-msg-foot[data-quiet='true']:focus-within { opacity: 1; }
+  /* 用户气泡的时间不占气泡里的一行：指过去时出现在气泡左边 */
+  .op-msg-time-aside {
+    position: absolute;
+    right: 100%;
+    top: 50%;
+    margin-right: 8px;
+    transform: translateY(-50%);
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity var(--sw-duration-fast) var(--sw-ease-in-out);
+    pointer-events: none;
+  }
+  .group:hover > .op-msg-time-aside { opacity: 1; }
   .sw-chat-prose code,
   .sw-chat-prose pre code {
     font-size: 0.9em;
@@ -247,4 +286,12 @@ body.sw-split-dragging iframe {
 
 [data-sw-reduced-motion='always'] .sw-welcome-avatar {
   transition: none;
+}
+
+@keyframes op-caret {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .op-streaming ::after { animation: none !important; }
 }

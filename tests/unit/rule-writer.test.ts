@@ -184,3 +184,35 @@ describe('rule-writer：独立智能体', () => {
     expect(existsSync(join(PLUGINS, LOCAL_RULES_PLUGIN, 'hooks', 'mask.ts'))).toBe(false)
   })
 })
+
+describe('rule-writer：项目', () => {
+  // 2026-12-01 项目对话不再借组长 Pal 的身份跑：在项目里定的规则要落项目自己的 rules/，不能掉进全局
+  it('在项目对话里提的规则写进项目的 rules/，结论来源是这个项目，全局不多文件', async () => {
+    const teamDir = join(HOME, '.openpipal', 'teams', 'team-a')
+    mkdirSync(teamDir, { recursive: true })
+    writeFileSync(join(teamDir, 'team.md'), '---\nname: 期末复习\n---\n', 'utf-8')
+    const writer = vi.fn(async ({ rulesDir }: { rulesDir: string }) => {
+      expect(rulesDir).toBe(join(teamDir, 'rules'))
+      expect(existsSync(rulesDir)).toBe(true)
+      writeFileSync(join(rulesDir, 'mask.ts'), GOOD, 'utf-8')
+      return { success: true }
+    })
+    const notices = await requestRule({ ...request, teamId: 'team-a' }, { writer, notify: () => {} })
+    expect(writer).toHaveBeenCalledTimes(1)
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ status: 'ok', hookId: 'team:team-a/mask', source: { kind: 'team', id: 'team-a', name: '期末复习' } })
+    expect(existsSync(join(PLUGINS, LOCAL_RULES_PLUGIN, 'hooks', 'mask.ts'))).toBe(false)
+  })
+
+  it('有频道就写频道的 rules/', async () => {
+    const channelDir = join(HOME, '.openpipal', 'teams', 'team-b', 'channels', '批改')
+    mkdirSync(channelDir, { recursive: true })
+    writeFileSync(join(HOME, '.openpipal', 'teams', 'team-b', 'team.md'), '---\nname: 教研组\n---\n', 'utf-8')
+    const writer = vi.fn(async ({ rulesDir }: { rulesDir: string }) => {
+      expect(rulesDir).toBe(join(channelDir, 'rules'))
+      return { success: true }
+    })
+    await requestRule({ ...request, teamId: 'team-b', channel: '批改' }, { writer, notify: () => {} })
+    expect(writer).toHaveBeenCalledTimes(1)
+  })
+})

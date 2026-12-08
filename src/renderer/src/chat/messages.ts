@@ -1,4 +1,5 @@
 import { ChatMessage, ChatMessageKind, FileAttachmentData, PermissionRequestData } from '../types'
+import { parseAutomationTrigger } from '../../../shared/team-thread'
 
 export const CHAT_MESSAGE_VERSION = 2
 
@@ -33,6 +34,8 @@ type ThinkingMessageInput = MessageBaseInput & {
 
 type ToolMessageInput = MessageBaseInput & {
   toolName: string
+  toolIsError?: boolean
+  toolDiff?: string
   questionsV2Version?: number
   toolCallId?: string
   content?: string
@@ -86,7 +89,7 @@ function withMessageMeta(message: ChatMessage, explicitKind?: ChatMessageKind): 
     ...message,
     messageVersion: message.messageVersion ?? CHAT_MESSAGE_VERSION,
     // peer-message 归类成 user 只是分组 / 渲染逻辑的口径；落盘字段照留，来源小字与正文拆分都靠它
-    messageKind: message.messageKind === 'peer-message' ? message.messageKind : messageKind,
+    messageKind: isRelayedUserMessage(message) ? message.messageKind : messageKind,
     messageSubtype: message.messageSubtype ?? inferMessageSubtype(messageKind, message)
   }
 }
@@ -98,9 +101,20 @@ function inferMessageSubtype(messageKind: ChatMessageKind, message: ChatMessage)
   return undefined
 }
 
+/** 不是主人亲手打的、但在这条对话里起"用户消息"作用的：别的对话发来的、组长交来的任务、任务发回的汇报 */
+export function isRelayedUserKind(kind: ChatMessageKind | undefined): boolean {
+  return kind === 'peer-message' || kind === 'thread-brief' || kind === 'thread-report'
+}
+
+/** 同上，再加团队主对话里自动化到点发来的那条（仍是 task-trigger，带着「[自动化 · 名字]」头才上屏；别处的 task-trigger 照旧不显示） */
+function isRelayedUserMessage(message: Pick<ChatMessage, 'role' | 'content' | 'messageKind'>): boolean {
+  return isRelayedUserKind(message.messageKind) ||
+    (message.messageKind === 'task-trigger' && message.role === 'user' && !!parseAutomationTrigger(message.content || ''))
+}
+
 export function inferMessageKind(message: ChatMessage): ChatMessageKind {
   // 别的对话发来的消息就是一条用户消息（开新 turn、可编辑重发），来源标签由 MessageBubble 另画
-  if (message.messageKind === 'peer-message') return 'user'
+  if (isRelayedUserMessage(message)) return 'user'
   if (message.messageKind) return message.messageKind
   if (message.permissionRequest) return 'permission_request'
   if (message.askFields?.length || message.askOptions?.length || message.askQuestion) return 'ask_user'
@@ -233,6 +247,8 @@ export function createToolMessage(input: ToolMessageInput): ChatMessage {
     toolCallId: input.toolCallId,
     toolArgs: input.toolArgs,
     modelToolArgs: input.modelToolArgs,
+    toolIsError: input.toolIsError,
+    toolDiff: input.toolDiff,
     visualizerHtml: input.visualizerHtml,
     visualizerHeight: input.visualizerHeight,
     artifactRef: input.artifactRef,

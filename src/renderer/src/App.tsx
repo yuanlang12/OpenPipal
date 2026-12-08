@@ -1,10 +1,9 @@
-import { useEffect, useCallback, useState, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useCallback, useState, useMemo, useRef } from 'react'
 import { PanelLeft } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAppStore } from './stores/appStore'
 import { useChatStore } from './stores/chatStore'
-import { useArtifactStore } from './stores/artifactStore'
-import { useWorkspaceStore, SUMMARY_TAB_ID, SOURCES_TAB_ID } from './stores/workspaceStore'
+import { useWorkspaceStore, SOURCES_TAB_ID } from './stores/workspaceStore'
 import { useSourcesStore } from './stores/sourcesStore'
 import { useTargetStatus } from './hooks/useTargetStatus'
 import { useRealtimeVoice } from './hooks/useRealtimeVoice'
@@ -20,42 +19,39 @@ import { FileDropHighlight } from './components/shared/FileDrop'
 import { InputBar } from './components/InputBar'
 import { SelfCheckPreview } from './components/SelfCheckPreview'
 // 语音 UI 已改为输入框内联控件（VoiceCallInline）。
-// 旧的 VoiceCallOverlay（全屏）/ VoiceCallStrip（顶部长条）方案已停用，文件暂留做 fallback。
-import { Skeleton } from './components/Skeleton'
-import { PermissionModal } from './components/PermissionModal'
 import { ToolsHub } from './components/ToolsHub'
 import { SettingsPanel } from './components/SettingsPanel'
 import { AgentsPanel } from './components/AgentsPanel'
 import { TasksPanel } from './components/TasksPanel'
 import { OutputCenterPanel } from './components/OutputCenterPanel'
+import { AppPagesHost } from './components/AppPage'
+import { AppPalNeeds } from './components/needs-you/AppPalNeeds'
 import { WelcomePage } from './components/WelcomePage'
 import { AgentWorkspaceInspector } from './components/AgentWorkspaceInspector'
 import { TeamInspector } from './components/TeamInspector'
-import { AskUserForm } from './components/messages/AskUserForm'
+import { TeamOverview } from './components/TeamOverview'
+import { TeamHaltBar } from './components/TeamHaltBar'
+import { teamHaltOf, useAgentStore } from './stores/agentStore'
+import { NeedsYouDock } from './components/needs-you/NeedsYouDock'
+import { GoalStrip } from './components/GoalStrip'
+import { PlanStrip } from './components/PlanStrip'
 import { WorkspacePanel } from './components/workspace/WorkspacePanel'
-import { FilesPanel } from './components/workspace/FilesPanel'
+import { WORKSPACE_TOOL_KEYS } from './components/workspace/LaunchMenu'
 import { OnboardingOverlay } from './components/OnboardingOverlay'
+import { WhatsNewDialog } from './components/WhatsNewDialog'
+import { IconButton } from './components/ui'
+
+/** 窗口窄于这个宽度时只摆一栏：对话，或者用户点开的那一个面板（见 workspaceStore.narrow） */
+const NARROW_LAYOUT_BELOW = 760
 
 export default function App() {
   const { t } = useTranslation()
   const status = useTargetStatus()
   const { initialized, currentRole, activeView, workspacePanelOpen } = useAppStore()
-  const { convLoading, isStreaming, setupListeners, clearMessages, pendingPermission, respondPermission, messages, activeWorkspaceId, activeTeamId, activeChannel, sendMessage } = useChatStore()
+  const { convLoading, isStreaming, setupListeners, messages, activeWorkspaceId, activeTeamId, activeChannel } = useChatStore()
   const { setCurrentRoleName, setActiveView } = useAppStore()
   const { newConversation } = useChatStore()
 
-  // 查找最后一条 assistant 消息的 askFields（如果它还没被用户回答）
-  // 逻辑：从后向前扫描，若碰到 user 消息说明已回答，返回 null
-  const pendingAskFields = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i]
-      if (m.role === 'user') return null
-      if (m.role === 'assistant' && m.askFields && m.askFields.length > 0) {
-        return { question: m.askQuestion || m.content || '', fields: m.askFields }
-      }
-    }
-    return null
-  }, [messages])
   const voice = useRealtimeVoice()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [dreamStatus, setDreamStatus] = useState<{ detail?: string } | null>(null)
@@ -93,23 +89,53 @@ export default function App() {
     }
   }, [theme])
 
-  useEffect(() => { useAppStore.getState().init() }, [])
+  // 启动只载会话列表、停在欢迎页（不自动续最近会话）。角色表和会话列表互不依赖，两路一起发，不排队
+  useEffect(() => {
+    void useAppStore.getState().init()
+    void useChatStore.getState().initConversations()
+  }, [])
+  // 两路数据到齐 = 真界面可以接替 index.html 里那层启动外壳了。外壳和真界面同位置同底色，
+  // 在同一帧里一撤一上（useLayoutEffect 赶在出画之前），看上去只是内容填了进来。
+  const shellReady = initialized && !convLoading
+  useLayoutEffect(() => {
+    if (!shellReady) return
+    document.getElementById('boot-shell')?.remove()
+    document.documentElement.classList.remove('op-booting')
+    performance.mark('op:shell')
+  }, [shellReady])
+  // 侧栏这次收起是不是窗口变窄时自动拨的（而不是用户自己点的）
+  const sidebarAutoCollapsed = useRef(false)
+  const sidebarCollapsedRef = useRef(sidebarCollapsed)
+  sidebarCollapsedRef.current = sidebarCollapsed
   useEffect(() => {
     // 窄到挂靠宽度以下时**默认**收起,但只是把开关拨过去 —— 用户随时能再展开。
     // 之前是直接 disabled + 强制 collapsed,等于在 410px 手动宽度下把历史记录、
     // 搜索、会话列表全部锁死且无法覆盖;自动行为该是便利,不该是锁。
-    const sync = (): void => setNarrowViewport(prev => {
+    // 自动收起的,窗口变宽之后自动展开回来:以前只收不放,从挂靠(400 宽)回到独立窗口后
+    // 侧栏一直是 48px 的图标条,每次都得手动点开(2026-11-18 真机截图)。用户自己收起的不动。
+    let narrow = false
+    const sync = (): void => {
+      // 放不下「对话 + 旁边的面板」并排的宽度：面板不自动弹、点开时占满整栏（规矩见 workspaceStore.narrow）
+      useWorkspaceStore.getState().setNarrow(window.innerWidth < NARROW_LAYOUT_BELOW)
       const next = window.innerWidth < 420
-      if (next !== prev && next) setSidebarCollapsed(true)
-      return next
-    })
+      if (next === narrow) return
+      narrow = next
+      setNarrowViewport(next)
+      if (next) {
+        if (!sidebarCollapsedRef.current) { sidebarAutoCollapsed.current = true; setSidebarCollapsed(true) }
+      } else if (sidebarAutoCollapsed.current) {
+        sidebarAutoCollapsed.current = false
+        setSidebarCollapsed(false)
+      }
+    }
     sync()
     window.addEventListener('resize', sync)
     return () => window.removeEventListener('resize', sync)
   }, [])
   // 只在「输入区这一坨挂载/卸载」时重挂 observer,不跟着每条消息重建 —— 尺寸变化
   // 本来就由 ResizeObserver 自己报,把 messages.length 放进 deps 只会白拆白建。
-  const chatViewMounted = activeView === 'chat' && !(messages.length === 0 && !isStreaming && !activeWorkspaceId)
+  // 空着的对话摆欢迎页；Pal 的对话和项目的对话（2026-12-01 起不挂 Pal）有自己的空状态，照样是对话页
+  const chatViewMounted = activeView === 'chat' && !(messages.length === 0 && !isStreaming && !activeWorkspaceId && !activeTeamId)
   useEffect(() => {
     const node = chatDockRef.current
     if (!node || typeof ResizeObserver === 'undefined') return
@@ -120,21 +146,28 @@ export default function App() {
     if (!host) return
     const sync = (entry?: ResizeObserverEntry): void => {
       const next = Math.ceil(entry?.borderBoxSize?.[0]?.blockSize ?? node.getBoundingClientRect().height)
-      if (next > 0) host.style.setProperty('--op-dock-h', `${next}px`)
+      if (next <= 0) return
+      // 输入区变高（输入框上方出现「需要你」卡、输入换行、自检预览挂上）时，消息列的底部留白跟着变大。
+      // 原本贴着底在看最新内容的，变高之后还得贴着底——否则最后几行正好被新出现的那张卡挡住。
+      const scroller = host.querySelector<HTMLElement>('[data-testid="chat-scroll"]')
+      const pinned = !!scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60
+      host.style.setProperty('--op-dock-h', `${next}px`)
+      if (pinned && scroller) scroller.scrollTop = scroller.scrollHeight
     }
     sync()
     const observer = new ResizeObserver(entries => sync(entries[0]))
     observer.observe(node)
     return () => observer.disconnect()
   }, [chatViewMounted])
-  // 启动只载会话列表、停在欢迎页（不自动续最近会话）
-  useEffect(() => {
-    if (initialized) useChatStore.getState().initConversations()
-  }, [initialized])
   // "正看着的角色"跟着活跃会话走：切会话 / 新建 / 首条消息钉住角色，这里同步到 appStore.currentRole；
   // 没有活跃会话时不动（欢迎页点头像的选择留在 appStore 里，首条消息 ensureConversation 才落成会话事实）
   // 依赖里带 activeConversationId：换到另一条同角色的会话时 role 字符串不变，但欢迎页的待定选择要被那条会话的角色盖掉
   const activeConversationId = useChatStore(s => s.activeConversationId)
+  // 团队设置页只在"正看着这个团队的对话"时开着：换了对话就关
+  const teamSettingsOpen = useAppStore(s => s.activeView === 'chat' && !!activeTeamId && s.teamSettingsFor === activeTeamId)
+  // 团队停着（暂停 / 归档）：不收新消息，输入框换成一条说明 + 「继续 / 恢复」
+  const teamHalt = useAgentStore(s => (activeTeamId ? teamHaltOf(s.teams.find(team => team.id === activeTeamId)) : undefined))
+  useEffect(() => { useAppStore.getState().setTeamSettingsFor(null) }, [activeConversationId])
   const activeRoleName = useChatStore(s => s.conversations.find(c => c.id === s.activeConversationId)?.role)
   useEffect(() => { if (activeRoleName) setCurrentRoleName(activeRoleName) }, [activeConversationId, activeRoleName, setCurrentRoleName])
   useEffect(() => setupListeners(), [setupListeners])
@@ -160,9 +193,15 @@ export default function App() {
         e.preventDefault()
         handleNew()
       }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'b') {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key === 'b') {
         e.preventDefault()
         setSidebarCollapsed(v => !v)
+      }
+      // 侧边面板「+」菜单里那几样的快捷键（⇧⌘ + 字母，菜单里标着）；只在对话页有面板
+      const tool = (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey ? WORKSPACE_TOOL_KEYS[e.code] : undefined
+      if (tool && useAppStore.getState().activeView === 'chat') {
+        e.preventDefault()
+        useWorkspaceStore.getState().openTool(tool)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -188,10 +227,7 @@ export default function App() {
     voice.stopSession()
   }, [voice.stopSession])
 
-  const artifactCount = useArtifactStore(s => s.artifacts.length)
-  const streamingArtifact = useArtifactStore(s => s.streamingArtifact)
   const previewOpen = useWorkspaceStore(s => s.open)
-  const filesPanelOpen = useWorkspaceStore(s => s.filesPanelOpen)
 
   // Cave 模式 / 沉浸式学习布局 —— 由角色的 layout.json 驱动
   // - triggerOn === 'always': 切到该角色立即生效
@@ -209,7 +245,7 @@ export default function App() {
   useEffect(() => {
     if (studyModeActive) {
       const current = useWorkspaceStore.getState().activeTabId
-      if (current === SUMMARY_TAB_ID) {
+      if (current === '') {
         useWorkspaceStore.getState().focusTab(SOURCES_TAB_ID)
       }
     }
@@ -224,7 +260,20 @@ export default function App() {
 
   // questions_v2 作为 artifact 走 useArtifactWorkspaceBridge，这里不需要单独处理
 
-  if (!initialized || convLoading) return <Skeleton />
+  // 窄窗只摆一栏：对话，或者用户点开的那一个（右侧面板 > 文件 > 左侧信息栏，同时开着几个时关掉上面的露出下面的）
+  const narrowLayout = useWorkspaceStore(s => s.narrow)
+  const narrowInspectorOpen = useWorkspaceStore(s => s.narrowInspectorOpen)
+  const inspectorWanted = activeView === 'chat' && !!(activeTeamId || activeWorkspaceId) && (narrowLayout ? narrowInspectorOpen : workspacePanelOpen)
+  const panelWanted = activeView === 'chat' && !studyModeActive && previewOpen
+  const takeover: 'panel' | 'inspector' | null = !narrowLayout || activeView !== 'chat' ? null
+    : panelWanted ? 'panel' : inspectorWanted ? 'inspector' : null
+  const closeInspector = (): void => {
+    if (narrowLayout) useWorkspaceStore.getState().setNarrowInspectorOpen(false)
+    else useAppStore.getState().setWorkspacePanelOpen(false)
+  }
+
+  // 数据没到齐之前什么都不画：屏幕上是 index.html 里那层启动外壳（见上面的 shellReady）
+  if (!shellReady) return null
 
   return (
     <div className="op-app-shell relative h-screen flex flex-col">
@@ -239,34 +288,26 @@ export default function App() {
           <BrowserTopBar />
         ) : (
           <>
-            {/* 左上角这 76px 原本是给 macOS 红绿灯留的位。窗口是 frame:false,
-                红绿灯根本不存在,这块一直空着 —— 现在让它装侧栏开关,
-                和右侧那几个面板开关左右对称。 */}
-            <div className="w-[76px] shrink-0 flex items-center pl-3">
+            {/* 最左边一格:macOS 上是系统的红绿灯(原生按钮压在页面上面,这里只留位),
+                紧跟着侧栏开关;别的平台没有红绿灯,开关贴左。留多少位见 glass.css 的 .op-titlebar-lead。 */}
+            <div className="op-titlebar-lead">
               {!status.connected && (
-                <button
-                  onClick={() => setSidebarCollapsed(v => !v)}
+                <IconButton
+                  onClick={() => { sidebarAutoCollapsed.current = false; setSidebarCollapsed(v => !v) }}
                   data-testid="sidebar-toggle"
-                  className={[
-                    'shrink-0 p-1.5 rounded-md transition-colors',
-                    sidebarCollapsed || narrowViewport
-                      ? 'text-surface-400 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-900/20'
-                      : 'bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400'
-                  ].join(' ')}
                   style={{ WebkitAppRegion: 'no-drag' } as any}
-                  title={t(sidebarCollapsed || narrowViewport
+                  label={t(sidebarCollapsed || narrowViewport
                     ? 'shell.navigation.expandSidebar'
                     : 'shell.navigation.collapseSidebar')}
-                >
-                  <PanelLeft className="w-3.5 h-3.5" />
-                </button>
+                  icon={<PanelLeft strokeWidth={1.75} />}
+                />
               )}
             </div>
             <StatusBar
               status={status}
               onClear={handleNew}
             />
-            {/* Windows 才渲染：自绘 — / ×（macOS 无边框窗靠 Cmd+W / 托盘，这里返回 null） */}
+            {/* Windows 才渲染：自绘 — / ×（macOS 是系统的红绿灯，在最左边，这里返回 null） */}
             <WindowControls />
           </>
         )}
@@ -284,19 +325,20 @@ export default function App() {
         )}
 
         {/* Agent Workspace 信息检视器 — 仅 chat view + activeWorkspaceId + 用户开启时显示；
-            团队话题在同一个位置换成团队目录（章程 / 成员 / 频道 / 记忆 / 规则 / 共享文件 / 自动化） */}
-        {activeView === 'chat' && (activeTeamId || activeWorkspaceId) && workspacePanelOpen && (
-          <div className="w-[260px] shrink-0 flex flex-col">
+            项目对话在同一个位置换成项目总览（主对话 / 任务 / 资料库 / 自动化） */}
+        {inspectorWanted && (!narrowLayout || takeover === 'inspector') && (
+          <div className={narrowLayout ? 'flex-1 min-w-0 flex flex-col' : 'w-[260px] shrink-0 flex flex-col'} data-testid="inspector-column">
             {activeTeamId ? (
-              <TeamInspector
+              <TeamOverview
                 teamId={activeTeamId}
                 channel={activeChannel}
-                onClose={() => useAppStore.getState().setWorkspacePanelOpen(false)}
+                onOpenSettings={() => useAppStore.getState().setTeamSettingsFor(teamSettingsOpen ? null : activeTeamId)}
+                onClose={closeInspector}
               />
             ) : (
               <AgentWorkspaceInspector
                 workspaceId={activeWorkspaceId!}
-                onClose={() => useAppStore.getState().setWorkspacePanelOpen(false)}
+                onClose={closeInspector}
               />
             )}
           </div>
@@ -310,7 +352,9 @@ export default function App() {
         <div
           className={[
             'op-content-column relative flex flex-col min-w-0 min-h-0',
-            studyModeActive ? 'shrink-0' : 'flex-1'
+            studyModeActive ? 'shrink-0' : 'flex-1',
+            // 窄窗里用户点开了旁边的面板：对话这一栏让位（藏起来，不卸载——正在跑的那一轮不受影响），关掉面板就回来
+            takeover ? 'hidden' : ''
           ].join(' ')}
           style={{
             width: studyModeActive ? chatSidebarWidth : undefined,
@@ -318,9 +362,13 @@ export default function App() {
           }}
         >
           {/* 往窗口里拖文件时这一列亮一圈：欢迎页与对话页同一层提示，松手落在哪都进输入框 */}
-          {activeView === 'chat' && <FileDropHighlight />}
-          {activeView === 'chat' && (
-            messages.length === 0 && !isStreaming && !activeWorkspaceId ? (
+          {activeView === 'chat' && !teamSettingsOpen && <FileDropHighlight />}
+          {/* 项目设置：盖在对话这一列上的一整页（章程 / 模型 / 记忆 / 规则 / 共享文件），总览那一列留着；点「完成」或总览里任何一行回到对话 */}
+          {teamSettingsOpen && (
+            <TeamInspector teamId={activeTeamId!} channel={activeChannel} onClose={() => useAppStore.getState().setTeamSettingsFor(null)} />
+          )}
+          {activeView === 'chat' && !teamSettingsOpen && (
+            messages.length === 0 && !isStreaming && !activeWorkspaceId && !activeTeamId ? (
               <WelcomePage
                 onStartVoice={voice.sessionState === 'idle' && !isStreaming ? voice.startSession : undefined}
                 voiceAvailable={voice.voiceAvailable}
@@ -341,19 +389,17 @@ export default function App() {
                 <div ref={chatDockRef} className="op-chat-dock absolute inset-x-0 bottom-0 z-20">
                   {/* 自检实时画面：钉在输入框上方的固定槽（对标官方 Claude Design），自管显隐 */}
                   <SelfCheckPreview />
-                  {pendingAskFields && (
-                    <div className="border-t border-surface-100 bg-surface-primary">
-                      <AskUserForm
-                        variant="popup"
-                        question={pendingAskFields.question}
-                        fields={pendingAskFields.fields}
-                        onSubmit={(answers) => {
-                          sendMessage(answers, currentRole?.name || 'general')
-                        }}
-                      />
-                    </div>
-                  )}
-                  {!pendingAskFields && (
+                  {/* 计划：这一轮在跑时 AI 列的那几步做到哪了，一行，点开看整份；做完回到那一轮的过程里 */}
+                  <PlanStrip />
+                  {/* 目标（/goal）：整条对话的事，一行，摆在输入框上方；没定目标时不占位 */}
+                  <GoalStrip />
+                  {/* 「需要你」：AI 停下来等人的时候（要你点头 / 选一个 / 填几项 / 答几道题）都是这同一张卡，
+                      钉在输入框正上方；没有要你处理的事时它不占位。输入框一直在，随时可以用自己的话回答 */}
+                  <NeedsYouDock />
+                  {/* 应用的 Pal 在等你点头：人在对话页时也得看得到（它自己的落点在应用页底部） */}
+                  <div className="px-5 empty:hidden"><div className="mx-auto max-w-[880px] pt-2 empty:hidden"><AppPalNeeds /></div></div>
+                  {teamHalt && activeTeamId && <TeamHaltBar teamId={activeTeamId} halt={teamHalt} />}
+                  {!teamHalt && (
                     <InputBar
                       onStartVoice={voice.sessionState === 'idle' && !isStreaming ? voice.startSession : undefined}
                       voiceAvailable={voice.voiceAvailable}
@@ -365,7 +411,7 @@ export default function App() {
                     />
                   )}
                   {dreamStatus && (
-                    <div className="px-4 pb-1.5 text-[11px] text-surface-400 flex items-center gap-2 animate-pulse">
+                    <div className="px-4 pb-1.5 text-sw-xs text-surface-400 flex items-center gap-2 animate-pulse">
                       <span className="w-1.5 h-1.5 rounded-full bg-brand-400 animate-pulse" />
                       {dreamStatus.detail || t('shell.app.organizingMemory')}
                     </div>
@@ -379,27 +425,21 @@ export default function App() {
           {activeView === 'tasks' && <TasksPanel />}
           {activeView === 'artifacts' && <OutputCenterPanel />}
           {activeView === 'settings' && <SettingsPanel />}
+          {/* 开着的应用页一直挂着（不在面前时只是藏起来），切回来不用重新加载 */}
+          <AppPagesHost />
         </div>
 
         {/* Questions v2 现在作为 WorkspacePanel 的 tab 渲染（useEffect 同步 open/close）*/}
 
-        {/* 右列 A：PreviewPanel —— 摘要 pinned + 浏览器预览 tabs
+        {/* 右列：侧边面板 —— 一条标签栏，成品 / 成果 / 文件 / 浏览器 / 资料都是其中一页
             study 模式下不再渲染右侧 sidebar 版（主舞台已在中列左侧渲染） */}
-        {activeView === 'chat' && !studyModeActive && previewOpen && <WorkspacePanel layoutMode="sidebar" />}
-        {/* 右列 B：FilesPanel —— Agent 文件夹浏览器，独立开关 */}
-        {filesPanelOpen && <FilesPanel />}
+        {panelWanted && (!narrowLayout || takeover === 'panel') && <WorkspacePanel layoutMode="sidebar" fill={narrowLayout} />}
       </div>
 
       {/* 浮层 */}
-      {/* P3b: 旧 VoiceCallOverlay 全屏方案已停用，改为顶部 VoiceCallStrip 细条。
-          组件文件保留几天做 fallback，确认稳定后删除。 */}
-      {pendingPermission && (
-        <PermissionModal
-          request={pendingPermission}
-          onRespond={respondPermission}
-        />
-      )}
       <OnboardingOverlay />
+      <WhatsNewDialog />
     </div>
   )
 }
+

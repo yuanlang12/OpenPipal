@@ -6,10 +6,9 @@ import {
   formatSize,
   GREP_MAX_LINE_LENGTH,
   truncateHead,
-  type AgentHarnessTool,
-  type ExecutionToolContext,
   type TruncationResult
-} from '@earendil-works/pi-agent-core'
+} from '../coding-agent-tools'
+import type { ContextTool, ExecutionToolContext } from '../execution-env'
 import { Type } from 'typebox'
 
 const GREP_DEFAULT_LIMIT = 100
@@ -136,19 +135,19 @@ export interface OpenPipalSearchToolLimits {
   timeoutMs?: number
 }
 
-interface WorkerGrepLine {
+export interface WorkerGrepLine {
   lineNumber: number
   text: string
   isMatch: boolean
 }
 
-interface WorkerGrepMatch {
+export interface WorkerGrepMatch {
   displayPath: string
   lineNumber: number
   lines: WorkerGrepLine[]
 }
 
-interface WorkerGrepResult {
+export interface WorkerGrepResult {
   operation: 'grep'
   matches: WorkerGrepMatch[]
   matchLimitReached: boolean
@@ -158,7 +157,7 @@ interface WorkerGrepResult {
   resultBudgetReached: boolean
 }
 
-interface WorkerFindResult {
+export interface WorkerFindResult {
   operation: 'find'
   matches: string[]
   resultLimitReached: boolean
@@ -166,16 +165,16 @@ interface WorkerFindResult {
   resultBudgetReached: boolean
 }
 
-interface WorkerLsResult {
+export interface WorkerLsResult {
   operation: 'ls'
   entries: string[]
   entryLimitReached: boolean
   resultBudgetReached: boolean
 }
 
-type SearchWorkerResult = WorkerGrepResult | WorkerFindResult | WorkerLsResult
+export type SearchWorkerResult = WorkerGrepResult | WorkerFindResult | WorkerLsResult
 
-interface SearchWorkerRequest {
+export interface SearchWorkerRequest {
   operation: 'grep' | 'find' | 'ls'
   rootPath: string
   rootDisplayName: string
@@ -900,7 +899,7 @@ async function runGrep(rootPath, rootStat, request) {
   return {
     operation: 'grep',
     matches: matches.items,
-    matchLimitReached: matchCount >= request.limit,
+    matchLimitReached: matchCount > request.limit,
     scanLimitReached: state.limitReached,
     largeFilesSkipped,
     linesTruncated,
@@ -948,7 +947,7 @@ async function runFind(rootPath, rootStat, request) {
   return {
     operation: 'find',
     matches: matches.items,
-    resultLimitReached: matchCount >= request.limit,
+    resultLimitReached: matchCount > request.limit,
     scanLimitReached: state.limitReached,
     resultBudgetReached: matches.budgetReached
   }
@@ -992,7 +991,7 @@ async function runLs(rootPath, rootStat, request) {
   return {
     operation: 'ls',
     entries: entries.items,
-    entryLimitReached: entryCount >= request.limit,
+    entryLimitReached: entryCount > request.limit,
     resultBudgetReached: entries.budgetReached
   }
 }
@@ -1115,6 +1114,21 @@ async function runSearchWorker(
   }
 }
 
+/**
+ * 搜索在哪儿跑。默认是本机的隔离 worker；云电脑上换成在云端执行的那份（cloud-computer-search.ts）。
+ * 两边收同一个请求、交回同一种结果，工具定义和结果排版只有一份——AI 在本机和云电脑之间切换时，
+ * 手里的 grep / find / ls 一字不变。
+ */
+export type OpenPipalSearchBackend = (
+  request: SearchWorkerRequest,
+  context: ExecutionToolContext,
+  signal: AbortSignal | undefined,
+  timeoutMs: number
+) => Promise<SearchWorkerResult>
+
+export const localSearchBackend: OpenPipalSearchBackend = (request, _context, signal, timeoutMs) =>
+  runSearchWorker(request, signal, timeoutMs)
+
 function resolveLimits(limits: OpenPipalSearchToolLimits): {
   maxTraversedEntries: number
   maxGrepFileBytes: number
@@ -1141,7 +1155,10 @@ function resolveLimits(limits: OpenPipalSearchToolLimits): {
 
 export function createOpenPipalGrepTool<
   TContext extends ExecutionToolContext = ExecutionToolContext
->(limits: OpenPipalSearchToolLimits = {}): AgentHarnessTool<TContext, typeof grepSchema, OpenPipalGrepToolDetails | undefined> {
+>(
+  limits: OpenPipalSearchToolLimits = {},
+  backend: OpenPipalSearchBackend = localSearchBackend
+): ContextTool<TContext, typeof grepSchema, OpenPipalGrepToolDetails | undefined> {
   const resolvedLimits = resolveLimits(limits)
   return {
     name: 'grep',
@@ -1173,7 +1190,7 @@ export function createOpenPipalGrepTool<
         GREP_MAX_LIMIT
       )
       const contextLines = boundedNonNegativeInteger(requestedContext, MAX_CONTEXT_LINES)
-      const result = await runSearchWorker({
+      const result = await backend({
         operation: 'grep',
         rootPath: searchRoot.canonicalPath,
         rootDisplayName: searchRoot.displayName,
@@ -1188,7 +1205,7 @@ export function createOpenPipalGrepTool<
         maxGrepFileBytes: resolvedLimits.maxGrepFileBytes,
         maxLineLength: GREP_MAX_LINE_LENGTH,
         maxResultChars: MAX_WORKER_RESULT_CHARS
-      }, signal, resolvedLimits.timeoutMs)
+      }, context, signal, resolvedLimits.timeoutMs)
       if (result.operation !== 'grep') throw new Error('Search worker returned an invalid result')
 
       const details: OpenPipalGrepToolDetails = {}
@@ -1253,7 +1270,10 @@ export function createOpenPipalGrepTool<
 
 export function createOpenPipalFindTool<
   TContext extends ExecutionToolContext = ExecutionToolContext
->(limits: Pick<OpenPipalSearchToolLimits, 'maxTraversedEntries' | 'timeoutMs'> = {}): AgentHarnessTool<TContext, typeof findSchema, OpenPipalFindToolDetails | undefined> {
+>(
+  limits: Pick<OpenPipalSearchToolLimits, 'maxTraversedEntries' | 'timeoutMs'> = {},
+  backend: OpenPipalSearchBackend = localSearchBackend
+): ContextTool<TContext, typeof findSchema, OpenPipalFindToolDetails | undefined> {
   const resolvedLimits = resolveLimits(limits)
   return {
     name: 'find',
@@ -1274,7 +1294,7 @@ export function createOpenPipalFindTool<
         FIND_DEFAULT_LIMIT,
         FIND_MAX_LIMIT
       )
-      const result = await runSearchWorker({
+      const result = await backend({
         operation: 'find',
         rootPath: searchRoot.canonicalPath,
         rootDisplayName: searchRoot.displayName,
@@ -1285,7 +1305,7 @@ export function createOpenPipalFindTool<
         maxGrepFileBytes: resolvedLimits.maxGrepFileBytes,
         maxLineLength: GREP_MAX_LINE_LENGTH,
         maxResultChars: MAX_WORKER_RESULT_CHARS
-      }, signal, resolvedLimits.timeoutMs)
+      }, context, signal, resolvedLimits.timeoutMs)
       if (result.operation !== 'find') throw new Error('Search worker returned an invalid result')
 
       const details: OpenPipalFindToolDetails = {}
@@ -1330,7 +1350,10 @@ export function createOpenPipalFindTool<
 
 export function createOpenPipalLsTool<
   TContext extends ExecutionToolContext = ExecutionToolContext
->(limits: Pick<OpenPipalSearchToolLimits, 'timeoutMs'> = {}): AgentHarnessTool<TContext, typeof lsSchema, OpenPipalLsToolDetails | undefined> {
+>(
+  limits: Pick<OpenPipalSearchToolLimits, 'timeoutMs'> = {},
+  backend: OpenPipalSearchBackend = localSearchBackend
+): ContextTool<TContext, typeof lsSchema, OpenPipalLsToolDetails | undefined> {
   const resolvedLimits = resolveLimits(limits)
   return {
     name: 'ls',
@@ -1346,7 +1369,7 @@ export function createOpenPipalLsTool<
     ) {
       const searchRoot = await resolveSearchRoot(context, requestedPath || '.', signal)
       const effectiveLimit = boundedPositiveInteger(requestedLimit, LS_DEFAULT_LIMIT, LS_MAX_LIMIT)
-      const result = await runSearchWorker({
+      const result = await backend({
         operation: 'ls',
         rootPath: searchRoot.canonicalPath,
         rootDisplayName: searchRoot.displayName,
@@ -1355,7 +1378,7 @@ export function createOpenPipalLsTool<
         maxGrepFileBytes: resolvedLimits.maxGrepFileBytes,
         maxLineLength: GREP_MAX_LINE_LENGTH,
         maxResultChars: MAX_WORKER_RESULT_CHARS
-      }, signal, resolvedLimits.timeoutMs)
+      }, context, signal, resolvedLimits.timeoutMs)
       if (result.operation !== 'ls') throw new Error('Search worker returned an invalid result')
       if (result.entries.length === 0) {
         return { content: [{ type: 'text', text: '(empty directory)' }], details: undefined }

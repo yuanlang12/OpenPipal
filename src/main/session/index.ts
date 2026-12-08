@@ -2,6 +2,7 @@ import { PiV4JsonlSessionStore, type PiV4JsonlSessionStoreOptions } from './pi-v
 import { resolveNewSessionStorageKind } from './session-store'
 
 export * from './conversation-projector'
+export * from './jsonl-v4-session-log'
 export * from './openpipal-session-events'
 export * from './pi-v4-jsonl-session-store'
 export * from './secure-session-filesystem'

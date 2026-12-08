@@ -19,7 +19,7 @@
  * 参考 CC-Source 的 autoDream.ts 设计。
  */
 
-import { readFileSync, writeFileSync, existsSync, statSync, readdirSync, utimesSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, statSync, utimesSync } from 'fs'
 import { join } from 'path'
 import { isAutoMemoryEnabled } from './config-manager'
 import {
@@ -32,7 +32,7 @@ import {
   archiveStaleMemories,
   type MemoryHeader,
 } from './memory-store'
-import { dataPath } from './data-root'
+import { listConversationsCached } from './conversation-service'
 
 // ---- Config ----
 
@@ -46,7 +46,6 @@ const DEFAULTS: DreamConfig = {
   minSessions: 5
 }
 
-const CONVERSATIONS_DIR = dataPath('conversations')
 const LOCK_FILE = '.consolidate-lock'
 
 // ---- Lock Mechanism ----
@@ -139,25 +138,15 @@ function completeLock(): void {
 // ---- Session Counting ----
 
 /**
- * 统计上次整理后有多少次对话（按文件 mtime 判断）
+ * 统计上次整理后有多少次对话（按会话的 updatedAt 判断）
  */
 function countSessionsSince(sinceMs: number): string[] {
-  if (!existsSync(CONVERSATIONS_DIR)) return []
-  try {
-    const files = readdirSync(CONVERSATIONS_DIR).filter((f) => f.endsWith('.json'))
-    const touched: string[] = []
-    for (const file of files) {
-      try {
-        const stat = statSync(join(CONVERSATIONS_DIR, file))
-        if (stat.mtimeMs > sinceMs) {
-          touched.push(file.replace('.json', ''))
-        }
-      } catch { /* skip */ }
-    }
-    return touched
-  } catch {
-    return []
-  }
+  // 走会话服务的列表：以前只扫 conversations/*.json，新格式（JSONL）会话一个都数不到，
+  // "至少 5 次对话才整理"这道门对新用户永远过不去。新的排前面，调用方截前 20 条。
+  return listConversationsCached()
+    .filter((summary) => summary.updatedAt > sinceMs)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((summary) => summary.id)
 }
 
 // ---- Dream Execution (via Evolver Agent) ----

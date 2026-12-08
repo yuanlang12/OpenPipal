@@ -15,9 +15,10 @@ function pathApiFor(platform: NodeJS.Platform): path.PlatformPath {
 }
 
 /**
- * 这个平台有没有 OS 级沙箱可用。镜像 `@anthropic-ai/sandbox-runtime` 的 `isSupportedPlatform`
- * （macOS Seatbelt、Linux bubblewrap）。WSL1 那条例外不复刻：WSL 里 process.platform 也是
- * linux，留给 SRT 自己在初始化时判——这里只回答"这个平台**本该**有沙箱吗"。
+ * 这个平台有没有我们接了的 OS 级沙箱（macOS Seatbelt、Linux bubblewrap）。WSL1 那条例外不复刻：WSL 里
+ * process.platform 也是 linux，留给 SRT 自己在初始化时判——这里只回答"这个平台**本该**有沙箱吗"。
+ * `@anthropic-ai/sandbox-runtime` 0.0.83 起它自己的 `isSupportedPlatform` 对 Windows 也回 true（alpha，要管理员权限
+ * 装专用账号和防火墙规则）——我们没接，所以这里不能再照抄它：sandbox-manager.ts 的 initSandbox 先问这个函数。
  *
  * 不放进 sandbox-manager：那个模块被多个测试整体 mock 掉，多一个导出就多一圈要补的 mock，
  * 而这只是一个平台常量。

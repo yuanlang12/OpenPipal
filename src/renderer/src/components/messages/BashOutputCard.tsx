@@ -2,10 +2,19 @@ import { useState } from 'react'
 import { Terminal, ChevronDown, Copy, Check } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { ChatMessage } from '../../types'
+import { commandFailed } from '../../chat/processRender'
+import { toolLabel } from '../../chat/toolPhrases'
+import { processRowChevronCls, processRowCls, processRowLabelCls } from './shared/processRow'
 
-export function BashOutputCard({ message }: { message: ChatMessage }) {
+/**
+ * 跑了一条命令。台面上只说"执行命令"——命令原文、终端输出、退出码是给想细究的人看的，点开才有
+ * （所有者 2026-11-13："普通用户关心这些信息吗"——以前每条命令都是一块展开的深色终端，下载进度表都铺在对话里）。
+ * 没成功的也不自动展开、不标红：中间某条命令失败是常事，AI 会自己换办法，值得主人知道的会写在最后的汇报里；
+ * 这里只在行尾安静地写一句「未成功」。showCommand = 已经点开了一组命令在看细节，这时每一行直接写命令本身。
+ */
+export function BashOutputCard({ message, showCommand = false }: { message: ChatMessage; showCommand?: boolean }) {
   const { t } = useTranslation()
-  const [expanded, setExpanded] = useState(true)
+  const [expanded, setExpanded] = useState(false)
   const [copied, setCopied] = useState(false)
 
   // 从 toolArgs 提取命令
@@ -18,7 +27,7 @@ export function BashOutputCard({ message }: { message: ChatMessage }) {
   }
 
   const output = message.content || ''
-  const isError = output.includes('[exit code:') && !output.includes('[exit code: 0]')
+  const failed = commandFailed(message)
 
   const handleCopy = () => {
     navigator.clipboard.writeText(output)
@@ -28,30 +37,25 @@ export function BashOutputCard({ message }: { message: ChatMessage }) {
 
   return (
     <div className="flex justify-start mb-msg animate-fade-in">
-      <div className="group/bash max-w-msg w-full">
-        {/* Header — chevron hover 才浮现,展开态常显 */}
-        <button
-          onClick={() => setExpanded(!expanded)}
-          className="w-full flex items-center gap-2 rounded-t-lg px-3 py-2 bg-surface-800 dark:bg-[#0a0a0a] text-left"
-        >
-          <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          <span className="text-[12px] font-mono text-surface-300 truncate flex-1">
-            {command ? `$ ${command}` : t('chat.bashOutput.terminal')}
-          </span>
-          {!expanded && output && (
-            <span className={`text-chat-meta truncate max-w-[30%] ${isError ? 'text-red-400' : 'text-surface-500'}`}>
-              {output.slice(0, 40)}
-            </span>
+      <div className="group/bash max-w-msg w-full" data-testid="bash-output-card">
+        <button onClick={() => setExpanded(!expanded)} aria-expanded={expanded} className={processRowCls}>
+          <Terminal className="w-3.5 h-3.5 text-ink-tertiary shrink-0" strokeWidth={1.75} />
+          {showCommand && command
+            ? <span className="text-chat-meta font-mono text-surface-600 truncate min-w-0">{command}</span>
+            : <span className={processRowLabelCls}>{toolLabel(message.toolName || 'bash', t)}</span>}
+          {failed && !expanded && (
+            <span className="ml-auto shrink-0 text-chat-meta text-ink-tertiary" data-testid="bash-failed">{t('chat.bashOutput.failed')}</span>
           )}
           <ChevronDown
-            className={`w-3.5 h-3.5 text-surface-500 shrink-0 transition duration-200 ${expanded ? 'rotate-180' : ''} opacity-0 group-hover/bash:opacity-100 group-has-[:focus-visible]/bash:opacity-100`}
+            className={`${processRowChevronCls} ${failed && !expanded ? '' : 'ml-auto'} ${expanded ? 'rotate-180' : ''} opacity-0 group-hover/bash:opacity-100 group-has-[:focus-visible]/bash:opacity-100`}
           />
         </button>
 
-        {/* Output */}
+        {/* 点开：命令原文 + 输出，一块终端 */}
         {expanded && (
-          <div className="relative rounded-b-lg bg-surface-800 dark:bg-[#0a0a0a] border-t border-surface-700 dark:border-surface-200">
+          <div className="relative mt-1 ml-3 rounded-lg overflow-hidden bg-surface-800 dark:bg-[#0a0a0a] animate-fade-in">
             <pre className="px-3 py-2.5 text-chat-meta font-mono text-surface-200 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto">
+              {command && <span className="text-surface-400">{`$ ${command}\n`}</span>}
               {output || t('chat.bashOutput.noOutput')}
             </pre>
             <button

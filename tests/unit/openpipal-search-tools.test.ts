@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { NodeExecutionEnv } from '@earendil-works/pi-agent-core/node'
+import { OpenPipalNodeExecutionEnv } from '../../src/main/openpipal-execution-env'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   createOpenPipalFindTool,
@@ -47,7 +47,7 @@ describe('OpenPipal public search tools', () => {
     fs.writeFileSync(path.join(root, 'nested', '.env.production'), 'TOKEN=NESTED_SECRET\n')
     fs.writeFileSync(path.join(root, 'visible.txt'), 'public marker\n')
 
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     try {
       const grep = await createOpenPipalGrepTool().execute(
         'grep-dotenv',
@@ -109,7 +109,7 @@ describe('OpenPipal public search tools', () => {
     fs.mkdirSync(path.join(root, 'nested', 'deeper'))
     fs.writeFileSync(path.join(root, 'nested', 'deeper', 'private.txt'), 'needle deep private\n')
 
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     const context = { env }
     try {
       const grep = await createOpenPipalGrepTool().execute(
@@ -161,7 +161,7 @@ describe('OpenPipal public search tools', () => {
     fs.writeFileSync(path.join(root, '.git', 'COMMIT_EDITMSG'), 'needle future-history\n')
     fs.writeFileSync(path.join(root, '.env.local'), 'needle SECRET_TOKEN=abc\n')
 
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     const context = { env }
     try {
       const off = await createOpenPipalGrepTool().execute(
@@ -206,7 +206,7 @@ describe('OpenPipal public search tools', () => {
     fs.mkdirSync(path.join(source, 'dist'))
     fs.writeFileSync(path.join(source, 'dist', 'kept.txt'), 'needle dist\n')
 
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     try {
       const result = await createOpenPipalGrepTool().execute(
         'grep-parent-ignore',
@@ -247,7 +247,7 @@ describe('OpenPipal public search tools', () => {
       fs.writeFileSync(path.join(source, relative), `needle ${relative}\n`)
     }
 
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     try {
       const grep = await createOpenPipalGrepTool().execute(
         'grep-ignore-differential',
@@ -287,7 +287,7 @@ describe('OpenPipal public search tools', () => {
     const root = createRoot()
     fs.writeFileSync(path.join(root, 'small.txt'), 'needle small\n')
     fs.writeFileSync(path.join(root, 'large.txt'), `needle ${'x'.repeat(128)}\n`)
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     try {
       const result = await createOpenPipalGrepTool({ maxGrepFileBytes: 32 }).execute(
         'grep-2',
@@ -310,7 +310,7 @@ describe('OpenPipal public search tools', () => {
     for (let index = 0; index < 10; index += 1) {
       fs.writeFileSync(path.join(root, `${String(index).padStart(2, '0')}.txt`), 'nothing\n')
     }
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     try {
       const result = await createOpenPipalGrepTool({ maxTraversedEntries: 3 }).execute(
         'grep-3',
@@ -329,7 +329,7 @@ describe('OpenPipal public search tools', () => {
   it('observes cancellation before filesystem traversal', async () => {
     const root = createRoot()
     fs.writeFileSync(path.join(root, 'visible.txt'), 'needle\n')
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     const controller = new AbortController()
     controller.abort()
     try {
@@ -348,7 +348,7 @@ describe('OpenPipal public search tools', () => {
   it('isolates catastrophic regular expressions behind a wall-clock timeout', async () => {
     const root = createRoot()
     fs.writeFileSync(path.join(root, 'evil.txt'), `${'a'.repeat(100_000)}!\n`)
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     let heartbeatFired = false
     const heartbeat = setTimeout(() => { heartbeatFired = true }, 25)
     const startedAt = Date.now()
@@ -371,7 +371,7 @@ describe('OpenPipal public search tools', () => {
   it('terminates an in-flight isolated search when aborted', async () => {
     const root = createRoot()
     fs.writeFileSync(path.join(root, 'evil.txt'), `${'a'.repeat(100_000)}!\n`)
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     const controller = new AbortController()
     const abortTimer = setTimeout(() => controller.abort(), 50)
     const startedAt = Date.now()
@@ -398,7 +398,7 @@ describe('OpenPipal public search tools', () => {
         `needle ${'x'.repeat(800)}\n`
       )
     }
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     try {
       const result = await createOpenPipalGrepTool().execute(
         'grep-bounded-output',
@@ -426,7 +426,7 @@ describe('OpenPipal public search tools', () => {
     fs.writeFileSync(path.join(root, 'match.ts'), 'before\nA+B\nafter\n')
     fs.writeFileSync(path.join(root, 'filtered.txt'), 'A+B\n')
     fs.writeFileSync(path.join(root, 'second.ts'), 'A+B\n')
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     try {
       const result = await createOpenPipalGrepTool().execute(
         'grep-semantics',
@@ -458,7 +458,7 @@ describe('OpenPipal public search tools', () => {
   it('supports the common ripgrep leading (?i) mode inside the isolated worker', async () => {
     const root = createRoot()
     fs.writeFileSync(path.join(root, 'case.txt'), 'NEEDLE uppercase\n')
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     try {
       const result = await createOpenPipalGrepTool().execute(
         'grep-rg-case-prefix',
@@ -477,7 +477,7 @@ describe('OpenPipal public search tools', () => {
   it('limits process-wide worker concurrency while the main thread stays responsive', async () => {
     const root = createRoot()
     fs.writeFileSync(path.join(root, 'evil.txt'), `${'a'.repeat(100_000)}!\n`)
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     let observedMaxActive = 0
     let heartbeats = 0
     const monitor = setInterval(() => {
@@ -515,7 +515,7 @@ describe('OpenPipal public search tools', () => {
   it('cancels queued work and fails clearly when the finite worker queue is full', async () => {
     const root = createRoot()
     fs.writeFileSync(path.join(root, 'evil.txt'), `${'a'.repeat(100_000)}!\n`)
-    const env = new NodeExecutionEnv({ cwd: root })
+    const env = new OpenPipalNodeExecutionEnv(root)
     const tool = createOpenPipalGrepTool({ timeoutMs: 2_000 })
     const controllers: AbortController[] = []
     const start = (id: string, controller: AbortController): Promise<unknown> => {
@@ -584,7 +584,7 @@ describe('OpenPipal public search tools', () => {
       fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(target, 'nested-file-link.txt'))
       fs.symlinkSync(path.join(outside, 'outside-ignore'), path.join(target, '.rgignore'))
 
-      const env = new NodeExecutionEnv({ cwd: root })
+      const env = new OpenPipalNodeExecutionEnv(root)
       try {
         const fileResult = await createOpenPipalGrepTool().execute(
           'grep-root-file-link',
@@ -665,7 +665,7 @@ describe('OpenPipal public search tools', () => {
         } catch { /* another filesystem operation won this tick */ }
       }
 
-      const env = new NodeExecutionEnv({ cwd: root })
+      const env = new OpenPipalNodeExecutionEnv(root)
       const swapTimer = setInterval(swap, 1)
       try {
         const attempts = await Promise.all(Array.from({ length: 4 }, (_, index) => (

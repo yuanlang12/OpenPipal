@@ -79,7 +79,7 @@ export function CanvasOrb({ getEngine }: CanvasOrbProps): JSX.Element {
               key={command.id}
               onClick={() => handleChip(command.message)}
               disabled={isStreaming}
-              className="max-w-full break-words px-3 py-1.5 rounded-full bg-white dark:bg-surface-50 shadow-md hover:bg-surface-50 disabled:opacity-50 disabled:cursor-not-allowed text-xs text-surface-700 border border-surface-200 transition-colors"
+              className="max-w-full break-words px-3 py-1.5 rounded-full bg-white dark:bg-surface-50 shadow-md hover:bg-surface-50 disabled:opacity-50 disabled:cursor-not-allowed text-sw-sm text-surface-700 border border-surface-200 transition-colors"
             >
               {command.label}
             </button>

@@ -70,7 +70,7 @@ export const TEAM_CONTAINER_PREFIX = 'team:'
 export interface HookScope {
   /** 只装这个独立智能体自己的规则（运行时：跑哪个 Agent 装哪个；全局助手与内置角色不传） */
   workspaceId?: string
-  /** 团队话题：再装团队的 rules/（有频道再装频道的）——团队话题里所有成员都过（设计稿 §5 第③层） */
+  /** 团队话题：再装团队的 rules/（有频道再装频道的）——团队对话和它请来的子代理都过（设计稿 §5 第③层） */
   teamId?: string
   channel?: string
   /** 把所有独立智能体与团队的规则都算上（规则页清单） */
@@ -112,7 +112,7 @@ interface AgentHookDir {
 }
 
 /**
- * 团队的 `teams/<id>/rules/`（有频道再加 `channels/<频道>/rules/`）：团队话题里所有成员都过，
+ * 团队的 `teams/<id>/rules/`（有频道再加 `channels/<频道>/rules/`）：团队对话和它请来的子代理都过，
  * 位置即范围。规则页（allAgents）把所有团队与频道的都列出来。
  */
 function teamRuleDirs(scope: HookScope): AgentHookDir[] {
@@ -580,7 +580,7 @@ export function setHookFileEnabled(file: string, enabled: boolean): HookToggleRe
   const located = locateUnder(getPluginsRootDir(), resolve(file), toggleable)
     ?? locateUnder(getWorkspacesRootDir(), resolve(file), toggleable)
     ?? locateUnder(getTeamsRootDir(), resolve(file), teamRuleFileAt(isHookFileName))
-  if (!located) return { ok: false, error: '不是插件、Agent 的 hooks/ 或团队的 rules/ 里的规则文件' }
+  if (!located) return { ok: false, error: '不是插件、Agent 的 hooks/ 或项目的 rules/ 里的规则文件' }
   const abs = located.file
   const isOff = abs.endsWith(HOOK_OFF_SUFFIX)
   const target = enabled
@@ -619,7 +619,7 @@ export async function deleteHookFile(file: string, trash: (path: string) => Prom
   const located = inPlugins
     ?? locateUnder(getWorkspacesRootDir(), resolve(file), deletable)
     ?? locateUnder(getTeamsRootDir(), resolve(file), teamRuleFileAt(isHookFileName))
-  if (!located) return { ok: false, error: '不是 Agent 的 hooks/ 或团队的 rules/ 里的规则文件' }
+  if (!located) return { ok: false, error: '不是 Agent 的 hooks/ 或项目的 rules/ 里的规则文件' }
   const abs = located.file
   if (!existsSync(abs)) return { ok: false, error: '文件不存在' }
   try {

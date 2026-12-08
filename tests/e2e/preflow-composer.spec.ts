@@ -63,7 +63,12 @@ window.api = {
   listArtifactHistory: async (role, limit) => { window.__mockCalls.push(['listArtifactHistory', role, limit]); return ${history}; },
   uploadAssetToCategory: async (p, category) => ({ category, fileName: 'x.png', path: '/tmp/x.png', sourceType: 'upload' }),
   deleteAsset: async () => ({ ok: true }),
-  openFileDialog: async () => null,
+  // 选文件：测试用 window.__nextFiles 指定这次「选中」了什么；accept 记下来（文件夹 / 图片 / 任意）
+  openFileDialog: async (accept) => { window.__mockCalls.push(['openFileDialog', accept || '']); return window.__nextFiles || null; },
+  uploadFile: async (p) => ({ fileName: p.split('/').pop(), sizeBytes: 20480, path: '/ws/uploads/' + p.split('/').pop() }),
+  getPathForFile: (f) => f.type.startsWith('image/') ? undefined : '/tmp/' + f.name,
+  hasApiKey: async () => ({ hasKey: true }),
+  persistChatImages: async () => [],
   updateConversationConfig: async (...a) => { window.__mockCalls.push(['updateConversationConfig', JSON.stringify(a).slice(0, 3000)]); return ({ ok: true }); },
   // 会话专属模型上线后前置页不该再碰全局切换——记录调用以便断言"绝不被调用"
   switchModelPreset: async (...a) => { window.__mockCalls.push(['switchModelPreset', JSON.stringify(a)]); return true; },
@@ -95,6 +100,7 @@ window.api = {
 `
 }
 
+const MENU_LABELS = ['文件或图片', '品牌资产', '参考截图', '代码库', 'Figma 链接']
 const DS_ONE = [{ name: 'openpipal-design-system', path: '/fake/assets/design/openpipal-design-system' }]
 const HISTORY_TWO = [
   {
@@ -111,7 +117,7 @@ const HISTORY_TWO = [
 async function bootToDesignPreflow(page: Page, opts: Parameters<typeof mockApi>[0] = {}): Promise<void> {
   await page.addInitScript({ content: mockApi(opts) })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.waitForSelector('textarea', { timeout: 10000 })
   // 欢迎页固定从 general 起步 → 点设计助手头像触发 preflow
   await page.locator('button[title="设计助手"]').click()
@@ -121,7 +127,7 @@ async function bootToDesignPreflow(page: Page, opts: Parameters<typeof mockApi>[
 async function bootToGeneralWelcome(page: Page): Promise<void> {
   await page.addInitScript({ content: mockApi() })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.waitForSelector('[data-testid="welcome-model-select"]', { timeout: 10000 })
 }
 
@@ -254,16 +260,149 @@ test.describe('design preflow — Claude Design 风首页', () => {
     console.log('[preflow-t5] 库区双 tab + 搜索 + 跳回原会话 - 通过')
   })
 
-  test('T6 加号菜单 = 4 类资料', async ({ page }) => {
+  test('T6 加号菜单 = 文件或图片 + 4 类资料', async ({ page }) => {
     await bootToDesignPreflow(page, { designSystems: DS_ONE })
     await page.locator('[data-testid="preflow-plus-btn"]').click()
     const menu = page.locator('[data-testid="preflow-plus-menu"]')
     await expect(menu).toBeVisible()
-    for (const label of ['品牌资产', '参考截图', '代码库', 'Figma 链接']) {
+    for (const label of MENU_LABELS) {
       await expect(menu).toContainText(label)
     }
-    console.log('[preflow-t6] + 菜单 4 类资料 - 通过')
+    // 以前这句写的是「存入资源库，以后会话可复用」——实际只跟这条对话走
+    await expect(menu).not.toContainText('资源库')
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: `${ARTIFACTS_DIR}/t6-plus-menu.png` })
+    console.log('[preflow-t6] + 菜单 5 项 - 通过')
   })
+
+  // 2026-11-29 所有者：「欢迎页能上传的附件跟对话中还不一样，尤其是 design pal 的」。
+  // 起始页另写了一套上传：没有「随便传个文件」、拖进来的文件被吞掉；对话里又加不了文件夹和 Figma 链接。
+  // 下面三条按用户的动作各走一遍：选文件、拖文件、对话里加文件夹。
+  test('T6c 起始页选文件 → 挂在输入框里 → 不打字也能发，路径进请求', async ({ page }) => {
+    await bootToDesignPreflow(page, { designSystems: DS_ONE })
+    await page.evaluate(() => { (window as any).__nextFiles = ['/tmp/brief.pdf'] })
+    await page.getByTestId('preflow-plus-btn').click()
+    await page.getByTestId('material-item-files').click()
+    const chip = page.getByTestId('preflow-file-chip')
+    await expect(chip).toHaveCount(1)
+    await expect(chip).toContainText('brief.pdf')
+    await page.screenshot({ path: `${ARTIFACTS_DIR}/t6c-file-attached.png` })
+    await page.getByTestId('preflow-start-btn').click()
+    await expect(async () => {
+      const calls = await page.evaluate(() => (window as any).__mockCalls)
+      const payload = calls.filter((c: any[]) => c[0] === 'sendChat').map((c: any[]) => c[1]).join('')
+      expect(payload).toContain('/ws/uploads/brief.pdf')
+    }).toPass({ timeout: 5000 })
+    // 发出去以后不该还挂在对话页的输入框上
+    await expect(page.getByTestId('input-file-chip')).toHaveCount(0)
+  })
+
+  test('T6d 起始页拖文件进来 → 挂在输入框里（以前被悄悄吞掉）', async ({ page }) => {
+    await bootToDesignPreflow(page, { designSystems: DS_ONE })
+    await page.evaluate(() => {
+      const dt = new DataTransfer()
+      dt.items.add(new File(['x'], 'moodboard.pdf', { type: 'application/pdf' }))
+      document.body.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+    })
+    await expect(page.getByTestId('preflow-file-chip')).toContainText('moodboard.pdf')
+    await page.getByTestId('preflow-file-chip').locator('button').click()
+    await expect(page.getByTestId('preflow-file-chip')).toHaveCount(0)
+  })
+
+  test('T6e 对话里的「+」和起始页是同一份菜单；加的文件夹记在这条对话上', async ({ page }) => {
+    await bootToDesignPreflow(page, { designSystems: DS_ONE })
+    await page.getByTestId('preflow-input').fill('做一个落地页')
+    await page.getByTestId('preflow-start-btn').click()
+    await expect(page.getByTestId('preflow-composer')).toHaveCount(0)
+    await page.evaluate(() => (window as any).__mockBus.emit('stream-end', ''))
+
+    await page.getByTestId('inputbar-plus-btn').click()
+    const menu = page.getByTestId('inputbar-plus-menu')
+    await expect(menu).toBeVisible()
+    for (const label of MENU_LABELS) await expect(menu).toContainText(label)
+    await page.waitForTimeout(300) // 等淡入放完再拍
+    await page.screenshot({ path: `${ARTIFACTS_DIR}/t6e-chat-plus-menu.png` })
+
+    await page.evaluate(() => { (window as any).__nextFiles = ['/Users/me/shop-web'] })
+    await menu.getByTestId('material-item-codebase').click()
+    await expect(menu).toHaveCount(0)
+    const chip = page.getByTestId('material-chip')
+    await expect(chip).toContainText('shop-web')
+    await page.screenshot({ path: `${ARTIFACTS_DIR}/t6e-chat-folder-staged.png` })
+
+    await page.locator('textarea').fill('照这个仓库里的组件来')
+    await page.locator('textarea').press('Enter')
+    await expect(chip).toHaveCount(0)
+    await expect(async () => {
+      const calls = await page.evaluate(() => (window as any).__mockCalls)
+      expect(calls.some((c: any[]) => c[0] === 'openFileDialog' && c[1] === 'folder')).toBeTruthy()
+      const config = calls.filter((c: any[]) => c[0] === 'updateConversationConfig').map((c: any[]) => c[1]).join('')
+      expect(config).toContain('/Users/me/shop-web')
+      expect(config).toContain('codebase')
+      const sent = calls.filter((c: any[]) => c[0] === 'sendChat').map((c: any[]) => c[1])
+      // 这一轮的请求就带着新资料（不是下一轮才生效），消息里留了一行
+      expect(sent[sent.length - 1]).toContain('/Users/me/shop-web')
+      expect(sent[sent.length - 1]).toContain('新加了资料：shop-web')
+    }).toPass({ timeout: 5000 })
+    // 顶上的对话简报跟着多一枚
+    await expect(page.getByTestId('brief-chips')).toContainText('shop-web')
+  })
+
+  test('T6f 没有清单的 Pal：对话里点「+」照旧直接选文件，不多一层菜单', async ({ page }) => {
+    await bootToGeneralWelcome(page)
+    await page.locator('textarea').fill('你好')
+    await page.locator('textarea').press('Enter')
+    await page.evaluate(() => (window as any).__mockBus.emit('stream-end', ''))
+    await page.evaluate(() => { (window as any).__nextFiles = ['/tmp/notes.md'] })
+    await page.getByTestId('inputbar-plus-btn').click()
+    await expect(page.getByTestId('inputbar-plus-menu')).toHaveCount(0)
+    await expect(page.getByTestId('input-file-chip')).toContainText('notes.md')
+  })
+
+  // 2026-11-18 所有者截图：「+」菜单往上弹，这一页的输入卡离页面顶只有两百来像素，菜单头两项伸到
+  // 滚动区外面被裁掉，看不见也点不到。上面的 T6 只断言「菜单可见、文字在 DOM 里」，裁掉一半照样通过。
+  // 这里按用户的动作来验：菜单里每一项都得真的点得到（Playwright 的试点会检查「滚得到、没被盖住」）。
+  for (const viewport of [{ width: 1100, height: 900 }, { width: 800, height: 560 }]) {
+    test(`T6b 底行每个菜单的每一项都点得到，不被页面顶裁掉（${viewport.width}×${viewport.height}）`, async ({ page }) => {
+      await page.setViewportSize(viewport)
+      await bootToDesignPreflow(page, { designSystems: DS_ONE })
+      const menus: Array<[trigger: string, menu: string]> = [
+        ['preflow-plus-btn', 'preflow-plus-menu'],
+        ['preflow-ds-select', 'preflow-ds-menu'],
+        ['preflow-tpl-select', 'preflow-tpl-menu'],
+        ['preflow-model-select', 'preflow-model-menu']
+      ]
+      for (const [trigger, menuId] of menus) {
+        await page.getByTestId(trigger).click()
+        const menu = page.getByTestId(menuId)
+        await expect(menu).toBeVisible()
+        // 菜单的上沿不能高过这一页滚动区的上沿（高过去的那一截没有滚动条可达）
+        const overflowTop = await menu.evaluate((el) => {
+          const scroller = el.closest('[data-testid="preflow-composer"]') as HTMLElement
+          return Math.round(scroller.getBoundingClientRect().top - el.getBoundingClientRect().top)
+        })
+        expect(overflowTop, `${menuId} 伸出页面顶 ${overflowTop}px`).toBeLessThanOrEqual(0)
+        const items = menu.getByRole('button')
+        const count = await items.count()
+        expect(count).toBeGreaterThan(0)
+        for (let index = 0; index < count; index += 1) {
+          await items.nth(index).click({ trial: true, timeout: 3000 })
+          // 整行都得在最上面：菜单往下展开会盖到模板卡片上，那排卡片的左右箭头层级比输入卡高过，
+          // 从菜单左边缘透出来过（真机截图）。试点只验中心点，这里把靠左、靠右两处也验了
+          const covered = await items.nth(index).evaluate((el) => {
+            el.scrollIntoView({ block: 'nearest' })
+            const r = el.getBoundingClientRect()
+            const y = r.top + r.height / 2
+            return [0.06, 0.5, 0.94].filter(f => !el.contains(document.elementFromPoint(r.left + r.width * f, y)))
+          })
+          expect(covered, `${menuId} 第 ${index + 1} 项有地方被别的东西压着`).toEqual([])
+        }
+        await page.keyboard.press('Escape')
+        if (await menu.isVisible()) await page.getByTestId(trigger).click() // 没有 Esc 关闭的菜单：再点一次触发器收起
+        await expect(menu).toBeHidden()
+      }
+    })
+  }
 
   test('T10 前置页选模型 = 会话专属：不调全局 switchModelPreset；modelPresetId 随会话 config', async ({ page }) => {
     await bootToDesignPreflow(page, { designSystems: DS_ONE })

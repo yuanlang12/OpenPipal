@@ -45,7 +45,8 @@ verified.
 
 | Package | Requested / installed | Declared license | Source in package metadata | Local evidence and status |
 |---|---|---|---|---|
-| `@anthropic-ai/sandbox-runtime` | `^0.0.44` / `0.0.44` | Apache-2.0 | `anthropic-experimental/sandbox-runtime` | `package.json`, `LICENSE` — **LOCALLY DOCUMENTED** |
+| `@anthropic-ai/sandbox-runtime` | `^0.0.83` / `0.0.83` | Apache-2.0 | `anthropic-experimental/sandbox-runtime` | `package.json`, `LICENSE` — **LOCALLY DOCUMENTED** |
+| `@e2b/desktop` (+ its `e2b` SDK dependency, `2.51.0`, MIT) | `^2.4.0` / `2.4.0` | MIT | `e2b-dev/e2b`, `packages/desktop-js` (`e2b`: `packages/js-sdk`) | `package.json`, `LICENSE` — **LOCALLY DOCUMENTED** |
 | `@modelcontextprotocol/sdk` | `^1.27.1` / `1.27.1` | MIT | `modelcontextprotocol/typescript-sdk` | `package.json`, `LICENSE` — **LOCALLY DOCUMENTED** |
 | `@vscode/ripgrep` (+ per-platform `@vscode/ripgrep-<os>-<cpu>` optional packages) | `^1.18.0` / `1.18.0` | MIT (the bundled `rg` binary is BurntSushi/ripgrep, Unlicense OR MIT) | `microsoft/vscode-ripgrep` | `package.json`, `LICENSE` — **LOCALLY DOCUMENTED** |
 | `dotenv` | `^16.4.5` / `16.6.1` | BSD-2-Clause | `motdotla/dotenv` | `package.json`, `LICENSE` — **LOCALLY DOCUMENTED** |
@@ -144,6 +145,37 @@ side effect of the broad exclusion row that has since been narrowed; it is recor
 here instead, and in the release checklist below.
 
 This match does not clear any other part of the runtime beyond the two files named.
+
+### Official MCP SDK bundles inside the app-builder skill template
+
+`resources/skills/app-builder/template/vendor/` carries two generated bundles that a
+Pal copies, together with the rest of the template, into every app it builds. They are
+produced by `scripts/build-app-sdk.mjs` (esbuild, bundled and minified, sources
+otherwise unmodified) from packages that are **not** in this repository's
+`package.json`; the script installs them into a temporary directory. The set of
+bundled packages is taken from esbuild's own input list, not assumed:
+
+| Bundled package | Version | Declared license |
+|---|---|---|
+| `@modelcontextprotocol/ext-apps` | `2.0.4` | MIT |
+| `@modelcontextprotocol/server` | `2.0.0` | MIT |
+| `@modelcontextprotocol/core` | `2.4.0` | Apache-2.0 |
+| `zod` | `4.6.7` | MIT |
+
+| Generated file | SHA-256 (build of 2026-11-26) |
+|---|---|
+| `vendor/mcp-server.mjs` | `9f9b730e7c0e6bdb9a917daff78e3e3db4307b379afe3ab9f05ae6311d1dd61f` |
+| `vendor/mcp-app.js` | `46359a7e8a264a5eb4f747bd3a6643e833a4b7030ae48cdeaf498ba60a8b3793` |
+
+The full license text of each bundled package is written next to the bundles as
+`vendor/THIRD-PARTY-LICENSES.txt` by the same script (it refuses to build if a bundled
+package ships no license file), so the texts travel with the code into the packaged
+OpenPipal app and into every app built from the template. Status: **LICENSE TEXT
+PRESENT — PROVENANCE PENDING** — versions, license identifiers, and texts come from the
+installed packages' own metadata and files; the upstream revisions were not
+independently verified. None of the four installed package directories contains a
+`NOTICE` file (checked locally on 2026-11-26), so there is no Apache-2.0 NOTICE content
+to reproduce for `@modelcontextprotocol/core` at this version; recheck on upgrade.
 
 ### OpenAI Skills snapshots
 

@@ -200,7 +200,7 @@ MCP 工具通过 Pi Agent 的 `beforeToolCall` hook **统一经过分类器检�
 
 ### 工作原理
 
-OpenPipal 集成了 Anthropic 的 Sandbox Runtime (SRT)，在 macOS 上通过 Seatbelt (`sandbox-exec`) 实现 **进程级别** 的文件系统和网络隔离。
+OpenPipal 集成了 Anthropic 的 Sandbox Runtime (SRT，开源库 `anthropic-experimental/sandbox-runtime`，当前 0.0.83)，在 macOS 上通过 Seatbelt (`sandbox-exec`)、在 Linux 上通过 bubblewrap 实现 **进程级别** 的文件系统和网络隔离。
 
 ```
 应用启动 → initSandbox()
@@ -240,6 +240,8 @@ OpenPipal 集成了 Anthropic 的 Sandbox Runtime (SRT)，在 macOS 上通过 Se
 | allowWrite | `.`（工作目录）, `~/Documents`, `~/Desktop`, `~/Downloads`, `~/.openpipal`, `/tmp` |
 | denyWrite | `.env`, `.git/hooks` |
 
+`.git/config` 可写（2026-11-26 起，`allowGitConfig`）：不放开的话装机版里 `git init` / `clone` / `remote add` 做不了。代价是它里面能配「跑 git 时顺带执行」的命令（`core.hooksPath`、`core.fsmonitor`），用户之后自己在终端对这个仓库跑 git 时会在沙箱外执行。
+
 ### 网络配置
 
 默认白名单分两组：**模型服务**（api.anthropic.com 等，不通就没法对话）与**取包/取代码**
@@ -278,14 +280,14 @@ objects.githubusercontent.com、raw.githubusercontent.com、pypi.org、files.pyt
 
 ### Windows：没有 OS 沙箱时的边界
 
-`@anthropic-ai/sandbox-runtime` 只有 Seatbelt（macOS）与 bubblewrap（Linux）两个后端，Windows 上没有等价物。Windows 版因此不带 OS 沙箱，边界就是**用户自己的账号权限**，应用层这样补：
+我们接了 `@anthropic-ai/sandbox-runtime` 的 Seatbelt（macOS）与 bubblewrap（Linux）两个后端。它 0.0.83 起自带一个 Windows 后端（alpha：要管理员权限装一个专用系统账号和防火墙规则），我们还没接。Windows 版因此不带 OS 沙箱，边界就是**用户自己的账号权限**，应用层这样补：
 
 - **每条命令交给用户裁决**：`bash`（Git Bash）/ `powershell` / `execute_code` 一律 `needs_confirmation`，确认卡理由写明"本平台没有系统沙箱，这条命令会以你的账号权限直接执行"。"本次会话允许"只记住完全相同的那一条命令；"完全允许"档吃掉普通命令的确认，但破坏性命令（rm -rf / Remove-Item -Recurse / git reset --hard …）与用户目录/整盘遍历仍然每次问。
 - **凭据路径文本闸**：命令或代码里**写明**了凭据位置（`~/.ssh`、`~/.aws`、`%APPDATA%\GitHub CLI`、`.env`、`~/.openpipal/config.json` 等）直接拒绝，不给"点允许"的机会。它认不全（变量拼接、子解释器），所以是逐条确认之上的加一道，不是替代。`.env.example` 这类模板、`~/.openpipal/workspace` 与 `skills` 不在其列。
 - **路径表按平台取**：系统目录禁写（`%SystemRoot%`、`Program Files`、`ProgramData`）、工作根禁区（盘根、`C:\Users`、`AppData`）、凭据目录（点目录那一套加 `%APPDATA%` 下的 gh / gcloud / gnupg / PowerShell 历史）都有 Windows 版本；比较时折叠大小写。
 - **PowerShell 与 bash 同一张危险命令表**：Format-Volume / diskpart / `irm … | iex` / Invoke-Expression / RunAs / reg delete HKLM / Set-MpPreference -Disable 硬拒；Remove-Item -Recurse|-Force、rd /s /q、del /s /q、管道删除、HKCU 注册表删除、清空回收站需确认。
 
-这是最低防线，不是沙箱的替代品：不可信仓库的 postinstall、提示词注入让 agent 跑的命令，在这里能挡住的只有"文本上认得出"的那部分。需要隔离的 Windows 用户，后续路线是 WSL2 里复用 bubblewrap 后端。
+这是最低防线，不是沙箱的替代品：不可信仓库的 postinstall、提示词注入让 agent 跑的命令，在这里能挡住的只有"文本上认得出"的那部分。需要隔离的 Windows 用户，后续路线是接沙箱库自带的 Windows 后端，或在 WSL2 里复用 bubblewrap 后端。
 
 
 > **已知代价**：`GITHUB_TOKEN` / `GH_TOKEN` / `NPM_TOKEN` 也在剥离之列（`*_TOKEN` 通配），

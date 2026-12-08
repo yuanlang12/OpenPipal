@@ -33,16 +33,24 @@
  * 把截图归一到舞台原生分辨率的就近偶数（libx264+yuv420p 硬性要求，奇数尺寸舞台会编码失败；
  * 视口 deviceScaleFactor=1 时截图本就是 1:1，scale 基本是 no-op 兜底）。对齐 dc-export.ts
  * exportZip 用系统 /usr/bin/zip 的模式——不引入新 npm 依赖。
+ *
+ * 声音（AudioSprite）同样以 DOM 为唯一真值：画布元素的 data-openpipal-audio 是运行时求值好的清单
+ * （源时长、编辑表、每条的 src/start/end/volume/fadeIn/fadeOut/offset）。导出器只认本会话 uploads/
+ * 里的音频文件，经 chat-uploads 那套不跟软链的读法拷进临时目录再交给 ffmpeg——找不到、路径不对、
+ * 不是音频都直接报错，不出一条没声音的片子。混音在源时间轴上做完再按编辑表切段变速，与画面吃同一份剪辑。
+ * 没有这个属性时 ffmpeg 参数与加声音之前逐个相同。
  */
 import fs from 'fs'
 import path from 'path'
 import { homedir } from 'os'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
-import { assembleOfflineDc, sanitizeName } from './dc-export'
+import { artifactSourceDir, assembleOfflineDc, sanitizeName } from './dc-export'
 import { evalChecked, pollUntil, hideScrollbarsAndOverflow, setDeviceMetricsOverride, clipFromRect, sleep } from './dc-capture'
-import { mainError, tMain } from './main-i18n'
+import { loadHeadlessHtml } from './dc-headless'
+import { mainError, tMain, type MainErrorPayload } from './main-i18n'
 import { dataPath } from './data-root'
+import { AUDIO_MIME_BY_EXT, readUploadBytes } from './chat-uploads'
 
 const execFileAsync = promisify(execFile)
 const OUTPUTS_ROOT = dataPath('outputs')
@@ -51,6 +59,8 @@ export interface Mp4ExportResult {
   ok: boolean
   path?: string
   error?: string
+  /** 主人点了停止：帧没截完 / 没编码完就收手了，没有留下文件 */
+  aborted?: boolean
 }
 
 function resolveFfmpegBin(): string {
@@ -191,11 +201,202 @@ export async function waitForAutofitSettled(
   return { settled: false, rect, env }
 }
 
+// ── 声音（AudioSprite → data-openpipal-audio → ffmpeg 混音）──
+
+export const AUDIO_ATTR = 'data-openpipal-audio'
+
+export interface AudioTrackDecl { src: string; start: number; end: number; volume: number; fadeIn: number; fadeOut: number; offset: number }
+export interface EdlSegment { s: number; e: number; speed: number }
+export interface AudioDecl { duration: number; edl: EdlSegment[] | null; tracks: AudioTrackDecl[] }
+
+/** 声音素材的问题：带着给人看的文案（中英两份），导出直接以它收尾，不再套一层「渲染失败」 */
+export class AudioExportError extends Error {
+  constructor(readonly payload: MainErrorPayload) {
+    super(payload.error)
+  }
+}
+
+function audioFail(key: string, params?: Record<string, string | number>): never {
+  throw new AudioExportError(mainError(`artifacts.shell.export.errors.${key}`, params))
+}
+
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const TRACK_KEYS = ['start', 'end', 'volume', 'fadeIn', 'fadeOut', 'offset'] as const
+
+/**
+ * 画布上的声音清单 → 结构化声明。没有属性 / 一条都没有 → null（走纯视频的路）。
+ * 有属性却读不懂就抛：声明了声音，就不能静默出一条没声音的片子。
+ */
+export function parseAudioDecl(raw: string | null | undefined): AudioDecl | null {
+  if (raw == null || raw === '') return null
+  let doc: any
+  try {
+    doc = JSON.parse(raw)
+  } catch (err: any) {
+    audioFail('audioDeclUnreadable', { detail: err?.message || String(err) })
+  }
+  if (!doc || typeof doc !== 'object' || !isNum(doc.duration) || doc.duration <= 0 || !Array.isArray(doc.tracks)) {
+    audioFail('audioDeclUnreadable', { detail: 'unexpected shape' })
+  }
+  const tracks: AudioTrackDecl[] = doc.tracks.map((t: any, i: number) => {
+    if (!t || typeof t.src !== 'string' || !TRACK_KEYS.every((k) => isNum(t[k]))) {
+      audioFail('audioDeclUnreadable', { detail: `track ${i + 1}` })
+    }
+    return { src: t.src, start: t.start, end: t.end, volume: t.volume, fadeIn: t.fadeIn, fadeOut: t.fadeOut, offset: t.offset }
+  })
+  let edl: EdlSegment[] | null = null
+  if (doc.edl != null) {
+    if (!Array.isArray(doc.edl) || !doc.edl.every((s: any) => s && isNum(s.s) && isNum(s.e) && isNum(s.speed) && s.e > s.s && s.speed >= 0)) {
+      audioFail('audioDeclUnreadable', { detail: 'edl' })
+    }
+    edl = doc.edl.map((s: any) => ({ s: s.s, e: s.e, speed: s.speed }))
+  }
+  return tracks.length ? { duration: doc.duration, edl, tracks } : null
+}
+
+/**
+ * src → uploads 里的文件名。只认 `uploads/<文件名>`（可带 ./）：绝对路径、网址、../、子文件夹、
+ * 隐藏文件一律拒；扩展名不在音频表里也拒。文件名里的中文、空格照收。
+ */
+export function audioUploadName(src: string): string {
+  const s = String(src).trim()
+  const rel = s.startsWith('./') ? s.slice(2) : s
+  const name = rel.startsWith('uploads/') ? rel.slice('uploads/'.length) : ''
+  const bad = !name || name.startsWith('.') || /[\\/]/.test(name) || name.split('').some((ch) => ch < ' ')
+  if (bad) audioFail('audioBadSrc', { src: s })
+  if (!AUDIO_MIME_BY_EXT[path.extname(name).toLowerCase()]) audioFail('audioNotAudio', { src: s })
+  return name
+}
+
+/**
+ * 每条声音的素材从本会话 uploads/ 拷进 workDir（ffmpeg 读拷贝：校验和使用之间文件不会被换成软链）。
+ * 返回与 tracks 一一对应的输入文件路径。
+ */
+export function stageAudioInputs(tracks: AudioTrackDecl[], conversationId: string | undefined, workDir: string): string[] {
+  return tracks.map((t, i) => {
+    const name = audioUploadName(t.src)
+    if (!conversationId) audioFail('audioNoSession', { src: t.src })
+    const hit = readUploadBytes(conversationId, name, 'audio')
+    if (!hit) audioFail('audioMissing', { src: t.src })
+    const file = path.join(workDir, `audio-${i}${path.extname(name).toLowerCase()}`)
+    fs.writeFileSync(file, hit.bytes)
+    return file
+  })
+}
+
+/** 每个素材让 ffmpeg 真解一小段：扩展名对、内容不是音频（改名的文本等）在截帧之前就拦下 */
+export async function probeAudioInputs(ffmpegBin: string, inputs: string[], tracks: AudioTrackDecl[], signal?: AbortSignal): Promise<void> {
+  for (let i = 0; i < inputs.length; i++) {
+    try {
+      await execFileAsync(ffmpegBin, ['-v', 'error', '-nostdin', '-i', inputs[i], '-map', '0:a:0', '-t', '0.05', '-f', 'null', '-'], { signal })
+    } catch (err: any) {
+      if (signal?.aborted) throw err
+      if (err?.code === 'ENOENT') return // 没装 ffmpeg：编码那一步会报「需要 ffmpeg」
+      audioFail('audioUnreadable', { src: tracks[i].src })
+    }
+  }
+}
+
+const fmtSec = (n: number): string => String(Number(n.toFixed(6)))
+
+/** atempo 单级只收 [0.5, 2]（老版本 ffmpeg 的限制），超出就串成几级 */
+function atempoChain(speed: number): string[] {
+  const out: string[] = []
+  let s = speed
+  while (s > 2) { out.push('atempo=2'); s /= 2 }
+  while (s < 0.5) { out.push('atempo=0.5'); s /= 0.5 }
+  if (Math.abs(s - 1) > 1e-9) out.push(`atempo=${fmtSec(s)}`)
+  return out
+}
+
+const TRACK_FORMAT = 'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'
+
+/**
+ * 混音滤镜图。第 i 条声音是 ffmpeg 的第 i+1 个输入（第 0 个是帧序列）：
+ *   截取 [offset, offset+(end-start)) → 淡入淡出 → 音量 → 延后到 start → 多条 amix（不按条数压低音量）
+ *   → 编辑表非恒等时：补齐到源时长，按片段切开、变速（atempo 保音高）、删掉的段不要，再接起来
+ *   → 补齐 / 截到成片时长，输出 [aout]。
+ * 一条能出声的都没有（全落在片尾之后）返回 null。
+ */
+export function buildAudioFilter(tracks: AudioTrackDecl[], sourceDuration: number, edl: EdlSegment[] | null, durationSec: number): string | null {
+  const parts: string[] = []
+  const labels: string[] = []
+  tracks.forEach((t, i) => {
+    const len = t.end - t.start
+    if (!(len > 0)) return
+    // 先把时间戳归零再截：有的 mp3 / m4a 首帧时间戳不是 0，offset 要从「第一个样本」算起，和预览一致
+    const chain = ['asetpts=PTS-STARTPTS', `atrim=start=${fmtSec(t.offset)}:duration=${fmtSec(len)}`, 'asetpts=PTS-STARTPTS', TRACK_FORMAT]
+    if (t.fadeIn > 0) chain.push(`afade=t=in:st=0:d=${fmtSec(t.fadeIn)}`)
+    if (t.fadeOut > 0) chain.push(`afade=t=out:st=${fmtSec(len - t.fadeOut)}:d=${fmtSec(t.fadeOut)}`)
+    if (t.volume !== 1) chain.push(`volume=${fmtSec(t.volume)}`)
+    const ms = Math.round(t.start * 1000)
+    if (ms > 0) chain.push(`adelay=${ms}|${ms}`)
+    parts.push(`[${i + 1}:a]${chain.join(',')}[a${i}]`)
+    labels.push(`[a${i}]`)
+  })
+  if (!labels.length) return null
+  let cur = labels[0]
+  if (labels.length > 1) {
+    parts.push(`${labels.join('')}amix=inputs=${labels.length}:duration=longest:normalize=0[mix]`)
+    cur = '[mix]'
+  }
+  const segs = edl && edl.some((s) => s.speed !== 1) ? edl.filter((s) => s.speed > 0) : []
+  if (segs.length) {
+    parts.push(`${cur}apad,atrim=end=${fmtSec(sourceDuration)},asplit=${segs.length}${segs.map((_, j) => `[e${j}]`).join('')}`)
+    segs.forEach((s, j) => {
+      const chain = [`atrim=start=${fmtSec(s.s)}:end=${fmtSec(s.e)}`, 'asetpts=PTS-STARTPTS', ...atempoChain(s.speed)]
+      parts.push(`[e${j}]${chain.join(',')}[p${j}]`)
+    })
+    parts.push(`${segs.map((_, j) => `[p${j}]`).join('')}concat=n=${segs.length}:v=0:a=1[cut]`)
+    cur = '[cut]'
+  }
+  parts.push(`${cur}apad,atrim=end=${fmtSec(durationSec)}[aout]`)
+  return parts.join(';')
+}
+
+export interface Mp4FfmpegPlan {
+  fps: number
+  framePattern: string
+  scaleW: number
+  scaleH: number
+  outPath: string
+  /** 成片时长（帧数 / fps），声音补齐或截到这个长度 */
+  durationSec: number
+  audio?: { inputs: string[]; decl: AudioDecl } | null
+}
+
+/** ffmpeg 参数。没有声音（或没有一条能出声）时与加声音之前逐个相同。 */
+export function buildMp4FfmpegArgs(plan: Mp4FfmpegPlan): string[] {
+  const head = ['-y', '-framerate', String(plan.fps), '-i', plan.framePattern]
+  const video = ['-vf', `scale=${plan.scaleW}:${plan.scaleH}`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p']
+  const tail = ['-movflags', '+faststart', plan.outPath]
+  const a = plan.audio
+  const graph = a ? buildAudioFilter(a.decl.tracks, a.decl.duration, a.decl.edl, plan.durationSec) : null
+  if (!a || !graph) return [...head, ...video, ...tail]
+  return [
+    ...head,
+    ...a.inputs.flatMap((f) => ['-i', f]),
+    '-filter_complex', graph,
+    '-map', '0:v', '-map', '[aout]',
+    ...video,
+    '-c:a', 'aac', '-b:a', '192k',
+    ...tail
+  ]
+}
+
+/** 画布上的声音清单原文（运行时 C11）；没有就是 null */
+async function readDomAudioAttr(dbg: Electron.Debugger): Promise<string | null> {
+  return await evalChecked(
+    dbg,
+    `(() => { const el = ${CANVAS_SELECTOR}; return el ? el.getAttribute('${AUDIO_ATTR}') : null; })()`
+  )
+}
+
 export async function exportArtifactMp4(
   title: string,
   content: string,
   artifactId: string | undefined,
-  opts: { durationSec?: number; fps?: number },
+  opts: { durationSec?: number; fps?: number; signal?: AbortSignal },
   targetDir?: string,
   onProgress?: (done: number, total: number) => void
 ): Promise<Mp4ExportResult> {
@@ -203,6 +404,10 @@ export async function exportArtifactMp4(
   if (!BrowserWindow) return { ok: false, ...mainError('artifacts.shell.export.errors.noBrowserWindow') }
 
   const fps = Math.max(1, Math.min(60, Math.round(opts.fps || 30)))
+  // 一条 45 秒的片子要截 1350 帧、跑四分多钟（2026-11-21 实测 255s）。不看停止信号的话，
+  // 主人点了「停止」这一轮也收不了尾——要等这里全部截完编完。
+  const signal = opts.signal
+  const stopped = (): Mp4ExportResult => ({ ok: false, aborted: true, error: tMain('artifacts.shell.export.errors.stopped') })
 
   let html: string
   let width: number, height: number
@@ -215,6 +420,11 @@ export async function exportArtifactMp4(
 
   const frameDir = path.join(app.getPath('temp'), `openpipal-mp4-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
   fs.mkdirSync(frameDir, { recursive: true })
+
+  const ffmpegBin = resolveFfmpegBin()
+  let totalFrames: number | undefined
+  let audioRaw: string | null = null
+  let audio: { inputs: string[]; decl: AudioDecl } | null = null
 
   let win: Electron.BrowserWindow | null = null
   try {
@@ -236,7 +446,7 @@ export async function exportArtifactMp4(
       }
     })
     const w = win! // win 刚构造完成，非空；finally 里会重新判空清理
-    await w.loadURL('data:text/html;base64,' + Buffer.from(html, 'utf8').toString('base64'))
+    await loadHeadlessHtml(w, html)
 
     const dbg = w.webContents.debugger
     try {
@@ -270,7 +480,23 @@ export async function exportArtifactMp4(
     const domDurationSec = await readDomDurationSec(dbg)
     const rawDurationSec = opts.durationSec && opts.durationSec > 0 ? opts.durationSec : (domDurationSec ?? 15)
     const durationSec = Math.max(1, Math.min(300, rawDurationSec))
-    const totalFrames = Math.round(durationSec * fps)
+    totalFrames = Math.round(durationSec * fps)
+
+    // 声明了声音：素材先备齐、验过再截帧——缺文件 / 不是音频要在截几分钟帧之前就说清楚。
+    // 截完全片后再读一次：写在幕里的 AudioSprite 要等播放头走到那里才挂载、登记，以后一次为准。
+    const prepareAudio = async (): Promise<void> => {
+      const raw = await readDomAudioAttr(dbg)
+      if (raw === audioRaw) return
+      audioRaw = raw
+      const decl = parseAudioDecl(raw)
+      if (!decl) { audio = null; return }
+      // 素材读自产物所在会话的 uploads/（会话目录名就是会话 id）
+      const sourceDir = artifactSourceDir(artifactId)
+      const inputs = stageAudioInputs(decl.tracks, sourceDir ? path.basename(sourceDir) : undefined, frameDir)
+      await probeAudioInputs(ffmpegBin, inputs, decl.tracks, signal)
+      audio = { inputs, decl }
+    }
+    await prepareAudio()
 
     // 视口用 CDP 仿真而非物理窗口尺寸：舞台若大于当前屏幕分辨率，macOS 会 clamp 隐藏
     // BrowserWindow 的实际尺寸，导致引擎自适应缩小画布（scale<1），clip 截图再被 ffmpeg
@@ -291,6 +517,10 @@ export async function exportArtifactMp4(
     if (clipW < 2 || clipH < 2) throw new Error(tMain('artifacts.shell.export.errors.canvasClipInvalid', { detail: JSON.stringify(rect) }))
 
     for (let i = 0; i < totalFrames; i++) {
+      if (signal?.aborted) {
+        try { fs.rmSync(frameDir, { recursive: true, force: true }) } catch { /* ignore */ }
+        return stopped()
+      }
       const t = (i / fps).toFixed(6)
       // seek 事件挂在画布元素本身（canvasRef），必须 dispatch 到同一个元素，打到
       // window/document 上收不到。双 rAF 确保 React 提交 + 合成绘制完成后才 resolve，
@@ -317,9 +547,13 @@ export async function exportArtifactMp4(
       fs.writeFileSync(path.join(frameDir, `frame${String(i).padStart(5, '0')}.png`), Buffer.from(shot.data, 'base64'))
       if ((i + 1) % 10 === 0 || i === totalFrames - 1) onProgress?.(i + 1, totalFrames)
     }
+    await prepareAudio()
   } catch (err: any) {
-    console.error('[dc-video-export] 帧渲染异常', err)
     try { fs.rmSync(frameDir, { recursive: true, force: true }) } catch { /* ignore */ }
+    // 声音素材的问题本身就是给人看的话，不再套「渲染失败」
+    if (err instanceof AudioExportError) return { ok: false, ...err.payload }
+    if (signal?.aborted) return stopped()
+    console.error('[dc-video-export] 帧渲染异常', err)
     return { ok: false, ...mainError('artifacts.shell.export.errors.renderFailed', { detail: err?.message || String(err) }) }
   } finally {
     try {
@@ -334,25 +568,28 @@ export async function exportArtifactMp4(
   // "xxx.dc.html.mp4" 这种双后缀文件名。对齐 dc-export.ts exportStandaloneHtml 的同款处理。
   const baseName = sanitizeName(title).replace(/\.dc\.html?$/i, '').replace(/\.html?$/i, '').replace(/\.md$/i, '')
   const outPath = path.join(outRoot, `${baseName || 'design'}.mp4`)
-  const ffmpegBin = resolveFfmpegBin()
   // Retina 屏下 CDP 截图可能是 2x 像素；-vf scale 归一回舞台原生分辨率，同时把宽高
   // 就近取偶——libx264+yuv420p 要求偶数尺寸，舞台若是奇数尺寸会直接编码失败。
   const scaleW = Math.round(width / 2) * 2
   const scaleH = Math.round(height / 2) * 2
   try {
-    await execFileAsync(ffmpegBin, [
-      '-y',
-      '-framerate', String(fps),
-      '-i', path.join(frameDir, 'frame%05d.png'),
-      '-vf', `scale=${scaleW}:${scaleH}`,
-      '-c:v', 'libx264',
-      '-pix_fmt', 'yuv420p',
-      '-movflags', '+faststart',
-      outPath
-    ])
+    await execFileAsync(ffmpegBin, buildMp4FfmpegArgs({
+      fps,
+      framePattern: path.join(frameDir, 'frame%05d.png'),
+      scaleW,
+      scaleH,
+      outPath,
+      durationSec: (totalFrames ?? 0) / fps,
+      audio
+    }), { signal })
   } catch (err: any) {
-    console.error('[dc-video-export] ffmpeg 编码异常', err)
     try { fs.rmSync(frameDir, { recursive: true, force: true }) } catch { /* ignore */ }
+    if (signal?.aborted) {
+      // 编到一半被停：留下的是半截文件，一起清掉
+      try { fs.rmSync(outPath, { force: true }) } catch { /* ignore */ }
+      return stopped()
+    }
+    console.error('[dc-video-export] ffmpeg 编码异常', err)
     if (err?.code === 'ENOENT') return { ok: false, ...mainError('artifacts.shell.export.errors.ffmpegMissing') }
     return { ok: false, ...mainError('artifacts.shell.export.errors.ffmpegFailed', { detail: err?.message || String(err) }) }
   }

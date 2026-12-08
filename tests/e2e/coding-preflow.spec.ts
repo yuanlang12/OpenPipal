@@ -102,7 +102,7 @@ window.api = {
 async function bootToCodingPreflow(page: Page): Promise<void> {
   await page.addInitScript({ content: mockApi() })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.waitForSelector('textarea', { timeout: 10000 })
   await page.locator('button[title="编码助手"]').click()
   await page.waitForSelector('[data-testid="preflow-composer"]', { timeout: 5000 })

@@ -1,6 +1,6 @@
 ---
 name: design-system-authoring
-description: 把一套设计系统做成 ~/.openpipal/design-systems/<名>/ 下的文件夹交付物——目录蓝图、tokens、组件三件套（jsx + .d.ts + .prompt.md）、@dsCard 预览卡、UI kit、编译产物与画廊评审闭环。用户说"做一套设计系统 / UI kit / 品牌规范库 / 组件库"，或要修订、增补、重新编译已有的那一套时必读。只是要给单个交付物定色板和字体，读 design-tokens 就够，不用读这份。
+description: 把一套设计系统做成 ~/.openpipal/design-systems/<名>/ 下的文件夹交付物：tokens、组件、预览卡、UI kit、编译与画廊评审。用户要做或修订「设计系统 / UI kit / 品牌规范库 / 组件库」时必读；只给单个交付物定色板和字体，读 design-tokens 就够。
 ---
 
 # design-system-authoring

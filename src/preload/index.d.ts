@@ -7,6 +7,11 @@ import type { AcpStatus } from '../shared/acp-status-contract'
 import type { HookEntry, HookNotice, HookToggleResult } from '../shared/hook-contract'
 import type { MemoryNotice } from '../shared/memory-notice-contract'
 
+/** 云电脑开关现查到的机器状态（main 侧 CloudComputerState 的镜像，不跨 bundle import） */
+type CloudComputerMachineResult =
+  | { ok: true; state: 'none' | 'booting' | 'running' | 'paused' }
+  | { ok: false; message: string }
+
 interface TargetAppStatus {
   connected: boolean
   appName?: string
@@ -139,7 +144,11 @@ interface OpenPipalAPI {
       screenshot?: string, searchResults?: string, mcpResult?: string, mcpArgs?: string,
       visualizer?: { id: string; type: 'html' | 'svg' | 'chart'; title: string; content: string; height?: number },
       toolCallId?: string,
-      modelToolArgs?: string
+      modelToolArgs?: string,
+      /** 工具是否失败——Agent 循环的判定，不靠文字猜 */
+      isError?: boolean,
+      /** edit 的改动对比 */
+      diff?: string
     ) => void
   ) => () => void
   onAskUser: (callback: (conversationId: string, question: string, options: { label: string; value: string }[]) => void) => () => void
@@ -155,7 +164,7 @@ interface OpenPipalAPI {
   getDesignSystemResourceCapability: (name: string) => Promise<string | null>
   // 版本检查 — 只问一次 GitHub Releases
   checkForUpdate: () => Promise<UpdateCheckResult>
-  saveVoiceAudio: (conversationId: string, itemId: string, role: string, base64Pcm: string) => Promise<{ path?: string; error?: string }>
+  saveVoiceAudio: (conversationId: string, itemId: string, role: string, base64Pcm: string, sampleRate?: number) => Promise<{ path?: string; error?: string }>
   extractConversationMemory: (history: Array<{ role: string; content: string }>, conversationId: string) => Promise<void>
   // 本地 STT — whisper.cpp
   checkSTT: () => Promise<{ ready: boolean; reason?: string; reasonKey?: string; reasonParams?: Record<string, string | number> }>
@@ -200,8 +209,8 @@ interface OpenPipalAPI {
   loadConvAttachment?: (cid: string, ref: string) => Promise<string | null>
   /** 将用户粘贴的图片落入当前会话的 uploads/，返回相对路径。 */
   persistChatImages?: (conversationId: string, images: string[]) => Promise<string[]>
-  /** 读取当前会话 uploads/ 中的一张图片，供来源预览按需展示。 */
-  readUploadAsset?: (conversationId: string, name: string) => Promise<{ base64: string; mime: string } | null>
+  /** 读取当前会话 uploads/ 中的一张图片（kind 缺省）或一段音频（kind='audio'，动画预览按需取声音）。 */
+  readUploadAsset?: (conversationId: string, name: string, kind?: 'image' | 'audio') => Promise<{ base64: string; mime: string } | null>
   deleteConversation: (id: string) => Promise<any>
   updateConversationTitle: (id: string, title: string) => Promise<any>
   updateConversationRole: (id: string, role: string) => Promise<boolean>
@@ -261,6 +270,17 @@ interface OpenPipalAPI {
   saveSearchConfig: (config: SearchConfigShape) => Promise<{ ok: boolean }>
   clearSearchConfig: () => Promise<{ ok: boolean }>
   testSearchConnection: (apiKey?: string) => Promise<{ ok: boolean; errorKey?: string; errorParams?: Record<string, string> }>
+  // 云电脑 —— 展示口径：apiKey 恒掩码；configured=已保存 key；idleMinutes=闲置多久自动休眠。测试成功时带开机/截图耗时（毫秒）
+  // network=能上哪些网站：limited 只上 allowedSites（名单外的 AI 要先问）/ open 不限制
+  getCloudComputerConfig: () => Promise<{ provider: 'e2b'; apiKey: string; idleMinutes: number; network: 'limited' | 'open'; allowedSites: string[]; configured: boolean }>
+  saveCloudComputerConfig: (config: { provider: 'e2b'; apiKey?: string; idleMinutes?: number; network?: 'limited' | 'open'; allowedSites?: string[] }) => Promise<{ ok: boolean }>
+  clearCloudComputerConfig: () => Promise<{ ok: boolean }>
+  testCloudComputerConnection: (apiKey?: string) => Promise<{ ok: boolean; bootMs?: number; screenshotMs?: number; errorKey?: string; errorParams?: Record<string, string> }>
+  // 输入框底部的云电脑开关。state：none 还没有机器 / booting 开机中 / running 运行中 / paused 已休眠。
+  // 可选：插件（web-api-shim）不提供，开关就不显示
+  cloudComputerStatus?: (conversationId: string) => Promise<CloudComputerMachineResult>
+  openCloudComputer?: (conversationId: string) => Promise<CloudComputerMachineResult>
+  sleepCloudComputer?: (conversationId: string) => Promise<{ ok: boolean; slept?: boolean; message?: string }>
   // Realtime Voice
   getRealtimeConfig: (roleName?: string) => Promise<{
     provider: string
@@ -321,6 +341,8 @@ interface OpenPipalAPI {
   // 内联权限请求（会话流模式）
   onPermissionRequestInline?: (callback: (request: { requestId: string; tool: string; args: any; risk: string; reason: string; conversationId?: string; executionId?: string }) => void) => () => void
   respondPermissionInline?: (requestId: string, approved: boolean, sessionApprove?: boolean, executionId?: string, conversationId?: string) => void
+  /** 一条权限请求没等到人点就结束了（停止 / 超时 / 发不出去） */
+  onPermissionSettledInline?: (callback: (settlement: { requestId: string; cause: string }) => void) => () => void
   onArtifact?: (callback: (conversationId: string, artifact: { id: string; type: string; title: string; content: string; language?: string }, toolCallId?: string) => void) => () => void
   /** MCP App inline 渲染:挂到当前 mcp_execute 工具消息上 */
   onMcpAppInline?: (callback: (conversationId: string, data: { messageId: string; payload: any }) => void) => () => void
@@ -340,6 +362,7 @@ interface OpenPipalAPI {
   onRuntimeContext?: (callback: (conversationId: string, text: string) => void) => () => void
   /** 规则文件写入后加载器的结论（对话流一行提醒的数据源） */
   onHookNotice?: (callback: (conversationId: string | null, notice: HookNotice) => void) => () => void
+  onReviewNotice?: (callback: (conversationId: string | null, notice: { toolName: string; reason: string }) => void) => () => void
   /** 所有插件里的规则清单（含被关掉的 .off 与停用插件里的）；拿不到清单的端（浏览器插件）返回 null */
   listHooks?: () => Promise<HookEntry[] | null>
   /** 文件式开关：改名 `<file>` ↔ `<file>.off` */
@@ -347,7 +370,8 @@ interface OpenPipalAPI {
   /** 删一条自己定的规则：文件进系统废纸篓；插件自带的不给删 */
   deleteHook?: (file: string) => Promise<HookToggleResult>
   /** 今日按模型用量/成本（卡片展开时拉一次） */
-  getTodayUsage?: () => Promise<Array<{ model: string; prompt: number; output: number; cacheRead: number; calls: number; cost: number }>>
+  getTodayUsage?: () => Promise<Array<{ model: string; builtin?: boolean; prompt: number; output: number; cacheRead: number; calls: number; cost: number }>>
+  getUsageByConversation?: (ids: string[]) => Promise<Record<string, { tokens: number; cost: number; calls: number; models: Array<{ model: string; tokens: number; builtin?: boolean }> }>>
   // 对话标题更新通知
   onTitleUpdated?: (callback: (id: string, title: string) => void) => () => void
   // Agent Workspace
@@ -356,9 +380,11 @@ interface OpenPipalAPI {
   listTeams?: () => Promise<any[]>
   foundTeam?: () => Promise<any>
   getTeam?: (id: string) => Promise<any>
-  createTeam?: (data: { name: string; members: string[]; lead?: string; tier?: 'readonly' | 'auto' | 'full'; charter?: string }) => Promise<any>
+  createTeam?: (data: { name: string; tier?: 'readonly' | 'auto' | 'full'; charter?: string }) => Promise<any>
   writeTeamMd?: (id: string, content: string) => Promise<{ ok: boolean }>
   deleteTeam?: (id: string) => Promise<{ ok: boolean }>
+  /** 暂停 / 归档整个团队；null = 恢复 */
+  setTeamStatus?: (id: string, status: 'paused' | 'archived' | null) => Promise<{ ok: boolean; stopped: number }>
   readTeamFile?: (id: string, relPath: string) => Promise<string | null>
   createAgentFromConversation?: (conversationId: string) => Promise<any>
   deleteAgentWorkspace?: (id: string) => Promise<any>
@@ -373,7 +399,9 @@ interface OpenPipalAPI {
     workspaceId?: string
     workspaceName?: string
   }>>
-  /** 启动/停止工作区目录 fs.watch 推送（dirKey 形如 'outputs:<workspaceId>' / 'tree:<workspaceId>'，workspaceId 空串=全局） */
+  /** 侧边面板「文件」页：列这条对话工作目录的 tree；太宽 / 系统 / 含凭证的目录返回 { error } */
+  getDirTree?: (dir: string) => Promise<{ tree?: any; error?: string }>
+  /** 启动/停止工作区目录 fs.watch 推送（dirKey 形如 'outputs:<workspaceId>'（workspaceId 空串=全局）/ 'dir:<工作目录>'） */
   watchWorkspaceStart?: (dirKey: string) => Promise<{ ok: boolean }>
   watchWorkspaceStop?: (dirKey: string) => Promise<{ ok: boolean }>
   /** dirKey 对应目录发生变化时推送（callback 收到的是变化的 dirKey） */
@@ -389,6 +417,8 @@ interface OpenPipalAPI {
   onTaskExecuted?: (callback: (taskId: string, result: any, silent?: boolean) => void) => () => void
   /** 跨会话：别的对话发来消息、本对话跑完一轮回复 */
   onPeerTurn?: (callback: (conversationId: string, from: string) => void) => () => void
+  /** 主进程要界面打开某条对话（主人点了团队发的系统通知） */
+  onOpenConversation?: (callback: (conversationId: string) => void) => () => void
   // 记忆更新通知
   /** 记忆提取 / 整理的结论：落到 conversationId 那个会话的胶囊，空 = 当前会话 */
   onMemoryUpdated?: (callback: (conversationId: string | null, notice: MemoryNotice) => void) => () => void
@@ -407,7 +437,16 @@ interface OpenPipalAPI {
   /** 撤销该 server 的 OAuth 授权(删 token + 断开) */
   revokeMcpServerAuth: (name: string) => Promise<{ ok: boolean }>
   /** MCP Apps: iframe 内的 App 通过此方法反向调用同一 server 的工具 */
-  callMcpFromApp: (serverName: string, serverBinding: string, toolName: string, args: Record<string, unknown>, conversationId?: string) => Promise<{
+  /** 界面那次调用的进度；callId 是调用时给的号 */
+  onMcpAppCallProgress: (callback: (callId: string, progress: { progress: number; total?: number; message?: string }) => void) => () => void
+  /** 界面取消了那次调用 */
+  cancelMcpAppCall: (callId: string) => void
+  /** 某个应用（插件）自己的 Pal 要用户点头；回答走 respondPermissionInline */
+  onMcpAppPalPermission: (callback: (request: {
+    requestId: string; tool: string; args: Record<string, any>; risk: string; reason: string
+    conversationId?: string; executionId?: string; plugin: string
+  }) => void) => () => void
+  callMcpFromApp: (serverName: string, serverBinding: string, toolName: string, args: Record<string, unknown>, conversationId?: string, userConfirmed?: boolean, callId?: string) => Promise<{
     ok: boolean
     /** 文本拼接(向后兼容) */
     result?: string
@@ -415,12 +454,49 @@ interface OpenPipalAPI {
     content?: any[]
     /** typed 结构化数据 — 推回 iframe 的 result.structuredContent */
     structuredContent?: any
+    isError?: boolean
+    /** 不在对话里的界面:要用户点头,宿主问过后带 userConfirmed=true 重调 */
+    needsConfirmation?: boolean
+    /** 工具自述会删除 / 覆盖数据:每次都问 */
+    destructive?: boolean
+    /** 这一步是做什么(工具自己的说明) */
+    action?: string
     error?: string
   }>
+  /**
+   * 「应用」:带界面的工具(含钉住、打开次数);entry = 能从左栏直接打开。
+   * 钉住但此刻没连上的也在里面(status 不是 ready),靠钉住时留的名字和图标画
+   */
+  listMcpApps: () => Promise<Array<{
+    id: string; serverName: string; toolName: string; title: string; description: string; entry: boolean
+    icon?: string; serverBinding: string; pluginName?: string
+    pinned: boolean; pinnedAt?: number; opens: number; lastOpenedAt?: number
+    status: 'ready' | 'connecting' | 'offline'; problem?: string
+  }>>
+  setMcpAppPinned: (id: string, pinned: boolean) => Promise<{ ok: boolean }>
+  /** 整页打开第一步:取界面的壳(即时,不调工具) */
+  prepareMcpApp: (id: string) => Promise<{ ok: boolean; shell?: any; needsConfirmation?: boolean; reason?: string; error?: string }>
+  /** 第二步:用空参数调入口工具;serverBinding 是壳上那条连接,重连过回 stale */
+  openMcpApp: (id: string, serverBinding: string, userConfirmed?: boolean) => Promise<{
+    ok: boolean; content?: any[]; structuredContent?: any; isError?: boolean; needsConfirmation?: boolean; stale?: boolean; error?: string
+  }>
+  /** 用户走进了这个应用一次(「最常用」按它排) */
+  noteMcpAppVisited: (id: string) => Promise<void>
+  /** 这一轮动过的 Pal 做的应用（一个包一条）：点名写过的文件所在的包 + 工作目录（scan.root）下这段时间里改过的包；只看文件，不运行 */
+  inspectBuiltApps: (paths: string[], scan?: { root: string; since: number; until: number }) => Promise<Array<{
+    dir: string; name: string; label: string; state: 'new' | 'changed' | 'installed'; problem?: string; unsandboxed?: boolean
+  }>>
+  /** 用户点了「安装 / 更新」：装进来并连上；appIds 是能从左栏打开的那些 */
+  installBuiltApp: (dir: string) => Promise<{ ok: true; name: string; appIds: string[]; problem?: string } | { ok: false; error: string }>
   /** MCP App 权限:返回某 server 已授予的能力列表(microphone/camera 等) */
   getMcpAppPerms: (serverName: string, serverBinding: string, conversationId?: string) => Promise<string[]>
   /** MCP App 权限:用户在确认 UI 点 "允许" 后,把请求列表持久化授权 */
   approveMcpAppPerms: (serverName: string, serverBinding: string, requested: string[], conversationId?: string) => Promise<string[]>
+  readMcpResourceFromApp: (serverName: string, serverBinding: string, uri: string, conversationId?: string) => Promise<{ ok: boolean; contents?: any[]; error?: string }>
+  listMcpToolsFromApp: (serverName: string, serverBinding: string, conversationId?: string) => Promise<{ ok: boolean; tools?: any[]; error?: string }>
+  openMcpAppLink: (url: string) => Promise<{ isError?: boolean }>
+  updateMcpAppModelContext: (serverName: string, serverBinding: string, toolName: string, conversationId: string, content?: unknown, structuredContent?: unknown) => Promise<{ isError?: boolean }>
+  downloadMcpAppFile: (serverName: string, serverBinding: string, contents: unknown[], conversationId?: string) => Promise<{ isError?: boolean }>
   // CLI 工具管理
   listCliTools: () => Promise<Array<{ name: string; command: string; description: string; category: string; builtIn: boolean; installed?: boolean; version?: string }>>
   addCliTool: (tool: { name: string; command: string; description: string; category?: string }) => Promise<any>

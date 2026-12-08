@@ -7,7 +7,7 @@ export type AgentEvent =
   | { type: 'text_flush' }
   | { type: 'thinking'; content: string }
   | { type: 'thinking_end' }
-  | { type: 'tool_progress'; name: string; chars: number; toolCallId?: string; path?: string }
+  | { type: 'tool_progress'; name: string; chars: number; toolCallId?: string; path?: string; actor?: string; childTool?: string }
   | { type: 'tool_start'; name: string; toolCallId?: string }
   | {
     type: 'tool_end'
@@ -19,6 +19,10 @@ export type AgentEvent =
     /** UI card arguments may be derived; preserve the model's original arguments separately. */
     modelToolArgs?: string
     mcpArgs?: string
+    /** The agent loop's own verdict on whether the tool failed. */
+    isError?: boolean
+    /** edit's line diff (`+`/`-`/` ` prefixed, numbered lines). */
+    diff?: string
     visualizer?: {
       id: string
       type: 'html' | 'svg' | 'chart'
@@ -72,6 +76,8 @@ export type AgentEvent =
    * messageKind='inject-notice' / messageSubtype='hook' 的提醒（持久化、不发给模型）。
    */
   | { type: 'hook_notice'; notice: HookNotice }
+  /** 自动审核员拦下了一步（见 action-reviewer.ts）→ 对话流一枚胶囊，原因是系统给的事实，不靠模型转述 */
+  | { type: 'review_notice'; toolName: string; reason: string }
   | {
       type: 'context_usage'
       promptTokens: number

@@ -20,7 +20,7 @@ import { buildPiTools, AskUserResolver } from './pi-tools'
 import { buildMcpBridgeTools } from './pi-mcp-bridge'
 import { readToolsConfig } from './agent-workspace-store'
 import { resolveAgentOverrides, resolveExecutionRoleName } from './agent-overrides'
-import { truncateForVoice, ARTIFACT_TOOLS, MAX_VOICE_RESULT_CHARS } from './voice-tool-truncate'
+import { truncateForVoice } from './voice-tool-truncate'
 import { dataPath } from './data-root'
 import { authorizeToolCall } from './pi-security'
 
@@ -172,15 +172,14 @@ export async function executeVoiceTool(name: string, argsJson: string, ctx?: Voi
       }
     }
     const result = await tool.execute(`voice-${Date.now()}`, args)
+    // Pi 1.5 tools report some failures (bash's non-zero exit) as an isError result instead of throwing
+    if (result.isError) {
+      const text = result.content.map((block) => (block.type === 'text' ? block.text : '')).join('')
+      return { output: JSON.stringify({ error: text || 'Tool execution failed' }), raw: null }
+    }
     return { output: truncateForVoice(name, result), raw: result }
   } catch (err: any) {
     return { output: JSON.stringify({ error: err?.message || 'Tool execution failed' }), raw: null }
   }
 }
 
-// 导出常量供调试/集成层使用（已抽到 voice-tool-truncate.ts 测试）
-export const _internals = {
-  VOICE_INCOMPATIBLE_TOOLS,
-  ARTIFACT_TOOLS,
-  MAX_VOICE_RESULT_CHARS
-}

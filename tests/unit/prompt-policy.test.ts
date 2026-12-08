@@ -25,7 +25,9 @@ describe('通用工具与技能规则', () => {
   it('允许按依赖关系顺序或并行，不再强制每轮一个工具或优先写代码', () => {
     expect(TOOL_RULES).toContain('所必需的最少工具')
     expect(TOOL_RULES).toContain('有依赖的操作按顺序执行')
-    expect(TOOL_RULES).toContain('相互独立的操作可在支持时一起执行')
+    // 给事实不给规矩：一次回复能带多个调用、每多一次回复要重读整段对话（2026-12-06 实测 10 道题平均每次回复 1.1 个调用）
+    expect(TOOL_RULES).toContain('一次回复可以带多个工具调用')
+    expect(TOOL_RULES).toContain('互不依赖的操作')
     expect(TOOL_RULES).not.toContain('每轮只调用一个工具')
     expect(TOOL_RULES).not.toContain('优先写代码')
   })

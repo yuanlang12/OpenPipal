@@ -17,6 +17,13 @@ import type { Task, TaskTrigger, ScheduleConfig } from '../types'
 import type { WorkspaceSummary } from '../stores/agentStore'
 import { TaskTemplates } from './TaskTemplates'
 import { WorkspaceAvatar } from './agent-mark'
+import { Button, IconButton } from './ui'
+
+/** 底部几个选项（作用域 / 时间 / 会话方式）弹出的小菜单：从按钮上方出现，浮在上面所以带阴影 */
+const MENU = 'op-pop absolute bottom-full left-0 z-10 mb-1 rounded-lg border border-border bg-surface-primary shadow-md'
+const MENU_ITEM = 'w-full px-3 py-2 text-left text-sw-sm transition-colors hover:bg-[var(--sw-list-hover)]'
+const MENU_ITEM_ON = 'bg-[var(--sw-list-active)] text-ink-primary'
+const FIELD_LABEL = 'mb-1 block text-sw-xs font-medium text-ink-secondary'
 
 /** Pal 的身份一律走头像组件（捏过就是 Mark，没捏过是它的 emoji），不拼成字符串——拼了就又回到"这里更新了那里没有" */
 const palLabel = (ws: WorkspaceSummary): React.ReactNode => (
@@ -183,180 +190,163 @@ export function TaskEditor({ task, lockedWorkspaceId, workspaces = [], onSave, o
   const canSave = name.trim() && prompt.trim() && (triggerKind !== 'webhook' || webhookSecret.trim())
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onCancel}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-surface-overlay p-4" onClick={onCancel}>
       <div
-        className="relative bg-surface-0 dark:bg-surface-50 rounded-2xl shadow-2xl w-[640px] max-h-[85vh] flex flex-col overflow-hidden"
+        className="op-pop relative flex max-h-[85vh] w-full max-w-[640px] flex-col overflow-hidden rounded-xl border border-border bg-surface-primary shadow-xl"
         onClick={e => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={task ? t('tasks.editor.editTitle') : t('tasks.editor.createTitle')}
       >
         {/* 顶部：标题 + 模板入口 + 关闭 */}
-        <div className="shrink-0 px-5 pt-5 pb-3 flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2 px-5 pb-3 pt-5">
           <input
             value={name}
             onChange={e => setName(e.target.value)}
             placeholder={t('tasks.editor.namePlaceholder')}
-            className="flex-1 text-[18px] font-semibold bg-transparent border-none outline-none text-surface-700 placeholder:text-surface-300"
+            className="min-w-0 flex-1 bg-transparent text-sw-lg font-semibold text-ink-primary outline-none placeholder:text-ink-tertiary"
           />
-          <button
-            onClick={() => setShowTemplates(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] rounded-full border border-surface-200 text-surface-500 hover:border-brand-400 hover:text-brand-600 transition-colors"
-          >
-            <BookOpen className="w-3.5 h-3.5" /> {t('tasks.editor.useTemplate')}
-          </button>
-          <button
-            onClick={onCancel}
-            className="p-1.5 rounded-full hover:bg-surface-100 text-surface-400"
-            aria-label={t('common.actions.close')}
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <Button size="sm" icon={<BookOpen />} onClick={() => setShowTemplates(true)}>
+            {t('tasks.editor.useTemplate')}
+          </Button>
+          <IconButton icon={<X />} label={t('common.actions.close')} onClick={onCancel} />
         </div>
 
         {/* 主区：prompt textarea */}
-        <div className="flex-1 min-h-0 px-5 py-2 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-2">
           <textarea
             value={prompt}
             onChange={e => setPrompt(e.target.value)}
             placeholder={t('tasks.editor.promptPlaceholder')}
-            className="w-full h-[280px] resize-none bg-transparent border-none outline-none text-[14px] text-surface-600 placeholder:text-surface-300 leading-relaxed"
+            className="h-72 w-full resize-none bg-transparent text-sw-base leading-relaxed text-ink-primary outline-none placeholder:text-ink-tertiary"
           />
         </div>
 
-        {/* 底部：pills + 操作 */}
-        <div className="shrink-0 border-t border-surface-100 px-5 py-3">
-          <div className="flex items-center justify-between gap-2">
-            {/* pills */}
-            <div className="flex items-center gap-2 flex-1 min-w-0 flex-wrap">
-              {/* 作用域 pill */}
-              {!lockedWorkspaceId && (
-                <div className="relative">
-                  <button
-                    onClick={() => { setShowScopeMenu(v => !v); setShowScheduleMenu(false); setShowConvMenu(false) }}
-                    className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] rounded-full bg-surface-50 text-surface-600 hover:bg-surface-100 transition-colors"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" /> {scopeLabel()}
-                  </button>
-                  {showScopeMenu && (
-                    <ScopeMenu
-                      workspaces={workspaces}
-                      selectedWs={workspaceId}
-                      onPickGlobal={() => { setWorkspaceId(undefined); setShowScopeMenu(false) }}
-                      onPickWs={(id) => { setWorkspaceId(id); setShowScopeMenu(false) }}
-                    />
-                  )}
-                </div>
-              )}
-              {lockedWorkspaceId && (
-                <div className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] rounded-full bg-surface-50 text-surface-400">
-                  <FolderOpen className="w-3.5 h-3.5" /> {scopeLabel()}
-                </div>
-              )}
-
-              {/* 触发 pill — 定时 / Webhook */}
-              <div className="relative">
-                <button
-                  onClick={() => { setShowScheduleMenu(v => !v); setShowScopeMenu(false); setShowConvMenu(false) }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] rounded-full bg-surface-50 text-surface-600 hover:bg-surface-100 transition-colors"
+        {/* 底部：选项 + 操作。窄窗时选项一行、操作一行；菜单在窄窗时贴着选项行的左边出，不被裁 */}
+        <div className="flex shrink-0 flex-col gap-3 border-t border-border px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative flex min-w-0 flex-wrap items-center gap-2 sm:flex-1">
+            {/* 作用域 */}
+            {!lockedWorkspaceId && (
+              <div className="sm:relative">
+                <Button
+                  size="sm"
+                  icon={<FolderOpen />}
+                  aria-expanded={showScopeMenu}
+                  onClick={() => { setShowScopeMenu(v => !v); setShowScheduleMenu(false); setShowConvMenu(false) }}
                 >
-                  {triggerKind === 'webhook'
-                    ? <><Webhook className="w-3.5 h-3.5" /> {t('tasks.trigger.webhook')}{webhookSecret ? ' 🔒' : ''}</>
-                    : <><Clock className="w-3.5 h-3.5" /> {scheduleLabel()}</>}
-                </button>
-                {showScheduleMenu && (
-                  <TriggerMenu
-                    kind={triggerKind} setKind={setTriggerKind}
-                    mode={scheduleMode} setMode={setScheduleMode}
-                    time={time} setTime={setTime}
-                    weekday={weekday} setWeekday={setWeekday}
-                    intervalMin={intervalMin} setIntervalMin={setIntervalMin}
-                    cron={cron} setCron={setCron}
-                    webhookSecret={webhookSecret} setWebhookSecret={setWebhookSecret}
-                    webhookUrl={webhookUrl}
-                    copyWebhookCurl={copyWebhookCurl}
-                    copiedWebhook={copiedWebhook}
-                    onClose={() => setShowScheduleMenu(false)}
+                  {scopeLabel()}
+                </Button>
+                {showScopeMenu && (
+                  <ScopeMenu
+                    workspaces={workspaces}
+                    selectedWs={workspaceId}
+                    onPickGlobal={() => { setWorkspaceId(undefined); setShowScopeMenu(false) }}
+                    onPickWs={(id) => { setWorkspaceId(id); setShowScopeMenu(false) }}
                   />
                 )}
               </div>
-
-              {/* 会话模式 pill */}
-              <div className="relative">
-                <button
-                  onClick={() => { setShowConvMenu(v => !v); setShowScopeMenu(false); setShowScheduleMenu(false) }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] rounded-full bg-surface-50 text-surface-600 hover:bg-surface-100 transition-colors"
-                >
-                  <MessageSquare className="w-3.5 h-3.5" /> {convModeLabel()}
-                </button>
-                {showConvMenu && (
-                  <div className="absolute bottom-full mb-1 left-0 w-52 bg-surface-0 dark:bg-surface-50 rounded-lg shadow-xl border border-surface-100 py-1 z-10">
-                    {(['per-run', 'persistent'] as const).map(m => (
-                      <button
-                        key={m}
-                        onClick={() => { setConvMode(m); setShowConvMenu(false) }}
-                        className={`w-full px-3 py-2 text-left text-[12px] hover:bg-surface-50 dark:hover:bg-surface-100 ${convMode === m ? 'text-brand-600' : 'text-surface-600'}`}
-                      >
-                        <div className="font-medium">
-                          {m === 'per-run'
-                            ? t('tasks.editor.conversation.perRunTitle')
-                            : t('tasks.editor.conversation.persistentTitle')}
-                        </div>
-                        <div className="text-[10px] text-surface-300 mt-0.5">
-                          {m === 'per-run'
-                            ? t('tasks.editor.conversation.perRunDescription')
-                            : t('tasks.editor.conversation.persistentDescription')}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
+            )}
+            {lockedWorkspaceId && (
+              <div className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border px-2.5 text-sw-sm text-ink-tertiary">
+                <FolderOpen className="h-3.5 w-3.5" /> {scopeLabel()}
               </div>
+            )}
 
-              {/* 智能免打扰 pill */}
-              <button
-                onClick={() => setSmartSilence(v => !v)}
-                title={smartSilence
-                  ? t('tasks.editor.smartSilence.enabledTitle')
-                  : t('tasks.editor.smartSilence.disabledTitle')
-                }
-                className={`flex items-center gap-1.5 px-3 py-1.5 text-[12px] rounded-full transition-colors ${
-                  smartSilence
-                    ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100'
-                    : 'bg-surface-50 text-surface-400 line-through hover:bg-surface-100'
-                }`}
+            {/* 触发 — 定时 / Webhook */}
+            <div className="sm:relative">
+              <Button
+                size="sm"
+                icon={triggerKind === 'webhook' ? <Webhook /> : <Clock />}
+                aria-expanded={showScheduleMenu}
+                onClick={() => { setShowScheduleMenu(v => !v); setShowScopeMenu(false); setShowConvMenu(false) }}
               >
-                <Moon className="w-3.5 h-3.5" />
-                {smartSilence
-                  ? t('tasks.editor.smartSilence.enabledLabel')
-                  : t('tasks.editor.smartSilence.disabledLabel')}
-              </button>
-            </div>
-
-            {/* 操作按钮 */}
-            <div className="flex items-center gap-2 shrink-0">
-              {task && onDelete && (
-                <button
-                  onClick={onDelete}
-                  className="px-3 py-1.5 text-[12px] text-red-400 hover:text-red-500 transition-colors"
-                >
-                  {t('tasks.actions.delete')}
-                </button>
+                {triggerKind === 'webhook'
+                  ? <>{t('tasks.trigger.webhook')}{webhookSecret ? ' 🔒' : ''}</>
+                  : scheduleLabel()}
+              </Button>
+              {showScheduleMenu && (
+                <TriggerMenu
+                  kind={triggerKind} setKind={setTriggerKind}
+                  mode={scheduleMode} setMode={setScheduleMode}
+                  time={time} setTime={setTime}
+                  weekday={weekday} setWeekday={setWeekday}
+                  intervalMin={intervalMin} setIntervalMin={setIntervalMin}
+                  cron={cron} setCron={setCron}
+                  webhookSecret={webhookSecret} setWebhookSecret={setWebhookSecret}
+                  webhookUrl={webhookUrl}
+                  copyWebhookCurl={copyWebhookCurl}
+                  copiedWebhook={copiedWebhook}
+                  onClose={() => setShowScheduleMenu(false)}
+                />
               )}
-              <button
-                onClick={onCancel}
-                className="px-3 py-1.5 text-[12px] text-surface-500 hover:text-surface-700 transition-colors"
-              >
-                {t('common.actions.cancel')}
-              </button>
-              <button
-                onClick={handleSave}
-                disabled={!canSave}
-                className="px-4 py-1.5 text-[12px] rounded-md bg-brand-500 text-ink-on-accent font-medium disabled:opacity-40 hover:bg-brand-600 transition-colors"
-              >
-                {task ? t('common.actions.save') : t('tasks.actions.create')}
-              </button>
             </div>
+
+            {/* 会话方式 */}
+            <div className="sm:relative">
+              <Button
+                size="sm"
+                icon={<MessageSquare />}
+                aria-expanded={showConvMenu}
+                onClick={() => { setShowConvMenu(v => !v); setShowScopeMenu(false); setShowScheduleMenu(false) }}
+              >
+                {convModeLabel()}
+              </Button>
+              {showConvMenu && (
+                <div className={`${MENU} w-56 py-1`}>
+                  {(['per-run', 'persistent'] as const).map(m => (
+                    <button
+                      type="button"
+                      key={m}
+                      onClick={() => { setConvMode(m); setShowConvMenu(false) }}
+                      className={`${MENU_ITEM} ${convMode === m ? MENU_ITEM_ON : 'text-ink-secondary'}`}
+                    >
+                      <div className="font-medium">
+                        {m === 'per-run'
+                          ? t('tasks.editor.conversation.perRunTitle')
+                          : t('tasks.editor.conversation.persistentTitle')}
+                      </div>
+                      <div className="mt-0.5 text-sw-xs text-ink-tertiary">
+                        {m === 'per-run'
+                          ? t('tasks.editor.conversation.perRunDescription')
+                          : t('tasks.editor.conversation.persistentDescription')}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 智能免打扰：开着是普通样子，关了划掉变浅 */}
+            <Button
+              size="sm"
+              icon={<Moon />}
+              aria-pressed={smartSilence}
+              onClick={() => setSmartSilence(v => !v)}
+              title={smartSilence
+                ? t('tasks.editor.smartSilence.enabledTitle')
+                : t('tasks.editor.smartSilence.disabledTitle')
+              }
+              className={smartSilence ? '' : 'text-ink-tertiary line-through'}
+            >
+              {smartSilence
+                ? t('tasks.editor.smartSilence.enabledLabel')
+                : t('tasks.editor.smartSilence.disabledLabel')}
+            </Button>
+          </div>
+
+          {/* 操作按钮：主操作在右 */}
+          <div className="flex shrink-0 items-center justify-end gap-2">
+            {task && onDelete && (
+              <Button variant="ghost" onClick={onDelete} className="text-danger hover:text-danger">
+                {t('tasks.actions.delete')}
+              </Button>
+            )}
+            <Button variant="ghost" onClick={onCancel}>
+              {t('common.actions.cancel')}
+            </Button>
+            <Button variant="primary" onClick={handleSave} disabled={!canSave}>
+              {task ? t('common.actions.save') : t('tasks.actions.create')}
+            </Button>
           </div>
         </div>
 
@@ -386,23 +376,25 @@ function ScopeMenu({
   const { t } = useTranslation()
 
   return (
-    <div className="absolute bottom-full mb-1 left-0 w-60 max-h-72 overflow-y-auto bg-surface-0 dark:bg-surface-50 rounded-lg shadow-xl border border-surface-100 py-1 z-10">
+    <div className={`${MENU} max-h-72 w-60 overflow-y-auto py-1`}>
       <button
+        type="button"
         onClick={onPickGlobal}
-        className={`w-full px-3 py-2 text-left text-[12px] hover:bg-surface-50 dark:hover:bg-surface-100 ${!selectedWs ? 'text-brand-600' : 'text-surface-600'}`}
+        className={`${MENU_ITEM} ${!selectedWs ? MENU_ITEM_ON : 'text-ink-secondary'}`}
       >
         <div className="font-medium">🌐 {t('tasks.editor.scope.globalCurrentRole')}</div>
       </button>
       {workspaces.length > 0 && (
         <>
-          <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-surface-300">
+          <div className="px-3 pb-1 pt-2 text-sw-xs text-ink-tertiary">
             {t('tasks.editor.scope.workspaceAgents')}
           </div>
           {workspaces.map(w => (
             <button
+              type="button"
               key={w.id}
               onClick={() => onPickWs(w.id)}
-              className={`w-full px-3 py-1.5 text-left text-[12px] hover:bg-surface-50 dark:hover:bg-surface-100 ${selectedWs === w.id ? 'text-brand-600' : 'text-surface-600'}`}
+              className={`${MENU_ITEM} ${selectedWs === w.id ? MENU_ITEM_ON : 'text-ink-secondary'}`}
             >
               {palLabel(w)}
             </button>
@@ -437,48 +429,44 @@ function TriggerMenu({
   const { t } = useTranslation()
 
   return (
-    <div className="absolute bottom-full mb-1 left-0 w-80 bg-surface-0 dark:bg-surface-50 rounded-lg shadow-xl border border-surface-100 p-3 z-10">
+    <div className={`${MENU} w-80 p-3`}>
       {/* 触发类型切换：定时 / Webhook */}
-      <div className="flex gap-1 mb-3 p-0.5 bg-surface-50 rounded-md">
-        <button
-          onClick={() => setKind('schedule')}
-          className={`flex-1 py-1 text-[11px] rounded transition-colors ${kind === 'schedule' ? 'bg-surface-0 dark:bg-surface-50 text-brand-600 shadow-sm' : 'text-surface-400'}`}
-        >
-          <Clock className="w-3 h-3 inline mr-1" /> {t('tasks.editor.trigger.schedule')}
-        </button>
-        <button
-          onClick={() => setKind('webhook')}
-          className={`flex-1 py-1 text-[11px] rounded transition-colors ${kind === 'webhook' ? 'bg-surface-0 dark:bg-surface-50 text-brand-600 shadow-sm' : 'text-surface-400'}`}
-        >
-          <Webhook className="w-3 h-3 inline mr-1" /> {t('tasks.trigger.webhook')}
-        </button>
+      <div className="mb-3 flex gap-1 rounded-md bg-surface-secondary p-0.5">
+        <Button size="sm" variant={kind === 'schedule' ? 'secondary' : 'ghost'} aria-pressed={kind === 'schedule'} icon={<Clock />} onClick={() => setKind('schedule')} className="flex-1">
+          {t('tasks.editor.trigger.schedule')}
+        </Button>
+        <Button size="sm" variant={kind === 'webhook' ? 'secondary' : 'ghost'} aria-pressed={kind === 'webhook'} icon={<Webhook />} onClick={() => setKind('webhook')} className="flex-1">
+          {t('tasks.trigger.webhook')}
+        </Button>
       </div>
 
       {/* Webhook 配置 */}
       {kind === 'webhook' && (
-        <div className="space-y-2">
+        <div className="space-y-3">
           {webhookUrl ? (
             <>
               <div>
-                <label className="text-[10px] text-surface-400">{t('tasks.editor.trigger.webhookUrlLabel')}</label>
-                <div className="mt-1 flex items-center gap-1">
+                <label className={FIELD_LABEL}>{t('tasks.editor.trigger.webhookUrlLabel')}</label>
+                <div className="flex items-center gap-1">
                   <input readOnly value={webhookUrl}
-                    className="flex-1 px-2 py-1.5 text-[11px] font-mono rounded border border-surface-200 bg-surface-50 dark:bg-surface-50/50 text-surface-500" />
-                  <button onClick={copyWebhookCurl} title={t('tasks.editor.trigger.copyCurl')}
-                    className="p-1.5 rounded hover:bg-surface-100 text-surface-400">
-                    {copiedWebhook ? <Check className="w-3.5 h-3.5 text-green-500" /> : <Copy className="w-3.5 h-3.5" />}
-                  </button>
+                    className="op-input op-input-sm min-w-0 flex-1 bg-surface-secondary font-mono text-ink-secondary" />
+                  <IconButton
+                    size="sm"
+                    icon={copiedWebhook ? <Check className="text-success" /> : <Copy />}
+                    label={t('tasks.editor.trigger.copyCurl')}
+                    onClick={() => { void copyWebhookCurl() }}
+                  />
                 </div>
               </div>
               <div>
-                <label className="text-[10px] text-surface-400">{t('tasks.editor.trigger.secretLabel')}</label>
+                <label className={FIELD_LABEL}>{t('tasks.editor.trigger.secretLabel')}</label>
                 <input value={webhookSecret} onChange={e => setWebhookSecret(e.target.value)}
                   placeholder={t('tasks.editor.trigger.secretPlaceholder')}
-                  className="w-full mt-1 px-2 py-1.5 text-[12px] rounded border border-surface-200 bg-transparent text-surface-600" />
+                  className="op-input op-input-sm" />
               </div>
             </>
           ) : (
-            <p className="text-[11px] text-surface-400 py-4 text-center">
+            <p className="py-4 text-center text-sw-sm text-ink-tertiary">
               {t('tasks.editor.trigger.webhookPending')}
             </p>
           )}
@@ -487,75 +475,66 @@ function TriggerMenu({
 
       {/* 定时配置 */}
       {kind === 'schedule' && <>
-      <div className="flex flex-wrap gap-1 mb-3">
+      <div className="mb-3 flex flex-wrap gap-1">
         {(Object.keys(SCHEDULE_MODE_KEYS) as ScheduleMode[]).map(m => (
-          <button
-            key={m}
-            onClick={() => setMode(m)}
-            className={`px-2.5 py-1 text-[11px] rounded-md border transition-colors ${
-              mode === m
-                ? 'border-brand-400 bg-brand-50 dark:bg-brand-900/20 text-brand-600'
-                : 'border-surface-200 text-surface-400 hover:border-surface-300'
-            }`}
-          >
+          <Button key={m} size="sm" variant={mode === m ? 'secondary' : 'ghost'} aria-pressed={mode === m} onClick={() => setMode(m)}>
             {t(SCHEDULE_MODE_KEYS[m])}
-          </button>
+          </Button>
         ))}
       </div>
 
       {(mode === 'daily' || mode === 'weekdays') && (
         <div>
-          <label className="text-[10px] text-surface-400">{t('tasks.editor.schedule.time')}</label>
+          <label className={FIELD_LABEL}>{t('tasks.editor.schedule.time')}</label>
           <input type="time" value={time} onChange={e => setTime(e.target.value)}
-            className="w-full mt-1 px-2 py-1.5 text-[12px] rounded border border-surface-200 bg-transparent text-surface-600" />
+            className="op-input op-input-sm" />
         </div>
       )}
       {mode === 'weekly' && (
-        <div className="space-y-2">
+        <div className="space-y-3">
           <div>
-            <label className="text-[10px] text-surface-400">{t('tasks.editor.schedule.weekday')}</label>
-            <div className="flex gap-1 mt-1">
+            <label className={FIELD_LABEL}>{t('tasks.editor.schedule.weekday')}</label>
+            <div className="flex flex-wrap gap-1">
               {['mon','tue','wed','thu','fri','sat','sun'].map(d => (
-                <button
-                  key={d} onClick={() => setWeekday(d)}
-                  className={`w-7 h-7 text-[10px] rounded border transition-colors ${
-                    weekday === d
-                      ? 'border-brand-400 bg-brand-50 text-brand-600'
-                      : 'border-surface-200 text-surface-400'
-                  }`}
-                >{translatedWeekday(d, t)}</button>
+                <Button
+                  key={d}
+                  size="sm"
+                  variant={weekday === d ? 'secondary' : 'ghost'}
+                  aria-pressed={weekday === d}
+                  onClick={() => setWeekday(d)}
+                  className="w-8 px-0"
+                >{translatedWeekday(d, t)}</Button>
               ))}
             </div>
           </div>
           <div>
-            <label className="text-[10px] text-surface-400">{t('tasks.editor.schedule.time')}</label>
+            <label className={FIELD_LABEL}>{t('tasks.editor.schedule.time')}</label>
             <input type="time" value={time} onChange={e => setTime(e.target.value)}
-              className="w-full mt-1 px-2 py-1.5 text-[12px] rounded border border-surface-200 bg-transparent text-surface-600" />
+              className="op-input op-input-sm" />
           </div>
         </div>
       )}
       {mode === 'interval' && (
         <div className="flex items-center gap-2">
-          <span className="text-[12px] text-surface-400">{t('tasks.editor.schedule.intervalPrefix')}</span>
+          <span className="text-sw-sm text-ink-secondary">{t('tasks.editor.schedule.intervalPrefix')}</span>
           <input type="number" min={1} value={intervalMin} onChange={e => setIntervalMin(Number(e.target.value))}
-            className="w-20 px-2 py-1.5 text-[12px] rounded border border-surface-200 bg-transparent text-surface-600" />
-          <span className="text-[12px] text-surface-400">{t('tasks.editor.schedule.intervalSuffix')}</span>
+            className="op-input op-input-sm w-20" />
+          <span className="text-sw-sm text-ink-secondary">{t('tasks.editor.schedule.intervalSuffix')}</span>
         </div>
       )}
       {mode === 'cron' && (
         <div>
-          <label className="text-[10px] text-surface-400">{t('tasks.editor.schedule.cronLabel')}</label>
+          <label className={FIELD_LABEL}>{t('tasks.editor.schedule.cronLabel')}</label>
           <input value={cron} onChange={e => setCron(e.target.value)} placeholder="0 9 * * 1-5"
-            className="w-full mt-1 px-2 py-1.5 text-[12px] font-mono rounded border border-surface-200 bg-transparent text-surface-600" />
+            className="op-input op-input-sm font-mono" />
         </div>
       )}
       </>}
 
       <div className="mt-3 flex justify-end">
-        <button onClick={onClose}
-          className="px-3 py-1 text-[11px] text-brand-600 hover:text-brand-700">
+        <Button size="sm" onClick={onClose}>
           {t('common.actions.confirm')}
-        </button>
+        </Button>
       </div>
     </div>
   )

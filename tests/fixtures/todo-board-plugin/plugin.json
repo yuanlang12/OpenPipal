@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "todo-board",
+  "version": "1.0.0",
+  "description": "待办看板：一个带界面的应用，自带一个帮你排先后的 Pal（验收用的示例）"
+}

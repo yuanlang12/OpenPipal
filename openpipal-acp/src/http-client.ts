@@ -193,7 +193,16 @@ export async function deleteConversation(
 /** 流式聊天——返回 fetch response body，调用方用 SSE parser 处理 */
 export async function streamChat(
   body: {
-    messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>
+    messages: Array<{
+      role: 'user' | 'assistant' | 'system'
+      content: string
+      /** 纯 base64 图片（与桌面端粘贴图片同形） */
+      images?: string[]
+      /** 二进制附件：桌面端落到本会话 uploads/ 再告诉模型路径 */
+      files?: { name: string; data: string }[]
+      /** 本机已有的文件 */
+      fileAttachments?: { fileName: string; path: string; sizeBytes: number }[]
+    }>
     conversationId?: string
   },
   signal: AbortSignal,
@@ -273,7 +282,7 @@ export async function openDesktopEventStream(
     signal,
   })
   if (!res.ok || !res.body) {
-    throw new Error(`Failed to open desktop event stream: ${res.status} ${res.statusText}`.trim())
+    throw Object.assign(new Error(`Failed to open desktop event stream: ${res.status} ${res.statusText}`.trim()), { status: res.status })
   }
   return res.body
 }
@@ -322,6 +331,51 @@ export async function clearConversationGoal(
     headers: acpMcpAuthHeaders(),
   })
   if (!res.ok) throw new Error(`Failed to clear conversation goal: ${res.status}`)
+}
+
+/**
+ * 这条会话的思考深度：当前值 + 它用的模型能选的值。值是 off / on / low / medium / high / max：
+ * 关得掉思考的模型带 off，只能开关的模型是 off / on；既调不了也关不了时是空表
+ */
+export interface ConversationThinking {
+  level: string
+  levels: string[]
+}
+
+export async function getConversationThinking(
+  conversationId: string,
+  baseUrl: string = DEFAULT_BASE,
+): Promise<ConversationThinking> {
+  const res = await fetch(`${baseUrl}/api/conversations/${encodeURIComponent(conversationId)}/thinking`, {
+    method: 'GET',
+    headers: acpMcpAuthHeaders(),
+  })
+  if (!res.ok) throw new Error(`Failed to read conversation thinking level: ${res.status}`)
+  return (await res.json()) as ConversationThinking
+}
+
+/** 桌面端只收这条会话的模型真有的档位；不收时把它给的原因原样抛出来 */
+export async function setConversationThinking(
+  conversationId: string,
+  level: string,
+  baseUrl: string = DEFAULT_BASE,
+): Promise<ConversationThinking> {
+  const res = await fetch(`${baseUrl}/api/conversations/${encodeURIComponent(conversationId)}/thinking`, {
+    method: 'POST',
+    headers: nativeJsonHeaders(),
+    body: JSON.stringify({ level }),
+  })
+  if (!res.ok) {
+    let detail = ''
+    try {
+      const body = (await res.json()) as { error?: unknown }
+      if (typeof body.error === 'string') detail = body.error.trim()
+    } catch {
+      // 老版本桌面端没有这条路由，回的不是 JSON
+    }
+    throw new Error(detail || `Failed to set conversation thinking level: ${res.status}`)
+  }
+  return (await res.json()) as ConversationThinking
 }
 
 /**

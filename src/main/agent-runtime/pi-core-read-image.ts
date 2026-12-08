@@ -1,8 +1,15 @@
 import type SharpModule from 'sharp'
-import type {
-  ReadImageProcessor,
-  ReadImageProcessorResult
-} from '@earendil-works/pi-agent-core'
+
+/** An image the read tool can hand the model inline (base64), or why it cannot. */
+export type ReadImageProcessorResult =
+  | { ok: true; data: string; mimeType: string; hints: string[] }
+  | { ok: false; message: string }
+
+export type ReadImageProcessor = (
+  bytes: Uint8Array,
+  mimeType: string,
+  options: { autoResizeImages: boolean }
+) => Promise<ReadImageProcessorResult>
 
 /**
  * sharp 按需加载而不是顶层 import：它是按平台分包的原生模块，Mac 上交叉打的 Windows 包
@@ -322,4 +329,75 @@ export const processPiCoreReadImage: ReadImageProcessor = async (
       message: '[Image omitted: could not be converted to a supported inline image format.]'
     }
   }
+}
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+function bytesAt(bytes: Uint8Array, offset: number, expected: readonly number[]): boolean {
+  return bytes.length >= offset + expected.length && expected.every((byte, index) => bytes[offset + index] === byte)
+}
+
+function asciiAt(bytes: Uint8Array, offset: number, text: string): boolean {
+  return bytesAt(bytes, offset, Array.from(text, (character) => character.charCodeAt(0)))
+}
+
+function uint32BE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] ?? 0) * 0x1000000 + ((bytes[offset + 1] ?? 0) << 16) + ((bytes[offset + 2] ?? 0) << 8) + (bytes[offset + 3] ?? 0)
+}
+
+function uint32LE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] ?? 0) + ((bytes[offset + 1] ?? 0) << 8) + ((bytes[offset + 2] ?? 0) << 16) + (bytes[offset + 3] ?? 0) * 0x1000000
+}
+
+function uint16LE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] ?? 0) + ((bytes[offset + 1] ?? 0) << 8)
+}
+
+/** A still PNG: IHDR first, and no animation-control chunk before the first image data. */
+function isStillPng(bytes: Uint8Array): boolean {
+  if (bytes.length < 16 || uint32BE(bytes, 8) !== 13 || !asciiAt(bytes, 12, 'IHDR')) return false
+  for (let offset = PNG_MAGIC.length; offset + 8 <= bytes.length;) {
+    if (asciiAt(bytes, offset + 4, 'acTL')) return false
+    if (asciiAt(bytes, offset + 4, 'IDAT')) return true
+    const next = offset + 12 + uint32BE(bytes, offset)
+    if (next <= offset || next > bytes.length) return true
+    offset = next
+  }
+  return true
+}
+
+/** A BMP whose header is self-consistent (a text file starting with "BM" is not an image). */
+function isBmp(bytes: Uint8Array): boolean {
+  if (bytes.length < 26) return false
+  const fileSize = uint32LE(bytes, 2)
+  const pixelOffset = uint32LE(bytes, 10)
+  const headerSize = uint32LE(bytes, 14)
+  if ((fileSize !== 0 && fileSize < 26) || pixelOffset < 14 + headerSize || (fileSize !== 0 && pixelOffset >= fileSize)) {
+    return false
+  }
+  let planes: number
+  let bitsPerPixel: number
+  if (headerSize === 12) {
+    planes = uint16LE(bytes, 22)
+    bitsPerPixel = uint16LE(bytes, 24)
+  } else if (headerSize >= 40 && headerSize <= 124 && bytes.length >= 30) {
+    planes = uint16LE(bytes, 26)
+    bitsPerPixel = uint16LE(bytes, 28)
+  } else {
+    return false
+  }
+  return planes === 1 && [1, 4, 8, 16, 24, 32].includes(bitsPerPixel)
+}
+
+/**
+ * Which image the read tool sends to the model, decided from the file's bytes
+ * (never its name). JPEG-LS and animated PNGs are not sent as images.
+ */
+export function detectReadImageMimeType(bytes: Uint8Array): string | undefined {
+  if (bytesAt(bytes, 0, [0xff, 0xd8, 0xff])) return bytes[3] === 0xf7 ? undefined : 'image/jpeg'
+  if (bytesAt(bytes, 0, PNG_MAGIC)) return isStillPng(bytes) ? 'image/png' : undefined
+  if (asciiAt(bytes, 0, 'GIF')) return 'image/gif'
+  if (asciiAt(bytes, 0, 'RIFF') && asciiAt(bytes, 8, 'WEBP')) return 'image/webp'
+  if (asciiAt(bytes, 0, 'BM') && isBmp(bytes)) return 'image/bmp'
+  return undefined
 }

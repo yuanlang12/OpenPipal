@@ -85,6 +85,16 @@ describe('composePiCoreBeforeToolCall', () => {
     expect(security.writeHookBlockAudit).toHaveBeenCalledTimes(1)
   })
 
+  it('规则把类型改成转不过去的（timeout: "soon"）：同样拦下（Pi 1.5 换了校验器后仍然如此）', async () => {
+    const authorizer = new PiCoreToolAuthorizer({ conversationId: 'conv' })
+    const chain: HookChain = { hooks: [hook('bad-type', { tool_call: [(e) => { e.input.timeout = 'soon' }] })], ctx: ctx() }
+    const run = composePiCoreBeforeToolCall({ authorizer, hookChain: chain, isInterrupted: () => false })
+    const result = await run(beforeContext('bash', { command: 'ls' }, true), signal)
+    expect(result).toMatchObject({ block: true })
+    expect(result?.reason).toMatch(/规则把参数改坏了/)
+    expect(security.authorizeToolCall).not.toHaveBeenCalled()
+  })
+
   it('规则改出的参数会按 schema 转换后写回同一个对象（"30" → 30）', async () => {
     const authorizer = new PiCoreToolAuthorizer({ conversationId: 'conv' })
     const chain: HookChain = { hooks: [hook('t', { tool_call: [(e) => { e.input.timeout = '30' }] })], ctx: ctx() }

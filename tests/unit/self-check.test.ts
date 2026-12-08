@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   pickFrame, parseSelfCheckVerdict, resolveSelfCheckTarget, latestSelfCheckResult, FRAME_SPEC,
-  contentFingerprint, renderInputsFingerprint
+  contentFingerprint, renderInputsFingerprint, parseSelfCheckProblems
 } from '../../src/renderer/src/chat/selfCheck'
 import type { ChatMessage } from '../../src/renderer/src/types'
 
@@ -76,6 +76,18 @@ describe('pickFrame', () => {
   })
 })
 
+describe('结果里列出来的问题', () => {
+  it('首行结论下面每条「- …」算一条，列完之后的附注不算', () => {
+    const text = '渲染发现 2 个问题（修完再交）：\n- [error] Film is not defined\n- 文字重叠：标题压住了副标题\n\n截图（首屏 1280×900）已随本结果附上\n- 这行是附注里的'
+    expect(parseSelfCheckProblems(text)).toEqual(['[error] Film is not defined', '文字重叠：标题压住了副标题'])
+  })
+
+  it('渲染干净、认不出的结果 → 空', () => {
+    expect(parseSelfCheckProblems('渲染干净：无 console 错误\n- 不是问题')).toEqual([])
+    expect(parseSelfCheckProblems('')).toEqual([])
+  })
+})
+
 describe('目标产物解析', () => {
   const store = (...ids: Array<[string, string]>): Array<{ id: string; type?: string }> =>
     ids.map(([id, type]) => ({ id, type }))
@@ -137,6 +149,20 @@ describe('目标产物解析', () => {
   it('本轮只有源码类 → 用它兜底（有画面总比没有强）', () => {
     const msgs = [userMsg(), toolMsg('create_artifact', 'ok', { id: 'scene' })]
     expect(resolveSelfCheckTarget(msgs, store(['scene', 'code']))).toBe('scene')
+  })
+
+  // 所有者 2026-11-27：「这个自检我有时候看到的就是代码」——改动画时模型只动场景 jsx，薄壳是前几轮建的
+  it('本轮只改了场景 jsx → 画引用它的那张薄壳，不把 jsx 原文当画面', () => {
+    const shell = '<x-import component-from-global-scope="Film" from="./animations.jsx ./artifact-7.jsx"></x-import>'
+    const artifacts = [
+      { id: 'artifact-7', type: 'code', content: 'function Film() {}' },
+      { id: 'artifact-8', type: 'html', content: shell },
+      { id: 'artifact-9', type: 'html', content: '<p>别的网页</p>' }
+    ]
+    const msgs = [userMsg(), toolMsg('edit_artifact', 'ok', { id: 'artifact-7' })]
+    expect(resolveSelfCheckTarget(msgs, artifacts)).toBe('artifact-8')
+    // 产物工具没回填 ref 的那条路也一样
+    expect(resolveSelfCheckTarget([userMsg(), toolMsg('edit_artifact', 'ok'), toolMsg('edit_artifact', 'ok', { id: 'artifact-7' })], artifacts)).toBe('artifact-8')
   })
 
   it('产物工具没回填 ref 时，本轮已见的源码类候选优先于全局最近可视', () => {

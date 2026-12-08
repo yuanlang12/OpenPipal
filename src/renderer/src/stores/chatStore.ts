@@ -1,16 +1,22 @@
 import { create } from 'zustand'
 import { DEFAULT_AGENT_ID } from '../../../shared/agent-identity'
+import { takeBootData } from '../lib/bootData'
 import { ChatMessage, ChatMessageKind, VoiceTranscriptItem, FileAttachmentData, PermissionRequestData, HookNoticePayload, MemoryNotice } from '../types'
 import { useArtifactStore } from './artifactStore'
 import { useHookStore } from './hookStore'
 import { useVisualizerStore } from './visualizerStore'
 import { liveStream } from './liveStreamStore'
 import { useWorkspaceStore } from './workspaceStore'
+import { useAppStore } from './appStore'
 import { shouldDismissTodosArtifact } from '../utils/todosArtifactLifecycle'
 import { stripDcSuffix } from '../utils/format'
 import { rendererI18n } from '../i18n'
+import { subagentName, toolOngoing } from '../chat/toolPhrases'
+import { parseGoal, type ConversationGoalView } from '../chat/goal'
 import { mergeSyntheticStreamError } from '../chat/syntheticStreamError'
 import { formatStreamRetryNotice } from '../../../shared/runtime-notice'
+import { THREAD_RETRY_WAIT_FROM } from '../../../shared/team-thread'
+import { clearQuestionsDraft } from '../chat/questionsDraft'
 import {
   hasAnsweredQuestion,
   QUESTIONS_V2_PERSISTENCE_VERSION,
@@ -22,9 +28,8 @@ import {
 } from '../chat/questionsPending'
 
 /**
- * 切/新会话时重置 workspace 的 tab 层：
- * 1. 关掉所有 artifact/questions tab（stale，属于上一个会话）
- * 2. 回到摘要 tab
+ * 切/新会话时重置 workspace 的 tab 层：关掉所有 artifact/questions tab（stale，属于上一个会话）。
+ * 用户自己开的成果 / 文件 / 浏览器 / 资料页留着——它们跟着当前对话现算内容。
  *
  * 面板显隐（open）不在这里决定——调用方需在 ws.setRehydrating(true) 窗口内调用本函数，
  * 重灌完成后用 ws.restoreOpenForConversation(id, hasArtifacts) 按该会话的显隐记忆收官
@@ -34,7 +39,6 @@ function resetWorkspaceForNewConversation(): void {
   const ws = useWorkspaceStore.getState()
   const stale = ws.tabs.filter(t => t.kind === 'artifact').map(t => t.id)
   for (const id of stale) ws.closeTab(id)
-  ws.focusSummary()
 }
 
 /**
@@ -404,6 +408,16 @@ function clearBgAnchoredForCid(cid: string): void {
 const bgPendingPermissions = new Map<string, PermissionRequestData[]>()
 const bgPendingQuestions = new Map<string, PendingQuestion>()
 
+/** 把符合条件的请求从「还在等」的名册里摘掉（没有命中就不动 store，免得白触发一轮渲染）。 */
+function dropLivePermissions(match: (request: PermissionRequestData) => boolean): void {
+  const live = useChatStore.getState().inlinePermissionRequests
+  const stale = Array.from(live.values()).filter(match)
+  if (stale.length === 0) return
+  const next = new Map(live)
+  for (const request of stale) next.delete(request.requestId)
+  useChatStore.setState({ inlinePermissionRequests: next })
+}
+
 /** 保留其它会话配置，只增删 question 的持久化状态。 */
 function withPendingQuestionConfig(config: Record<string, any> | null | undefined, pending: PendingQuestion | null): Record<string, any> {
   const next = { ...(config || {}) }
@@ -640,6 +654,13 @@ export interface PendingMessage {
   images?: string[]
   fileAttachments?: FileAttachmentData[]
   createdAt: number
+  /** 排队时所在的会话。队列是全局一份，不记这个的话切到别的会话后，追问会显示在那边并被自动发进去 */
+  conversationId?: string
+}
+
+/** 这条排队的追问属于当前会话吗（没记会话的老数据按"属于"算，不至于卡在队列里发不出去） */
+export function pendingBelongsTo(message: PendingMessage, conversationId: string | null | undefined): boolean {
+  return !message.conversationId || message.conversationId === (conversationId || '')
 }
 
 /** 画布圈画评论（HtmlPreview Comment 模式拖拽圈选后提交） */
@@ -664,6 +685,7 @@ interface ChatState {
   convLoading: boolean
   pendingPermission: PermissionRequestData | null
   // 内联权限请求（会话流中显示）
+  /** 还在等人点头的权限请求（requestId → 请求）。到达时登记，应答 / 中止 / 超时 / 轮次结束时摘掉；不落盘。 */
   inlinePermissionRequests: Map<string, PermissionRequestData>
   // 待发送文件附件（输入框预览）
   pendingFileAttachments: FileAttachmentData[]
@@ -697,8 +719,12 @@ interface ChatState {
      * 只有编码助手会读它（main 侧 agent-overrides.ts 上有角色门）。
      */
     permissionTier?: 'readonly' | 'auto' | 'full'
+    /** 云电脑开关（见 main 侧 ConversationConfig.cloudComputer） */
+    cloudComputer?: boolean
     /** questions_v2 的待答状态；由会话切换/重启恢复。 */
     pendingQuestion?: PersistedPendingQuestion
+    /** 目标（/goal）的镜像：只由主进程写，这里只读来画输入框上方那一行（见 chat/goal.ts）；发回去的这份主进程不认 */
+    goal?: ConversationGoalView
     [key: string]: any
   } | null
   // Agent 调用 questions_v2 时的 pending 追踪——UI 通过 artifactStore 渲染
@@ -734,8 +760,10 @@ interface ChatActions {
   newConversation: (role: string) => Promise<void>
   /** 用一个 Pal 开一条会话；role 槽位固定默认角色（人设在 Pal 自己的目录里，槽位只是老结构的技术字段） */
   newConversationFromWorkspace: (workspaceId: string, workspaceName: string) => Promise<void>
-  /** 在团队（频道）里开一条话题：主进程把 workspaceId 换成频道的 Lead，话题永远由 Lead 跑 */
+  /** 在团队（频道）里开一条话题：项目对话不挂 Pal，跑的是项目里那一个 AI */
   newConversationInTeam: (teamId: string, channel?: string, title?: string) => Promise<void>
+  /** 打开团队（频道）的主对话：一队一条，没有就由主进程建（shared/team-thread.ts）。主进程不认识这条通道时退回老做法：开一条话题 */
+  openTeamMain: (teamId: string, channel?: string) => Promise<void>
   switchConversation: (id: string) => Promise<ChatMessage[]>
   deleteConversation: (id: string) => Promise<void>
   ensureConversation: (role: string) => Promise<string>
@@ -752,6 +780,8 @@ interface ChatActions {
   setConversationModelPreset: (presetId: string | undefined) => void
   /** 设置本会话的权限档位（仅编码助手的界面暴露；主进程再按角色过一道门） */
   setConversationPermissionTier: (tier: 'readonly' | 'auto' | 'full') => void
+  /** 云电脑开关：true = AI 的命令和文件在云电脑上；false = 开过又关了（下一轮告诉 AI 回到本机） */
+  setConversationCloudComputer: (enabled: boolean) => void
   /**
    * 通用前置信息提交入口 — 任意角色 preflow 提交完后调用
    * 把 projectName / roleBrief[roleName] / initialAssets 合并进 conversationConfig
@@ -1163,7 +1193,8 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
     // 续旧会话由用户点左侧历史列表显式加载。
     let list: ConversationSummary[]
     try {
-      list = await window.api.listConversations()
+      // 入口桩可能已经替我们把请求发出去了（lib/bootData.ts）；它失败了就自己再发一次
+      list = await (takeBootData<ConversationSummary[]>('conversations')?.catch(() => window.api.listConversations()) ?? window.api.listConversations())
     } catch (error) {
       exitHandoff?.restore()
       throw error
@@ -1220,6 +1251,18 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
     }
     exitHandoff?.complete()
   }),
+
+  openTeamMain: async (teamId, channel) => {
+    const result = await window.api.ensureTeamMain?.(teamId, channel)
+    if (!result?.ok) {
+      if (!window.api.ensureTeamMain) await get().newConversationInTeam(teamId, channel)
+      return
+    }
+    if (!get().conversations.some(c => c.id === result.conversationId)) {
+      set({ conversations: await window.api.listConversations() })
+    }
+    if (get().activeConversationId !== result.conversationId) await get().switchConversation(result.conversationId)
+  },
 
   switchConversation: (id) => enqueueConversationNavigation(async () => {
     const exitHandoff = await prepareActiveConversationExit()
@@ -1371,7 +1414,8 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
                 createdAt: m.timestamp || Date.now(),
                 rehydrated: true
               })
-              if (!rehydratedIds.has(result.artifact.id)) {
+              // 旧会话里落过盘的问卷（type questions）只用来恢复待答状态；还在等的那一份在下面单独开页，答过的不开
+              if (!rehydratedIds.has(result.artifact.id) && result.artifact.type !== 'questions') {
                 rehydratedIds.add(result.artifact.id)
                 const title = stripDcSuffix(result.artifact.title)
                 rehydratedForTabs.push({
@@ -1412,10 +1456,10 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
         )
       }
     }
-    // 收官：目标会话有记忆用记忆，无记忆按"有产物→开/无产物→关"默认规则
-    ws.restoreOpenForConversation(id, useArtifactStore.getState().artifacts.length > 0)
-    // 待答问卷是 agent 等待用户输入的阻塞点；即使用户此前关过普通产物面板，切回/重启后
-    // 也必须把这张仍未完成的问答卡带回前台，不能只保留一个不可见的 pending 状态。
+    // 收官：目标会话有记忆用记忆，无记忆按"有产物→开/无产物→关"默认规则（问卷和计划不算产物）。
+    ws.restoreOpenForConversation(id, useArtifactStore.getState().artifacts.some(a => a.type !== 'questions' && a.type !== 'todos'))
+    // 还在等的问卷是 AI 停下来等人的地方：切回 / 重启后把它那一页带回来。走 auto——窄窗或用户刚关过面板时
+    // 只登记标签页不弹出，输入框上方那一行入口（NeedsYouDock）还在，不会变成一个看不见的待答状态。
     const pendingToResume = get().pendingQuestionsV2
     if (pendingToResume && useArtifactStore.getState().artifacts.some(a => a.id === pendingToResume.artifactId)) {
       ws.openTab({
@@ -1423,7 +1467,7 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
         title: pendingToResume.title || '',
         ...(!pendingToResume.title ? { titleKey: 'chat.questions.defaultTitle' } : {}),
         artifactId: pendingToResume.artifactId
-      })
+      }, { auto: true })
     }
 
     return normalized
@@ -1432,10 +1476,13 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
   deleteConversation: async (id) => {
     artifactDeltaAcc = ''
     visualizerDeltaAcc = ''
+    // 正在回答的会话被删：先停掉它，否则 agent 会为一个已不存在的会话继续跑工具
+    if (get().streamingConvIds[id]) window.api.abortChat(id)
     await window.api.deleteConversation(id)
     // 清理该会话的全部登记残留（评审 L4）：流表/红点/待输入暂存/锚点去重键
     bgStreamBufs.delete(id)
     bgPendingPermissions.delete(id)
+    dropLivePermissions(request => request.conversationId === id)
     bgPendingQuestions.delete(id)
     abortedStreamConversationIds.delete(id)
     conversationDurabilityFailures.delete(id)
@@ -1444,11 +1491,16 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
     set(s => {
       const streaming = { ...s.streamingConvIds }; delete streaming[id]
       const unread = { ...s.unreadDoneConvIds }; delete unread[id]
-      return { streamingConvIds: streaming, unreadDoneConvIds: unread }
+      return { streamingConvIds: streaming, unreadDoneConvIds: unread, pendingMessages: s.pendingMessages.filter(m => m.conversationId !== id) }
     })
     const { activeConversationId } = get()
     if (activeConversationId === id) {
-      set({ activeConversationId: null, messages: [], pendingQuestionsV2: null })
+      // 流式状态一并清掉：只清消息的话 isStreaming 还挂着，输入框锁死、停止键无效，要新建/切会话才恢复
+      streamBuf = ''
+      thinkBuf = ''
+      liveStream.reset()
+      resetThinkingState()
+      set({ activeConversationId: null, messages: [], pendingQuestionsV2: null, isStreaming: false, isThinking: false })
       resetPersistWatermark()
     }
     const list = await window.api.listConversations()
@@ -1660,6 +1712,14 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
     set(s => ({ conversations: s.conversations.map(c => c.id === id ? { ...c, config } : c) }))
   },
 
+  setConversationCloudComputer: (enabled) => {
+    const config = { ...get().conversationConfig, cloudComputer: enabled }
+    set({ conversationConfig: config })
+    const id = get().activeConversationId
+    if (id) window.api.updateConversationConfig(id, config)
+    set(s => ({ conversations: s.conversations.map(c => c.id === id ? { ...c, config } : c) }))
+  },
+
   setConversationThinking: (enabled) => {
     // 写入对话配置；undefined / true 等价（默认开），false 表示用户主动关闭
     const config = { ...get().conversationConfig, thinkingEnabled: enabled }
@@ -1714,9 +1774,10 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
       const val = Array.isArray(v) ? v.join(', ') : String(v ?? '')
       if (!val) continue
       const q = questionsById.get(k)
-      // 展示文本优先取 title（QuestionsV2Panel/normalizeQuestionsV2Items 的标准字段），
+      // 展示文本优先取 title（normalizeQuestionsV2Items 的标准字段），
       // question/label 是防御性兜底（弱模型或未规范化的坏形状问题对象），都拿不到才降级用 key。
-      const qText = (q?.title || q?.question || q?.label || k) as string
+      // 题目常以问号收尾，后面再接「: 答案」读着别扭（「主色用哪一组？: 墨绿」）——去掉结尾的问号 / 冒号
+      const qText = String(q?.title || q?.question || q?.label || k).replace(/[\s?？:：]+$/, '')
       lines.push(`${qText}: ${val}`)
     }
     const content = lines.join('\n')
@@ -1746,7 +1807,10 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
       const ws = useWorkspaceStore.getState()
       const tab = ws.tabs.find(t => t.kind === 'artifact' && t.artifactId === pending.artifactId)
       if (tab) ws.closeTab(tab.id)
+      // 面板要是只为这份问卷开着，交卷后收起（窄窗里它占着整栏，不收的话人会对着一页空的「摘要」）
+      ws.collapseIfEmpty()
     }
+    if (pending?.conversationId) clearQuestionsDraft(pending.conversationId)
   },
 
   addPendingMention: (snippet) => set((state) => {
@@ -1810,7 +1874,8 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
       content: trimmed,
       images,
       fileAttachments,
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      conversationId: get().activeConversationId || undefined
     }
     set(s => ({ pendingMessages: [...s.pendingMessages, msg] }))
   },
@@ -1856,15 +1921,16 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
 
   flushPendingOnTurnEnd: async (role) => {
     const { pendingMessages, activeConversationId, sendMessage } = get()
-    if (pendingMessages.length === 0) return
-    // 取出全部，清空队列
-    const toFlush = [...pendingMessages]
-    set({ pendingMessages: [] })
     const cid = activeConversationId || ''
+    // 只取这个会话自己的；别的会话排的留在队列里，等用户回到那边再处理
+    const toFlush = pendingMessages.filter(m => pendingBelongsTo(m, cid))
+    if (toFlush.length === 0) return
+    set(s => ({ pendingMessages: s.pendingMessages.filter(m => !toFlush.includes(m)) }))
     // FIFO 跟单：每条尝试 queueChat；若失败（生产环境 currentAgent 多半已被清掉），降级为 sendMessage
     // 不论哪条路径，都要保证 user message 在聊天流可见
     let needFallback = false
-    for (const m of toFlush) {
+    for (let i = 0; i < toFlush.length; i++) {
+      const m = toFlush[i]
       let didQueueOk = false
       if (cid && !needFallback) {
         const res = await window.api.queueChat(cid, m.content, m.images)
@@ -1894,6 +1960,11 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
       } else {
         // 降级 → sendMessage 自带 append + sendChat
         await sendMessage(m.content, role, m.images, m.fileAttachments)
+        // sendMessage 一发出就进入流式，后面的再调 sendMessage 会被"正在回答"挡回去、消息直接丢。
+        // 剩下的放回队首，等这一轮结束再发。
+        const rest = toFlush.slice(i + 1)
+        if (rest.length) set(s => ({ pendingMessages: [...rest, ...s.pendingMessages] }))
+        break
       }
     }
   },
@@ -2114,6 +2185,8 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
 
       window.api.onStreamEnd((cid: string, error?: string) => {
         const endedCid = cid || get().activeConversationId || ''
+        // 这一轮结束了，它名下就不可能还有在等人点头的请求（权限请求卡在工具调用里，轮次结束 = 已经应答或被中止）
+        dropLivePermissions(request => (request.conversationId || get().activeConversationId || '') === endedCid)
         // 团队话题跑完兜底刷一遍（成员用 write 放进 shared/ 的文件没有 team:changed 事件）
         if (endedCid && get().conversations.find(c => c.id === endedCid)?.teamId) {
           void import('./agentStore').then(({ useAgentStore }) => useAgentStore.getState().refreshTeams())
@@ -2224,7 +2297,7 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
         liveStream.reset()
         useVisualizerStore.getState().finalizeStreaming()
         // 自动 flush 挂起消息：仅在 agent 自然结束时触发；用户主动 abort 不动队列
-        if (!endWasAbort && !error && get().pendingMessages.length > 0) {
+        if (!endWasAbort && !error && get().pendingMessages.some(m => pendingBelongsTo(m, get().activeConversationId))) {
           get().flushPendingOnTurnEnd(lastUsedRole).catch(err =>
             console.warn('[chatStore] flushPendingOnTurnEnd 失败:', err)
           )
@@ -2321,8 +2394,16 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
         liveStream.setToolStatus(name)
       }),
 
-      window.api.onToolProgress?.((cid: string, _name: string, chars: number, path?: string) => {
+      window.api.onToolProgress?.((cid: string, _name: string, chars: number, path?: string, actor?: string, childTool?: string) => {
         if (isBackgroundConversation(cid)) return
+        if (actor) {
+          // 帮手（子代理）的中途进度：胶囊写成「验收帮手 正在做 · 写入文件 · rules.md」（actor 是档位名，换成给人看的名字）
+          const who = subagentName(actor, rendererI18n.t)
+          const doing = childTool ? ` · ${toolOngoing(childTool, rendererI18n.t)}${path ? ` · ${path.split('/').pop()}` : ''}` : ''
+          liveStream.setToolStreamingTitle(`${rendererI18n.t('chat.subagent.working', { who })}${doing}`)
+          liveStream.pushHandoffStep(who, childTool, path?.split('/').pop())
+          return
+        }
         liveStream.setToolProgress(chars, path)
       }),
 
@@ -2331,7 +2412,9 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
         screenshot?: string, searchResults?: string, mcpResult?: string, mcpArgs?: string,
         visualizer?: { id: string; type: 'html' | 'svg' | 'chart'; title: string; content: string; height?: number },
         toolCallId?: string,
-        modelToolArgs?: string
+        modelToolArgs?: string,
+        isError?: boolean,
+        diff?: string
       ) => {
         if (isBackgroundConversation(cid)) {
           // 后台会话的工具结果不再丢弃——直接落盘该会话（主进程按会话串行化写入，无竞态）。
@@ -2345,6 +2428,8 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
             searchResults,
             toolArgs: mcpArgs,
             modelToolArgs: modelToolArgs || mcpArgs,
+            toolIsError: isError,
+            toolDiff: diff,
             timestamp: Date.now()
           })
           // 去重只在 toolCallId 存在时启用——无 id 时宁可偶发重复也不静默丢失（评审 M2）。
@@ -2404,6 +2489,8 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
             searchResults: searchResults || existing?.searchResults,
             toolArgs: mcpArgs || existing?.toolArgs,
             modelToolArgs: modelToolArgs || existing?.modelToolArgs || mcpArgs || existing?.toolArgs,
+            toolIsError: isError ?? existing?.toolIsError,
+            toolDiff: diff || existing?.toolDiff,
             visualizerHtml: finalVisualizer?.content || existingVisualizerHtml,
             visualizerHeight: finalVisualizer?.height ?? existingVisualizerHeight,
             artifactRef: existing?.artifactRef,
@@ -2475,8 +2562,8 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
         liveStream.reset()
       }),
 
-      // questions_v2 整页问答 —— 作为 artifact 走工作台管道（useArtifactWorkspaceBridge 自动开 tab）
-      // pendingQuestionsV2 仅保留 conversationId + artifactId，供 submitQuestionsV2 回填和关闭 tab
+      // questions_v2 问卷 —— 作为 artifact 走工作台管道（useArtifactWorkspaceBridge 自动开标签页，整页填）。
+      // pendingQuestionsV2 是「还在等」的那一份：问卷页据此判断答没答过，输入框上方那一行入口也读它
       (window.api as any).onQuestionsV2?.((cid: string, title: string, questions: any[]) => {
         const trackedCid = cid || get().activeConversationId || ''
         void trackConversationAsync(trackedCid, async () => {
@@ -2509,11 +2596,6 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
         streamBuf = ''
         flushActiveThinking()
 
-        // 流式预览稿收尾:丢弃 streamingArtifact(桥接会关掉临时 streaming tab),
-        // 随后 addArtifact 以真实 id 开定稿 tab。终态语义(pendingQuestionsV2 + loop break)不变。
-        const artStore = useArtifactStore.getState()
-        if (artStore.streamingArtifact) artStore.discardStreaming()
-
         const artifactId = `questions-${Date.now()}`
         const contentStr = JSON.stringify({ title, questions })
         const questionCid = cid || get().activeConversationId || ''
@@ -2536,8 +2618,11 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
           assertPersistenceSucceeded(configResult, 'persist active questions pending config')
         }
 
-        // 作为 artifact 注入——复用 artifact → workspace tab 的统一管道
-        useArtifactStore.getState().addArtifact({
+        // 流式预览稿收尾：丢弃 streamingArtifact（桥接关掉临时标签页）和注入定稿（桥接以真实 id 开页）放在同一拍里，
+        // 中间不隔 await——否则面板会先闪一下「摘要」再换成定稿那一页
+        const artStore = useArtifactStore.getState()
+        if (artStore.streamingArtifact) artStore.discardStreaming()
+        artStore.addArtifact({
           id: artifactId,
           type: 'questions',
           title: title || rendererI18n.t('chat.questions.defaultTitle'),
@@ -2576,7 +2661,12 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
           }
         })
         liveStream.reset()
-        }).catch((error: unknown) => console.warn('[questions_v2] async event failed:', error))
+        }).catch((error: unknown) => {
+          // 半路失败（落盘出错）：别把「生成问题中…」那一页留成僵尸
+          const artifactState = useArtifactStore.getState()
+          if (artifactState.streamingArtifact?.type === 'questions') artifactState.discardStreaming()
+          console.warn('[questions_v2] async event failed:', error)
+        })
       }),
 
       // 内联权限请求事件
@@ -2584,6 +2674,9 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
         // 主进程载荷带 conversationId（渲染层类型未声明）：后台会话的权限请求暂存归位，
         // 绝不打进当前会话（此前会串进活跃会话消息流）；红点提示"需要你输入"。
         const reqCid = (request as any).conversationId as string | undefined
+        // 登记成「还在等」：输入框上方那张卡只认登记在册的请求（见 chat/needsYou.ts）。
+        // 记录里状态还写着 pending、却不在册的，是上次没等到回答就结束的旧请求，不再摆出来要人点。
+        get().addInlinePermission(request)
         if (reqCid && isBackgroundConversation(reqCid)) {
           bgPendingPermissions.set(reqCid, [...(bgPendingPermissions.get(reqCid) || []), request])
           useChatStore.setState(s => ({ unreadDoneConvIds: { ...s.unreadDoneConvIds, [reqCid]: true } }))
@@ -2605,6 +2698,10 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
           return { messages: updated }
         })
         liveStream.setText('')
+      }),
+      // 请求没等到人点就结束了（停止 / 超时 / 发不出去）：从「还在等」里摘掉，那张卡随之撤下
+      window.api.onPermissionSettledInline?.((settlement: { requestId: string }) => {
+        dropLivePermissions(request => request.requestId === settlement.requestId)
       }),
     ]
 
@@ -2647,6 +2744,20 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
     if ((window.api as any).onArtifactUpdate) {
       cleanups.push(
         (window.api as any).onArtifactUpdate((cid: string, artifact: any) => {
+          // 目标（/goal）不是右边面板里的一样东西：它在输入框上方有一行（GoalStrip），这里只把主进程推来的最新值
+          // 记进这条会话的配置镜像。后台的会话也要记——切回去时配置是从这份列表里拿的，不重新读盘。
+          if (artifact?.type === 'goal') {
+            const goal = artifact.removed ? null : parseGoal(artifact.content)
+            const withGoal = (config: Record<string, any> | null | undefined): Record<string, any> => {
+              const { goal: _previous, ...rest } = config || {}
+              return goal ? { ...rest, goal } : rest
+            }
+            set(s => ({
+              conversationConfig: s.activeConversationId === cid ? withGoal(s.conversationConfig) : s.conversationConfig,
+              conversations: s.conversations.map(c => c.id === cid ? { ...c, config: withGoal(c.config as Record<string, any> | undefined) } : c)
+            }))
+            return
+          }
           if (isBackgroundConversation(cid)) return
           const store = useArtifactStore.getState()
           if (artifact?.removed || shouldDismissTodosArtifact(artifact)) {
@@ -2777,7 +2888,7 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
     }
 
     // questions_v2 流式 delta 事件 —— 复用 artifactStore streaming 机制,
-    // QuestionsV2Panel 渐进渲染(已成型的问题先显示)。终态 onQuestionsV2 收尾会 discardStreaming。
+    // 问卷页（QuestionsTab）渐进渲染(已成型的问题先显示)。终态 onQuestionsV2 收尾会 discardStreaming。
     if ((window.api as any).onQuestionsV2Delta) {
       cleanups.push(
         (window.api as any).onQuestionsV2Delta((cid: string, data: { id: string; title?: string; questions: any[] }) => {
@@ -2923,13 +3034,26 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
     }
 
     // 跨会话：别的对话发来消息、这条对话在主进程无头跑完一轮（消息已由主进程落盘）。
-    // 正开着它 → 重载这条对话；在后台 → 点亮未读；列表顺序也刷一下
+    // 正开着它 → 重载这条对话；在后台 → 点亮未读（任务断线后在等着自动接着跑的不点：这时不用主人做什么）；列表顺序也刷一下
     if (window.api.onPeerTurn) {
       cleanups.push(
-        window.api.onPeerTurn((cid: string) => {
+        window.api.onPeerTurn((cid: string, from?: string) => {
           window.api.listConversations().then((list: ConversationSummary[]) => set({ conversations: list }))
           if (get().activeConversationId === cid) void get().switchConversation(cid)
-          else set(s => ({ unreadDoneConvIds: { ...s.unreadDoneConvIds, [cid]: true } }))
+          else if (from !== THREAD_RETRY_WAIT_FROM) set(s => ({ unreadDoneConvIds: { ...s.unreadDoneConvIds, [cid]: true } }))
+        })
+      )
+    }
+
+    // 主人点了团队发的系统通知（任务卡住 / 等同意、组长有话说）：回到对话页、打开那条对话
+    if (window.api.onOpenConversation) {
+      cleanups.push(
+        window.api.onOpenConversation(async (cid: string) => {
+          useAppStore.getState().setTeamSettingsFor(null)
+          useAppStore.getState().setActiveView('chat')
+          // 任务可能是刚在后台开出来的，列表里还没有：先刷一下（同 openTeamMain）
+          if (!get().conversations.some(c => c.id === cid)) set({ conversations: await window.api.listConversations() })
+          if (get().activeConversationId !== cid) await get().switchConversation(cid)
         })
       )
     }
@@ -3031,6 +3155,23 @@ export const useChatStore = create<ChatState & ChatActions>((set, get) => ({
             timestamp: Date.now()
           }, 'hook notice')
           void useHookStore.getState().refresh()
+        })
+      )
+    }
+
+    // 自动审核拦下了一步 → 一枚胶囊，说清拦了什么、为什么（原因是系统给的事实，不靠模型转述）
+    if ((window.api as any).onReviewNotice) {
+      cleanups.push(
+        (window.api as any).onReviewNotice((cid: string | null, notice: { toolName?: string; reason?: string }) => {
+          if (!notice || typeof notice.reason !== 'string' || !notice.reason) return
+          persistNoticeMessage(cid, {
+            id: `review-notice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            role: 'assistant',
+            content: notice.reason,
+            messageKind: 'inject-notice',
+            messageSubtype: 'review',
+            timestamp: Date.now()
+          }, 'review notice')
         })
       )
     }

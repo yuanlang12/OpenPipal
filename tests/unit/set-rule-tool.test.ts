@@ -53,7 +53,8 @@ describe('set_rule 工具', () => {
   })
 
   it('三处登记：产品工具定义 / COMMON_TOOLS / classifyToolRisk=safe；子 agent 与定时任务的口径', () => {
-    expect(read('src/main/openpipal-product-tools.ts')).toMatch(/createSetRuleTool\(\{ conversationId: overrides\?\.conversationId, roleName, workspaceId: overrides\?\.workspaceId \}\)/)
+    // 项目对话带着 teamId / channel：规则落项目自己的 rules/，不掉进全局
+    expect(read('src/main/openpipal-product-tools.ts')).toMatch(/createSetRuleTool\(\{ conversationId: overrides\?\.conversationId, roleName, workspaceId: overrides\?\.workspaceId, teamId: overrides\?\.teamId, channel: overrides\?\.channel \}\)/)
     expect(COMMON_TOOLS).toContain('set_rule')
     expect(classifyToolRisk('set_rule', { description: 'x', details: 'y' }).level).toBe('safe')
     expect(read('src/main/subagent-runner.ts')).toMatch(/'set_rule'/)
@@ -76,11 +77,13 @@ describe('set_rule 工具', () => {
     const evolver = read('src/main/evolver-agent.ts')
     expect(evolver).toMatch(/export async function evolverSetRule\(input: RuleWriterInput\)/)
     // workspaceId 必须传：租户边界把 agents/ 下的一切当别人的，缺了它写手在独立智能体目录里一个文件也写不出来（评审实测）
-    expect(evolver).toMatch(/runEvolver\('set-rule', userMessage, input\.rulesDir, \[\], \{ assignedRoot: input\.rulesDir, workspaceId: input\.workspaceId, conversationId: input\.conversationId \}\)/)
+    // 项目里提的同理要带 teamId（2026-12-01：项目对话不再借 Pal 身份，规则落项目的 rules/）
+    expect(evolver).toMatch(/runEvolver\('set-rule', userMessage, input\.rulesDir, \[\], \{ assignedRoot: input\.rulesDir, workspaceId: input\.workspaceId, teamId: input\.teamId, conversationId: input\.conversationId \}\)/)
+    expect(evolver).toMatch(/Requested inside project[\s\S]*?apply only to conversations in this project\. Do not add teamId guards/)
     // 失败结论里的模型名按显示口径：内置凭证遮成"内置模型"（红线：内置模型名不出主进程）
     expect(evolver).toMatch(/isBuiltinModelCredential\(mc\) \? '内置模型' : model\.id/)
     // 后台四种活（save-agent / dream / extract / set-rule）同一条路：按来源会话钉住的预设路由，不回落到全局默认；失败结论带模型 id
-    expect(evolver).toMatch(/getConversationPinnedPreset\(scope\.conversationId\)/)
+    expect(evolver).toMatch(/peekConversation\(scope\.conversationId\)\?\.config\?\.modelPresetId/)
     expect(evolver).toMatch(/resolveConversationModelConfig\(pinnedPreset\)/)
     for (const skill of ['save-agent', 'dream', 'extract-memory']) expect(evolver).toMatch(new RegExp(`runEvolver\\('${skill}'[\\s\\S]*?conversationId,\\n\\s*\\}\\)`))
     expect(evolver).not.toMatch(/getPiModel\(\)/)

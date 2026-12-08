@@ -49,7 +49,7 @@ export interface HookContext {
   workspaceId?: string
   /** 统一的 Agent 身份：内置名（general / design / coding …）或 Pal 的 id。只对某个 Agent 生效的全局规则判它（`if (ctx.agentId !== 'coding') return`） */
   agentId?: string
-  source: 'desktop' | 'extension' | 'acp' | 'scheduler'
+  source: 'desktop' | 'extension' | 'acp' | 'scheduler' | 'remote'
   /** 这次调用的信号：用户点停止、或这个处理函数超时，都会 abort；异步工作应当尊重它 */
   signal: AbortSignal
   /**

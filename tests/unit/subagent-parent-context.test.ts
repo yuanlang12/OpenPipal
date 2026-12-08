@@ -63,6 +63,7 @@ vi.mock('../../src/main/agent-workspace-store', () => ({
 }))
 
 vi.mock('../../src/main/config-manager', () => ({
+  resolveAuxThinkingLevel: () => 'off',
   getWorkingDir: () => state.globalWorkingDir,
   listModelPresets: () => state.presets,
   loadConfig: () => ({ activePresetId: state.globalPresetId }),
@@ -123,7 +124,8 @@ vi.mock('../../src/main/context-window-policy', () => ({
 }))
 
 vi.mock('../../src/main/isolated-stream-signal', () => ({
-  isolatedStreamSimple: vi.fn()
+  isolatedStreamSimple: vi.fn(),
+  isolatedChildStreamSimple: vi.fn()
 }))
 
 // The legacy facade imports the scheduler for its historical startup side effect.

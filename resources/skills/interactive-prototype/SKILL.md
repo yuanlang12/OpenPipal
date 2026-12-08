@@ -1,6 +1,6 @@
 ---
 name: interactive-prototype
-description: 可交互原型 + 手机设备外框的说明书——DCLogic 状态驱动的交互清单，以及 ios-frame / android-frame 两件外框共 13 个预制件的全部 props 与默认值、明暗方案在两个平台上完全不同的下发方式、内容区自带的内边距与层序、"看着成了其实没生效"的一批静默失败（裸属性、驼峰属性名、IOSList 的下传规则）。判据：taskType=原型，或用户要"能点的 / 手机 App 原型 / phone mockup / 多屏流程"时必读；写第一行之前先读 dc-authoring（DC 格式、模板语法、x-import 协议、逻辑块都归它），再读这份。
+description: 可交互原型 + 手机设备外框（ios-frame / android-frame）的说明书：状态驱动的交互、外框预制件的 props、明暗方案、「看着成了其实没生效」的静默失败。判据：taskType=原型，或用户要「能点的 / 手机 App 原型 / phone mockup / 多屏流程」时必读；先读 dc-authoring，再读这份。
 ---
 
 # 可交互原型（Interactive prototype）

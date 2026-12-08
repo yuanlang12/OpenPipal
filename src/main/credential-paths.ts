@@ -5,6 +5,7 @@
  * model-facing file policy, and the OS sandbox can share the same paths
  * without introducing main-process dependency cycles.
  */
+import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import { dataPath, getDataRoot, getOpenPipalHome } from './data-root'
@@ -49,6 +50,19 @@ export function getGitPolicyPath(): string {
   return dataPath('git-policy.json')
 }
 
+/**
+ * 远程访问的开关和口令（只存口令的加盐散列）。有这个文件 App 才另开一个对外的端口。
+ * 模型能写它就能给自己配一个口令从外面进来，所以和凭据一样读写都拦。
+ */
+export function getRemoteAccessPath(): string {
+  return dataPath('remote-access.json')
+}
+
+/** 搬到云上的团队住在哪台机器、远程口令是什么（cloud-team-host.ts）。口令是明文，和凭据一样读写都拦 */
+export function getCloudHostsPath(): string {
+  return dataPath('cloud-hosts.json')
+}
+
 export function getTasksRootPath(): string {
   return dataPath('tasks')
 }
@@ -59,6 +73,31 @@ export function getAuditLogPath(): string {
 
 export function getPluginsRootPath(): string {
   return dataPath('plugins')
+}
+
+/**
+ * 带后端的已装插件目录：`<plugins>/<名>/` 里有 mcp.json 的那些。
+ *
+ * mcp.json 指着的代码是在沙箱之外被执行的，模型改得动它就等于能在沙箱外跑代码
+ * （2026-11-26 探针：沙箱里的 `echo x > plugins/<名>/server.mjs` 和 write 工具都改成了）。所以这些目录对模型整个只读，
+ * 要换内容只能走安装。没有 mcp.json 的插件不在此列（只带技能 / 规则，比如对话里定规则写的 local-rules）；
+ * 模型也造不出新的带后端的插件——mcp.json 本身它读不到也写不了（上面的 SENSITIVE_READ_GLOBS）。
+ */
+export function listPluginBackendDirs(pluginsRoot = getPluginsRootPath()): string[] {
+  try {
+    return fs.readdirSync(pluginsRoot, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && fs.existsSync(path.join(pluginsRoot, entry.name, 'mcp.json')))
+      .map(entry => path.join(pluginsRoot, entry.name))
+  } catch {
+    return []
+  }
+}
+
+/** 这个路径在不在某个带后端的已装插件目录里（目录本身也算） */
+export function isPluginBackendPath(candidatePath: string, pluginsRoot = getPluginsRootPath()): boolean {
+  const relative = path.relative(path.resolve(pluginsRoot), path.resolve(candidatePath))
+  if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${path.sep}`)) return false
+  return fs.existsSync(path.join(pluginsRoot, relative.split(path.sep)[0], 'mcp.json'))
 }
 
 /** The dotenv file loaded by src/main/env.ts during development. */
@@ -77,6 +116,8 @@ export function getCredentialReadDenyPaths(): string[] {
     getMcpAppPermissionsPath(),
     getBrowserControlPolicyPath(),
     getGitPolicyPath(),
+    getRemoteAccessPath(),
+    getCloudHostsPath(),
     getTasksRootPath(),
     getAuditLogPath(),
     getDevelopmentEnvPath(),

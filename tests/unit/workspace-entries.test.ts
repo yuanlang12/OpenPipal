@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { Artifact } from '../../src/renderer/src/stores/artifactStore'
 import type { ChatMessage } from '../../src/renderer/src/types'
 import { createRendererI18n } from '../../src/renderer/src/i18n'
 import {
-  collectConversationOutputs,
   collectConversationSources,
   resolveWorkspaceEntryLabel,
 } from '../../src/renderer/src/components/workspace/workspaceEntries'
@@ -62,27 +60,5 @@ describe('workspace conversation entries', () => {
     expect(second.id).toBe(first.id)
     expect(resolveWorkspaceEntryLabel(first, zh.getFixedT('zh-CN'))).toBe('未命名文件')
     expect(resolveWorkspaceEntryLabel(first, en.getFixedT('en'))).toBe('Untitled file')
-  })
-
-  it('输出合并 artifact 与显式交付文件，并过滤问卷等过程物', () => {
-    const artifacts: Artifact[] = [
-      { id: 'artifact-report', type: 'markdown', title: '学习报告', content: '# report', messageId: 'm1', createdAt: 200 },
-      { id: 'questions-1', type: 'questions', title: '几个问题', content: '{}', messageId: 'm2', createdAt: 300 }
-    ]
-    const messages: ChatMessage[] = [
-      {
-        id: 'doc-tool', role: 'tool', content: '', toolName: 'generate_document', timestamp: 400,
-        toolArgs: JSON.stringify({ title: '学习报告', filePath: '/tmp/2026-08-02_学习报告.md', fileName: '2026-08-02_学习报告.md', fileType: 'md' })
-      },
-      {
-        id: 'export-tool', role: 'tool', content: '', toolName: 'export_artifact', timestamp: 500,
-        toolArgs: JSON.stringify({ title: '学习报告', filePath: '/tmp/学习报告.pdf', fileName: '学习报告.pdf', fileType: 'pdf' })
-      }
-    ]
-
-    expect(collectConversationOutputs(artifacts, messages)).toEqual([
-      expect.objectContaining({ kind: 'file', title: '学习报告.pdf', filePath: '/tmp/学习报告.pdf', type: 'pdf' }),
-      expect.objectContaining({ kind: 'artifact', title: '学习报告', artifactId: 'artifact-report' })
-    ])
   })
 })

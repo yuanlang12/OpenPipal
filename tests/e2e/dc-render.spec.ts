@@ -249,7 +249,7 @@ class Component extends DCLogic {
 async function setup(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   // handleTweakEdit（持久化路径）要求有活跃会话
   await page.evaluate(() => {
     ;(window as any).__chatStore?.setState?.({ activeConversationId: 'mock-conv' })

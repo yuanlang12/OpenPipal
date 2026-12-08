@@ -19,7 +19,7 @@ import {
   withSessionStreamOptions,
   type ModelConfig
 } from '../../src/main/config-manager'
-import { getModels as piGetModels } from '@earendil-works/pi-ai/compat'
+import { completeSimple as piCompleteSimple, getModels as piGetModels } from '@earendil-works/pi-ai/compat'
 
 function baseConfig(overrides: Partial<ModelConfig>): ModelConfig {
   return { provider: 'custom', baseUrl: 'https://gateway.example.com', apiKey: 'sk-test', model: 'placeholder', ...overrides }
@@ -93,6 +93,18 @@ describe('buildModelFromConfig — custom provider 的 apiFormat 分流', () => 
     expect(model.contextWindow).toBe(64000)
   })
 
+  it('OpenAI Responses 格式 + 目录里有的模型名：思考档位表和单价跟着模型走，地址仍是用户的', () => {
+    const gateway = 'https://my-responses-gateway.example.com/v1'
+    const sol = buildModelFromConfig(baseConfig({ baseUrl: gateway, model: 'gpt-6.1-sol', apiFormat: 'openai-responses', supportsThinking: true })) as any
+    // sol 不能关思考：off=null → pi-ai 不发 effort:'none'（发了会被接口 400，子代理 / 团队成员全灭）
+    expect(sol.thinkingLevelMap?.off).toBeNull()
+    expect(sol.cost.input).toBe(2)
+    expect(sol.baseUrl).toBe(gateway)
+    const terra = buildModelFromConfig(baseConfig({ baseUrl: gateway, model: 'gpt-6.1-terra', apiFormat: 'openai-responses', supportsThinking: true })) as any
+    expect(terra.thinkingLevelMap?.off).toBe('none')
+    expect(terra.cost.output).toBe(5)
+  })
+
   it("apiFormat='openai-responses' 与 'anthropic' 各走各的协议，互不影响（三分支互斥）", () => {
     const responsesModel = buildModelFromConfig(baseConfig({ model: 'gpt-responses-test-3', apiFormat: 'openai-responses' }))
     const anthropicModel = buildModelFromConfig(baseConfig({ model: 'claude-test-3', apiFormat: 'anthropic' }))
@@ -114,6 +126,17 @@ describe('buildModelFromConfig — 默认 openai completions 路径不受 openai
       supportsStrictMode: false,
       supportsDeveloperRole: false
     })
+  })
+
+  // 2026-12-08 升 Pi 1.8.0 实撞：groq 目录里没有不带思考的模型了，模板变成 gpt-oss-120b，
+  // 它的"思考关不掉"档位表、65536 输出上限和单价被带给所有自定义端点。
+  it('模板只借协议形状：Pi 目录里没有的模型，不带模板的档位表、输出上限和单价', () => {
+    const model = buildModelFromConfig(baseConfig({
+      baseUrl: 'https://gateway.example.com/v1', model: 'mystery-gateway-v3', supportsThinking: true
+    })) as any
+    expect(model.thinkingLevelMap).toBeUndefined()
+    expect(model.maxTokens).toBe(131072)
+    expect(model.cost).toEqual({ input: 0.05, output: 0.08, cacheRead: 0, cacheWrite: 0 })
   })
 })
 
@@ -284,7 +307,7 @@ describe('buildModelFromConfig — Pi 认识的 provider id 一律直接认', ()
 
 describe('buildModelFromConfig — 自定义端点的双证据认领', () => {
   const goConfig = (overrides: Partial<ModelConfig> = {}): ModelConfig => ({
-    provider: 'custom', baseUrl: 'https://opencode.ai/zen/go/v1', apiKey: 'sk-zen', model: 'grok-4.6', ...overrides
+    provider: 'custom', baseUrl: 'https://opencode.ai/zen/go/v1', apiKey: 'sk-zen', model: 'grok-4.7', ...overrides
   })
 
   it('官方地址 + 官方模型名 → 认领 Pi 条目，拿到猜不出来的元数据（协议 + off:null）', () => {
@@ -292,6 +315,8 @@ describe('buildModelFromConfig — 自定义端点的双证据认领', () => {
     expect(model.provider).toBe('opencode-go')
     expect(model.api).toBe('openai-responses')          // 合成条目只会给 openai-completions
     expect(model.thinkingLevelMap?.off).toBeNull()      // "这个模型不能关思考"——1210 的机器可读版
+    // 存的是 Pi 1.3 之前的旧官方地址；认领后请求走 Pi 现在按协议分的官方地址
+    expect(model.baseUrl).toBe('https://opencode.ai/inference/go/openai/v1')
   })
 
   it('同域不同路径不能认错家：/zen/v1 是 opencode，/zen/go/v1 才是 opencode-go', () => {
@@ -398,5 +423,50 @@ describe('OpenCode 网关（Zen / Go）必须带 x-opencode-session', () => {
     const { seen, streamFn } = recordingStream()
     streamFn(model, {}, { sessionId: 'conv-123' })
     expect(seen[0].headers).toBeUndefined()
+  })
+})
+
+describe('Pi 1.5 目录：新模型经我们的配置路径能解析到真条目', () => {
+  it.each([
+    ['anthropic', 'claude-sonnet-5-5', 'anthropic-messages'],
+    ['anthropic', 'claude-haiku-5-5', 'anthropic-messages'],
+    ['openai', 'gpt-6.1-terra', 'openai-responses'],
+    ['minimax', 'MiniMax-M3.1-Flash', 'anthropic-messages']
+  ])('%s / %s', (provider, model, api) => {
+    const resolved = buildModelFromConfig({ provider, baseUrl: '', apiKey: 'sk-test', model } as ModelConfig)
+    expect(resolved.id).toBe(model)
+    expect(resolved.provider).toBe(provider)
+    expect(resolved.api).toBe(api)
+    expect(resolved.contextWindow).toBeGreaterThan(200_000)
+  })
+})
+
+/**
+ * Pi 1.4 只在带 sessionId 的 Models 请求里补 x-opencode-session；标题、记忆抽取、测试连接这些走
+ * completeSimple、没有会话 id 的出口仍靠 model.headers 里的兜底值。这里真的发一次请求（假 fetch），
+ * 看头有没有上线——Pi 升级把 model.headers 的合并改掉的话，这里先红。
+ */
+describe('x-opencode-session 真的出现在请求头里（completeSimple，无会话 id）', () => {
+  const opencodeGo = piGetModels('opencode-go' as any) as any[]
+  const apis = Array.from(new Set(opencodeGo.map((model) => model.api as string)))
+
+  it.each(apis)('%s', async (api) => {
+    const entry = opencodeGo.find((model) => model.api === api)
+    const model = buildModelFromConfig({ provider: 'opencode-go', baseUrl: '', apiKey: 'sk-test', model: entry.id } as ModelConfig)
+    let sent: Headers | undefined
+    const fetch = (async (_input: unknown, init?: RequestInit) => {
+      sent = new Headers(init?.headers)
+      return new Response('{}', { status: 400 })
+    }) as typeof globalThis.fetch
+    // The Google adapter refuses a custom fetch; its SDK uses the global one
+    const viaGlobal = api === 'google-generative-ai'
+    const originalFetch = globalThis.fetch
+    if (viaGlobal) globalThis.fetch = fetch
+    try {
+      await piCompleteSimple(model, { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] } as any, { apiKey: 'sk-test', maxRetries: 0, ...(viaGlobal ? {} : { fetch }) } as any)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+    expect(sent?.get('x-opencode-session')).toMatch(/^[0-9a-f-]{36}$/)
   })
 })

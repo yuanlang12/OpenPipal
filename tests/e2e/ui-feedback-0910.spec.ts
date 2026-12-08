@@ -62,7 +62,7 @@ window.api = {
 async function boot(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.waitForSelector('textarea', { timeout: 10000 })
 }
 
@@ -120,7 +120,15 @@ test('我的 Pal 页：分组叫「OpenPipal 官方」，「试一下」悬停�
   await expect(page.getByTestId('agents-filters')).toHaveCount(0)   // 顶部没有筛选片
   await expect(page.getByTestId('agents-builtin').getByText('内置', { exact: true })).toHaveCount(0)   // 行上不打"内置"徽标
   const rows = page.locator('[data-testid="agent-row"]')
-  const opacityOf = (i: number) => rows.nth(i).getByTestId('agent-try').evaluate(el => getComputedStyle(el).opacity)
+  // 「悬停才出现」看的是最终显不显示：现在一行的动作（复制 / 删除 / 试一下）是整组一起藏、一起出，
+  // 透明度挂在包着它们的那一层上，所以从按钮往上乘到这一行为止
+  const opacityOf = (i: number) => rows.nth(i).getByTestId('agent-try').evaluate(el => {
+    let value = 1
+    for (let node: Element | null = el; node && !node.matches('[data-testid="agent-row"]'); node = node.parentElement) {
+      value *= Number(getComputedStyle(node).opacity)
+    }
+    return String(value)
+  })
   expect(await opacityOf(0)).toBe('0')
   await rows.nth(1).hover()
   await expect.poll(() => opacityOf(1)).toBe('1')

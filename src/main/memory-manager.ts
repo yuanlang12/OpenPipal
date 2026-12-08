@@ -93,7 +93,8 @@ export interface OutputHistoryEntry {
   size: number
   updatedAt: number
   ext: string
-  scope: 'global' | 'agent'
+  /** team = 团队共享文件夹里的成果（由 team-store 的 listTeamDeliverables 提供，workspaceName 是团队名） */
+  scope: 'global' | 'agent' | 'team'
   workspaceId?: string
   workspaceName?: string
   /** 落在 outputs/<conversationId>/ 里的模型产物带上归属会话；根下的历史文件没有 */

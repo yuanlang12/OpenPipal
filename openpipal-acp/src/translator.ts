@@ -9,9 +9,14 @@
  * - OpenPipal 特色（artifact/visualizer 等 ACP 没原生支持的）双轨发送：
  *   1. _meta.openpipal.io/<feature> 完整结构（懂的 client 可定制渲染）
  *   2. markdown 兜底文本（agent_message_chunk）确保普通 client 也能看到
+ * - AI 做出来的东西（artifact、可视化、交付文件）内容本身用标准的内嵌资源块随消息带上：
+ *   _meta 按协议客户端不该去解读，只靠它外部应用拿不到东西；客户端将来可能在云上，
+ *   也不能指望它按本机路径去读。单个超过 MAX_INLINE_FILE_BYTES 的只给链接。
  */
 
 import { randomUUID } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
+import { MAX_INLINE_FILE_BYTES, formatBytes } from './prompt-content.js'
 
 export type AcpProtocolVersion = 1 | 2
 export type SessionUpdateEmitter = (update: Record<string, unknown>) => Promise<void>
@@ -50,6 +55,8 @@ export interface OpenPipalEvent {
   visualizer?: { id: string; type: 'html' | 'svg' | 'chart'; title: string; content: string; height?: number }
   // artifact 事件
   artifact?: { id: string; type: string; title: string; content: string; language?: string }
+  /** tool_end：AI 交付的文件（桌面端 acp-attachments.ts 读好的；没有 data 就是没带上，原因看 omitted） */
+  file?: DeliveredFile
   // artifact_delta / visualizer_delta
   id?: string
   title?: string
@@ -80,6 +87,24 @@ export interface OpenPipalEvent {
   }
 
   conversationId?: string
+}
+
+export interface DeliveredFile {
+  name: string
+  path?: string
+  sizeBytes?: number
+  mimeType?: string
+  data?: string
+  omitted?: 'too-large' | 'unavailable' | 'blocked'
+}
+
+/** 能当文字内容带出去的 artifact 类型；问卷、待办、画板、设计系统指针这类不是交付物 */
+const ARTIFACT_MIME: Record<string, string> = {
+  html: 'text/html',
+  markdown: 'text/markdown',
+  document: 'text/markdown',
+  svg: 'image/svg+xml',
+  code: 'text/plain',
 }
 
 interface TrackedToolCall {
@@ -165,7 +190,10 @@ export class EventTranslator {
       case 'tool_end': {
         const key = this.resolveToolKey(evt.toolCallId)
         const tracked = key === null ? undefined : this.toolCalls.get(key)
-        if (!tracked || key === null) break
+        if (!tracked || key === null) {
+          if (evt.file) await this.emitFile(evt.file)
+          break
+        }
 
         const content: any[] = []
         if (evt.searchResults) {
@@ -208,6 +236,8 @@ export class EventTranslator {
           ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
         } as any)
 
+        if (evt.file) await this.emitFile(evt.file)
+
         this.toolCalls.delete(key)
         if (this.currentToolKey === key) {
           // 还开着的调用里取最后一个当"当前"，没有就置空
@@ -238,6 +268,11 @@ export class EventTranslator {
               text: `\n\n📎 **Artifact: ${evt.artifact.title}** (${evt.artifact.type}, id: \`${evt.artifact.id}\`)\n\n*OpenPipal 桌面端侧栏可查看完整预览。*\n\n`,
             },
           })
+          await this.emitTextResource(
+            `openpipal://artifact/${encodeURIComponent(evt.artifact.id)}`,
+            ARTIFACT_MIME[evt.artifact.type],
+            evt.artifact.content,
+          )
         }
         break
 
@@ -251,6 +286,11 @@ export class EventTranslator {
               text: `\n\n📊 **Visualizer: ${evt.visualizer.title}** (${evt.visualizer.type})\n\n*OpenPipal 桌面端侧栏可查看完整可视化。*\n\n`,
             },
           })
+          await this.emitTextResource(
+            `openpipal://visualizer/${encodeURIComponent(evt.visualizer.id)}`,
+            evt.visualizer.type === 'svg' ? 'image/svg+xml' : 'text/html',
+            evt.visualizer.content,
+          )
         }
         break
 
@@ -406,6 +446,44 @@ export class EventTranslator {
   private resolveToolKey(toolCallId: string | undefined): string | null {
     if (toolCallId && this.toolCalls.has(toolCallId)) return toolCallId
     return this.currentToolKey
+  }
+
+  private async emitContent(content: Record<string, unknown>): Promise<void> {
+    await this.emitMessageChunk('agent_message_chunk', this.agentMessageId, {
+      sessionUpdate: 'agent_message_chunk',
+      content,
+    })
+  }
+
+  /** 文字类产物：类型认得、有内容、不超上限才带 */
+  private async emitTextResource(uri: string, mimeType: string | undefined, text: string | undefined): Promise<void> {
+    if (!mimeType || !text || Buffer.byteLength(text) > MAX_INLINE_FILE_BYTES) return
+    await this.emitContent({ type: 'resource', resource: { uri, mimeType, text } })
+  }
+
+  private async emitFile(file: DeliveredFile): Promise<void> {
+    const size = file.sizeBytes !== undefined ? `（${formatBytes(file.sizeBytes)}）` : ''
+    const mimeType = file.mimeType ? { mimeType: file.mimeType } : {}
+    if (file.data !== undefined && file.path) {
+      await this.emitText(`\n\n📎 **${file.name}**${size}\n\n`)
+      await this.emitContent({ type: 'resource', resource: { uri: pathToFileURL(file.path).href, ...mimeType, blob: file.data } })
+      return
+    }
+    if (file.omitted === 'too-large' && file.path) {
+      await this.emitText(
+        `\n\n📎 **${file.name}**${size}：超过 ${formatBytes(MAX_INLINE_FILE_BYTES)}，没有随消息发送。文件在用户电脑上：\`${file.path}\`\n\n`,
+      )
+      await this.emitContent({
+        type: 'resource_link',
+        uri: pathToFileURL(file.path).href,
+        name: file.name,
+        ...mimeType,
+        ...(file.sizeBytes !== undefined ? { size: file.sizeBytes } : {}),
+      })
+      return
+    }
+    const why = file.omitted === 'blocked' ? '它在受保护的位置' : '这台电脑上找不到这个文件'
+    await this.emitText(`\n\n📎 **${file.name}**：没有随消息发送（${why}）。\n\n`)
   }
 
   private async emitText(text: string): Promise<void> {

@@ -14,7 +14,7 @@
 export interface ConversationGoal {
   /** 用户输入的目标文本 */
   text: string
-  /** 最大允许的 continuation 轮次,默认 8(对齐 Claude Code Stop hook BLOCK_CAP) */
+  /** 没达成时最多自己接着做几次。停下来的规矩只有这一条(定目标时取 conversation-goal.ts 的 GOAL_MAX_TURNS) */
   maxTurns: number
   /** 已经触发 continuation 的轮次 */
   turnsUsed: number
@@ -22,7 +22,7 @@ export interface ConversationGoal {
    * - active:  正在追逐目标
    * - paused:  用户暂停(预留)
    * - done:    GoalChecker 判定完成
-   * - exceeded: 达到 maxTurns 强停
+   * - exceeded: 接着做满 maxTurns 次还没达成,先停了
    */
   status: 'active' | 'paused' | 'done' | 'exceeded'
   /** 上次评估结果,供 UI 显示 */
@@ -32,8 +32,8 @@ export interface ConversationGoal {
     timestamp: number
     fallback?: boolean
   }
-  /** 连续判 false 的次数,用于防 GoalChecker 永远拒判的二级保险 */
-  consecutiveBlocks: number
+  /** 不再追的那一刻(达成 / 到上限停了)。界面据此把结果摆到主人发下一句话为止——lastCheck 的时间不够用:到上限那次停下来之前并没有新的检查 */
+  endedAt?: number
   createdAt: number
 }
 
@@ -58,8 +58,8 @@ export type GoalCheckerLLM = (params: {
 
 export interface GoalCheckerOptions {
   goal: ConversationGoal
-  /** 用于判定的对话历史(P2 接入时由 agent loop 提供最近 N 条) */
-  recentMessages: Array<{ role: string; content: string }>
+  /** 用于判定的对话历史(由 agent loop 提供)；maxChars 见 compactTranscript */
+  recentMessages: Array<{ role: string; content: string; maxChars?: number }>
   /** LLM 调用函数 */
   llm: GoalCheckerLLM
   signal?: AbortSignal
@@ -190,34 +190,26 @@ export function parseCheckerResponse(text: string): GoalCheckResult {
 /**
  * 把消息历史压成 GoalChecker 容易消化的纯文本。
  * 不调 LLM 做摘要(P1 阶段简单截断够用),后续若 transcript 过长可在此扩展。
+ * 自带 maxChars 的消息按它自己的上限截，而且不受最近 N 条的窗口限制(按原顺序留着)——
+ * 调用方用它把"必须让判定器看全"的证据点出来(团队验收卡关:成员交回的报告、组长最后的回复)。
  */
 export function compactTranscript(
-  messages: Array<{ role: string; content: string }>,
+  messages: Array<{ role: string; content: string; maxChars?: number }>,
   opts?: { maxMessages?: number; maxCharsPerMessage?: number }
 ): string {
   const maxMessages = opts?.maxMessages ?? 20
   const maxCharsPerMessage = opts?.maxCharsPerMessage ?? 800
-  const recent = messages.slice(-maxMessages)
+  const windowStart = messages.length - maxMessages
+  const recent = messages.filter((m, index) => index >= windowStart || m.maxChars !== undefined)
   return recent
     .map((m) => {
-      const content = m.content.length > maxCharsPerMessage
-        ? m.content.slice(0, maxCharsPerMessage) + '...[truncated]'
+      const limit = m.maxChars ?? maxCharsPerMessage
+      const content = m.content.length > limit
+        ? m.content.slice(0, limit) + '...[truncated]'
         : m.content
       return `[${m.role}] ${content}`
     })
     .join('\n\n')
-}
-
-/** 工厂函数:用户敲 `/goal <text>` 时调用,产生一个全新的 active goal */
-export function createGoal(text: string, opts?: { maxTurns?: number }): ConversationGoal {
-  return {
-    text: text.trim(),
-    maxTurns: opts?.maxTurns ?? 8,
-    turnsUsed: 0,
-    status: 'active',
-    consecutiveBlocks: 0,
-    createdAt: Date.now()
-  }
 }
 
 /**

@@ -1,6 +1,6 @@
 ---
 name: three-d-object
-description: 3D 物体交付物的说明书——裸 HTML（非 DC）骨架、钉死版本 + SRI 的 three importmap、three-d-stage 舞台的三个属性与两个方法、导出 OBJ+MTL / GLB 的命名纪律、以及一整节"不知道就会踩、踩了不报错"的约束。判据：taskType=3D 物体，或用户要 3D 模型 / 三维物件 / 能转能下载的产品渲染图时必读，写第一行之前读完。这条路不产出 .dc.html，dc-authoring 的模板语法一条都不适用（只沿用它的术语与字体口径）。需要联网：three.js 从 CDN 加载。
+description: 3D 物体交付物的说明书：裸 HTML（非 DC）骨架、three importmap、three-d-stage 舞台、导出 OBJ+MTL / GLB、踩了不报错的约束。判据：taskType=3D 物体，或用户要 3D 模型 / 三维物件 / 能转能下载的产品渲染图时必读，写第一行之前读完。这条路不产出 .dc.html；需要联网（three.js 从 CDN 加载）。
 ---
 
 # 3D 物体（three.js 建模 · three-d-stage 舞台）

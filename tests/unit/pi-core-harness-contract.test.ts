@@ -3,8 +3,8 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { isPiCoreNodeVersionSupported } from '../../src/main/agent-runtime/pi-core-compatibility'
 
-describe('pi-core 0.84.1 Agent public contract in Electron', () => {
-  it('runs Agent offline and fails closed if the unimplemented Harness is selected', () => {
+describe('pi-core Agent public contract in Electron', () => {
+  it('runs Agent offline inside Electron', () => {
     const electron = path.resolve(
       'node_modules/.bin',
       process.platform === 'win32' ? 'electron.cmd' : 'electron'
@@ -32,11 +32,6 @@ describe('pi-core 0.84.1 Agent public contract in Electron', () => {
       isStreamingDuringAgentEnd: true,
       promptPendingDuringAgentEnd: true,
       waitForIdlePendingDuringAgentEnd: true
-    })
-    expect(result.harnessPromptError).toEqual({
-      name: 'HarnessNotImplemented',
-      operation: 'prompt',
-      message: 'AgentHarness.prompt is not implemented yet'
     })
   })
 })

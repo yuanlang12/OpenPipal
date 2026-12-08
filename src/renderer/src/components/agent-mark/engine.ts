@@ -49,6 +49,12 @@ export interface MarkClock {
   since: number
   /** 身体轮廓；不给 = 圆角方 */
   shape?: MarkShape
+  /**
+   * 待机时不呼吸，只眨眼。小头像（侧栏 16px）用：±1.4% 的呼吸在这个尺寸上不到 0.3 个像素，眼睛看不出来，
+   * 却要为它每一帧都重画——2026-11-18 实测一个待机头像让整个窗口常年占 1.7% CPU + 2.2% GPU。
+   * 大头像（欢迎页、捏头像）不设它，呼吸照旧。
+   */
+  calm?: boolean
 }
 
 export interface MarkFrame {
@@ -93,6 +99,8 @@ export function neutralBody(shape: MarkShape = 'square'): string {
 const DOT_RADIUS = 7.5
 const DOT_X = 19
 const MORPH = 0.24
+const BLINK_EVERY = 5.4
+const BLINK_LASTS = 0.17
 
 /** 思考态三点的行波：每颗点错开 0.17s，看起来像从左扫到右。 */
 const dotBump = (t: number, index: number): number => {
@@ -116,11 +124,13 @@ export function sample(t: number, clock: MarkClock): MarkFrame {
   switch (clock.state) {
     case 'idle':
     case 'doze': {
-      f.scaleY = 1 + Math.sin((t / 2.2) * TAU) * 0.014
-      f.scaleX = 1 - Math.sin((t / 2.2) * TAU) * 0.01
+      if (!clock.calm) {
+        f.scaleY = 1 + Math.sin((t / 2.2) * TAU) * 0.014
+        f.scaleX = 1 - Math.sin((t / 2.2) * TAU) * 0.01
+      }
       if (clock.state === 'idle') {
         // 5.4s 一次、170ms 完成的眨眼：闭得快、睁得慢，才不像机械开关
-        const ph = (t % 5.4) / 0.17
+        const ph = (t % BLINK_EVERY) / BLINK_LASTS
         if (ph <= 1) f.eyeSquash = ph < 0.45 ? 1 - (ph / 0.45) * 0.94 : 0.06 + ((ph - 0.45) / 0.55) * 0.94
       }
       break
@@ -167,6 +177,22 @@ export function sample(t: number, clock: MarkClock): MarkFrame {
       break
   }
   return f
+}
+
+/**
+ * 从 t 这一刻起，画面要到什么时候才会再变（秒，和 t 同一基准）。
+ * 返回 t 本身 = 现在就在动，下一帧还得画；返回 Infinity = 不会再动了（直到状态被改）。
+ *
+ * 也是时间的纯函数，和 sample 配套：调用方据此在两次变化之间停掉每帧回调，到点再醒——
+ * 画出来的每一帧仍然只由 sample(t) 决定，停与不停看不出区别。
+ */
+export function nextMotionAt(t: number, clock: MarkClock): number {
+  if (t - clock.since < MORPH) return t            // 切表情的过渡还没走完
+  if (!clock.calm) return t                        // 会呼吸的一直在动
+  if (clock.state === 'doze') return Infinity
+  if (clock.state !== 'idle') return t             // 思考 / 生成 / 瞬时情绪：一直在动
+  const phase = t % BLINK_EVERY
+  return phase <= BLINK_LASTS ? t : t - phase + BLINK_EVERY
 }
 
 /** 静止帧：捏头像的小格子、列表里的后台 Agent 用这个，不挂 rAF。 */

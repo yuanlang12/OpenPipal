@@ -194,7 +194,7 @@ export function useSkillMentions(opts: {
           data-kind={s.kind}
           onMouseDown={e => { e.preventDefault(); insertSkill(s.name) }}
           onMouseEnter={() => setActiveIndex(i)}
-          className={`w-full text-left px-3.5 py-2.5 text-[13px] flex items-center gap-2.5 transition-colors ${
+          className={`w-full text-left px-3.5 py-2.5 text-sw-base flex items-center gap-2.5 transition-colors ${
             i === activeIndex
               ? 'bg-brand-50 dark:bg-brand-900/20 text-brand-600 dark:text-brand-300'
               : 'text-surface-600'
@@ -204,7 +204,7 @@ export function useSkillMentions(opts: {
             ? <Target className="w-3.5 h-3.5 shrink-0" />
             : <Zap className="w-3.5 h-3.5 shrink-0" />}
           <span className="shrink-0 max-w-[55%] truncate font-medium">{SKILL_TRIGGER}{s.name}</span>
-          {s.description && <span className="truncate text-[11px] text-surface-400">{s.description}</span>}
+          {s.description && <span className="truncate text-sw-xs text-surface-400">{s.description}</span>}
         </button>
       ))}
     </div>

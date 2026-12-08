@@ -7,6 +7,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Plus, Clock, Play, Pause, Edit2, Trash2, CheckCircle, AlertCircle, Moon, Zap } from 'lucide-react'
+import { Button, EmptyState, IconButton, Page } from './ui'
 import type { Task } from '../types'
 import { useTaskStore } from '../stores/taskStore'
 import { useAgentStore } from '../stores/agentStore'
@@ -58,9 +59,9 @@ export function taskTriggerLabel(task: Task, t: TFunction, locale: string): stri
 function statusBadge(task: Task, t: TFunction): JSX.Element | null {
   if (!task.lastResult) return null
   if (task.lastResult.status === 'success') {
-    return <CheckCircle role="img" aria-label={t('tasks.status.success')} className="w-3 h-3 text-green-500" />
+    return <CheckCircle role="img" aria-label={t('tasks.status.success')} className="h-3.5 w-3.5 shrink-0 text-success" />
   }
-  return <AlertCircle role="img" aria-label={t('tasks.status.error')} className="w-3 h-3 text-red-400" />
+  return <AlertCircle role="img" aria-label={t('tasks.status.error')} className="h-3.5 w-3.5 shrink-0 text-danger" />
 }
 
 export function TasksPanel() {
@@ -143,62 +144,48 @@ export function TasksPanel() {
   }
 
   return (
-    <div className="h-full flex flex-col bg-surface-0 dark:bg-surface-50">
-      {/* 头部 */}
-      <div className="shrink-0 flex items-center gap-2 px-5 py-4 border-b border-surface-100">
-        <Clock className="w-5 h-5 text-brand-500" />
-        <h1 className="flex-1 text-[16px] font-semibold text-surface-700">{translate('tasks.title')}</h1>
-        <button
-          onClick={() => setShowCreate(true)}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-md bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5" /> {translate('tasks.actions.create')}
-        </button>
-      </div>
-
-      {/* 列表 */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-5">
+    <>
+      <Page
+        className="[&_.op-page-header]:flex-wrap"
+        title={translate('tasks.title')}
+        subtitle={translate('tasks.subtitle')}
+        actions={(
+          <Button variant="primary" icon={<Plus />} onClick={() => setShowCreate(true)}>
+            {translate('tasks.actions.create')}
+          </Button>
+        )}
+      >
         {loading ? (
-          <div className="text-center py-20 text-[13px] text-surface-400">{translate('tasks.loading')}</div>
+          <p className="py-16 text-center text-sw-base text-ink-tertiary">{translate('tasks.loading')}</p>
         ) : tasks.length === 0 ? (
-          <div className="text-center py-20">
-            <Clock className="w-12 h-12 mx-auto text-surface-200 mb-3" />
-            <p className="text-[13px] text-surface-400 mb-4">{translate('tasks.empty.title')}</p>
-            <button
-              onClick={() => setShowCreate(true)}
-              className="px-4 py-2 text-[12px] rounded-md bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors"
-            >
-              {translate('tasks.empty.action')}
-            </button>
-          </div>
+          <EmptyState
+            icon={<Clock />}
+            title={translate('tasks.empty.title')}
+            action={<Button onClick={() => setShowCreate(true)}>{translate('tasks.empty.action')}</Button>}
+          />
         ) : (
-          <div className="space-y-2">
+          <ul className="op-card divide-y divide-border overflow-hidden">
             {tasks.map(t => (
-              <div key={t.id}>
-              <div
-                className="group flex items-center gap-3 p-3 rounded-lg border border-surface-100 hover:border-brand-200 dark:hover:border-brand-700 transition-colors"
-              >
-                <button
+              <li key={t.id}>
+              <div className="group flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--sw-list-hover)]">
+                <IconButton
+                  icon={t.enabled ? <Play className="fill-current" /> : <Pause className="fill-current" />}
+                  label={t.enabled ? translate('tasks.actions.pause') : translate('tasks.actions.enable')}
+                  active={t.enabled}
                   onClick={() => toggleTask(t.id, !t.enabled)}
-                  className={`shrink-0 p-1.5 rounded-full transition-colors ${
-                    t.enabled
-                      ? 'bg-brand-50 dark:bg-brand-900/20 text-brand-500 hover:bg-brand-100'
-                      : 'bg-surface-100 text-surface-400 hover:bg-surface-200'
-                  }`}
-                  title={t.enabled ? translate('tasks.actions.pause') : translate('tasks.actions.enable')}
-                  aria-pressed={t.enabled}
-                >
-                  {t.enabled ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5 fill-current" />}
-                </button>
+                  className={t.enabled ? 'text-ink-primary' : ''}
+                />
 
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <p className="text-[13px] font-medium text-surface-700 truncate">
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-2">
+                    {/* 名字最多两行：挂靠 400 宽时右边要给悬停按钮留位置，一行只放得下四五个字 */}
+                    <p className={`min-w-0 line-clamp-2 break-words text-sw-base font-medium ${t.enabled ? 'text-ink-primary' : 'text-ink-secondary'}`} title={t.name}>
                       {t.name}
                     </p>
                     {statusBadge(t, translate)}
                     {t.silentLog && t.silentLog.length > 0 && (
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation()
                           setExpandedLogId(prev => prev === t.id ? null : t.id)
@@ -209,23 +196,20 @@ export function TasksPanel() {
                             ? translate('tasks.silent.collapse')
                             : translate('tasks.silent.viewHistory'),
                         })}
-                        className={`inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-full transition-colors ${
-                          expandedLogId === t.id
-                            ? 'bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300'
-                            : 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-500 hover:bg-indigo-100'
-                        }`}
+                        aria-expanded={expandedLogId === t.id}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-info-bg px-1.5 text-sw-xs leading-5 text-info transition-shadow hover:[box-shadow:inset_0_0_0_1px_var(--sw-info)] aria-expanded:[box-shadow:inset_0_0_0_1px_var(--sw-info)] focus-visible:outline-none focus-visible:[box-shadow:var(--op-focus-ring)]"
                       >
-                        <Moon className="w-2.5 h-2.5" /> {t.silentLog.length}
+                        <Moon className="h-3 w-3" /> {t.silentLog.length}
                       </button>
                     )}
                   </div>
-                  <div className="flex items-center gap-x-3 gap-y-0.5 mt-0.5 text-[11px] text-surface-400 flex-wrap">
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sw-sm text-ink-tertiary">
                     <span>{scopeLabel(t)}</span>
-                    <span>•</span>
+                    <span aria-hidden>·</span>
                     <span>{taskTriggerLabel(t, translate, locale)}</span>
                     {t.nextRun && t.enabled && (
                       <>
-                        <span>•</span>
+                        <span aria-hidden>·</span>
                         <span>{translate('tasks.nextRun', {
                           date: formatLocaleDate(t.nextRun, locale, {
                             month: 'short',
@@ -239,71 +223,55 @@ export function TasksPanel() {
                   </div>
                 </div>
 
-                <div className="shrink-0 flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-                  <button
-                    onClick={() => handleTrigger(t.id)}
-                    disabled={!t.enabled || triggeringId === t.id}
-                    className="p-1.5 rounded hover:bg-amber-50 dark:hover:bg-amber-900/20 text-surface-400 hover:text-amber-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-surface-400"
-                    title={!t.enabled
+                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                  <IconButton
+                    size="sm"
+                    icon={<Zap className={triggeringId === t.id ? 'fill-current animate-pulse' : ''} />}
+                    label={!t.enabled
                       ? translate('tasks.actions.disabled')
                       : triggeringId === t.id
                         ? translate('tasks.actions.running')
                         : translate('tasks.actions.runNow')}
-                  >
-                    <Zap className={`w-3.5 h-3.5 ${triggeringId === t.id ? 'fill-current animate-pulse' : ''}`} />
-                  </button>
-                  <button
-                    onClick={() => setEditing(t)}
-                    className="p-1.5 rounded hover:bg-surface-100 text-surface-400 hover:text-brand-500"
-                    title={translate('tasks.actions.edit')}
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
+                    onClick={() => handleTrigger(t.id)}
+                    disabled={!t.enabled || triggeringId === t.id}
+                  />
+                  <IconButton size="sm" icon={<Edit2 />} label={translate('tasks.actions.edit')} onClick={() => setEditing(t)} />
                   {confirmDeleteId === t.id ? (
-                    <button
-                      onClick={() => handleDelete(t.id)}
-                      className="px-2 py-1 rounded bg-red-50 text-red-500 text-[10px] font-medium"
-                    >
+                    <Button size="sm" variant="danger" onClick={() => handleDelete(t.id)}>
                       {translate('tasks.actions.confirmDelete')}
-                    </button>
+                    </Button>
                   ) : (
-                    <button
-                      onClick={() => setConfirmDeleteId(t.id)}
-                      className="p-1.5 rounded hover:bg-surface-100 text-surface-400 hover:text-red-400"
-                      title={translate('tasks.actions.delete')}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <IconButton size="sm" icon={<Trash2 />} label={translate('tasks.actions.delete')} onClick={() => setConfirmDeleteId(t.id)} />
                   )}
                 </div>
               </div>
               {/* 静默审计日志展开面板 */}
               {expandedLogId === t.id && t.silentLog && t.silentLog.length > 0 && (
-                <div className="mt-1 ml-10 border border-indigo-100 dark:border-indigo-900/40 rounded-md bg-indigo-50/40 dark:bg-indigo-900/10 overflow-hidden">
-                  <div className="px-3 py-1.5 text-[10px] text-indigo-600 dark:text-indigo-400 uppercase tracking-wider flex items-start gap-1.5 border-b border-indigo-100 dark:border-indigo-900/40">
-                    <Moon className="w-3 h-3" />
+                <div className="op-enter mb-3 ml-14 mr-4 overflow-hidden rounded-md border border-border bg-surface-secondary">
+                  <div className="flex items-start gap-1.5 border-b border-border px-3 py-1.5 text-sw-xs text-ink-secondary">
+                    <Moon className="mt-0.5 h-3 w-3 shrink-0 text-info" />
                     <span className="min-w-0 break-words">
                       {translate('tasks.silent.header', { count: t.silentLog.length })}
                     </span>
                   </div>
-                  <div className="max-h-48 overflow-y-auto">
+                  <div className="max-h-48 divide-y divide-border overflow-y-auto">
                     {[...t.silentLog].reverse().map((entry, i) => (
-                      <div key={i} className="flex items-start gap-2 px-3 py-1.5 text-[11px] hover:bg-indigo-100/40 dark:hover:bg-indigo-900/20 border-t border-indigo-50 dark:border-indigo-900/20 first:border-t-0">
-                        <span className="shrink-0 font-mono text-indigo-400 dark:text-indigo-500">{formatAuditTime(entry.timestamp)}</span>
+                      <div key={i} className="flex items-start gap-2 px-3 py-1.5 text-sw-xs">
+                        <span className="shrink-0 font-mono text-ink-tertiary">{formatAuditTime(entry.timestamp)}</span>
                         {entry.source && (
-                          <span className="shrink-0 text-indigo-500 dark:text-indigo-400 font-medium">[{entry.source}]</span>
+                          <span className="shrink-0 font-medium text-info">[{entry.source}]</span>
                         )}
-                        <span className="min-w-0 text-surface-600 break-words" title={entry.reason}>{entry.reason}</span>
+                        <span className="min-w-0 break-words text-ink-secondary" title={entry.reason}>{entry.reason}</span>
                       </div>
                     ))}
                   </div>
                 </div>
               )}
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
-      </div>
+      </Page>
 
       {/* 创建/编辑 Modal */}
       {showCreate && (
@@ -322,6 +290,6 @@ export function TasksPanel() {
           onDelete={() => handleDelete(editing.id)}
         />
       )}
-    </div>
+    </>
   )
 }

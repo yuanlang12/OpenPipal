@@ -66,6 +66,25 @@ describe('shared Agent Runtime primitives', () => {
     expect(messages[3]).toMatchObject({ role: 'user' })
   })
 
+  it('gives a reused toolCallId a stable suffix so strict providers accept the replay', () => {
+    // execute_code 直写产物后渲染端补的 create_artifact 卡借用同一个 call id（2026-11-24 实撞 400）
+    const history = [
+      { role: 'user', content: 'make it' },
+      { role: 'tool', content: 'ok', toolName: 'execute_code', toolCallId: 'call_a' },
+      { role: 'tool', content: '已创建: demo', toolName: 'create_artifact', toolCallId: 'call_a' },
+      { role: 'tool', content: 'again', toolName: 'execute_code', toolCallId: 'call_a' },
+      { role: 'tool', content: 'other', toolName: 'read', toolCallId: 'call_b' }
+    ]
+    const callIds = (messages: any[]) => messages.flatMap((m) =>
+      m.role === 'assistant' ? m.content.filter((b: any) => b.type === 'toolCall').map((b: any) => b.id) : [m.toolCallId ?? []]
+    ).flat()
+
+    const first = convertHistoryToPiMessages(history as any) as any[]
+    expect(callIds(first)).toEqual(['call_a', 'call_a', 'call_a-2', 'call_a-2', 'call_a-3', 'call_a-3', 'call_b', 'call_b'])
+    // 每轮回放字节一致（前缀缓存）
+    expect(callIds(convertHistoryToPiMessages(history as any) as any[])).toEqual(callIds(first))
+  })
+
   it('maps product input to Harness text plus public image blocks', () => {
     expect(runtimeInputToPrompt({ text: '', images: ['R0lGODx'] })).toEqual({
       text: '请分析这些图片',

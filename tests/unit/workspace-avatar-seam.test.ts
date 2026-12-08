@@ -14,7 +14,6 @@ const COMPONENTS = 'src/renderer/src/components'
 const PAL_SURFACES: Array<[file: string, component: 'WorkspaceAvatar' | 'ConversationAvatar' | 'AgentAvatar']> = [
   ['Sidebar.tsx', 'ConversationAvatar'],
   ['HistoryPopover.tsx', 'ConversationAvatar'],
-  ['ConversationList.tsx', 'ConversationAvatar'],
   ['AgentSwitcher.tsx', 'AgentAvatar'],
   ['AgentWorkspaceInspector.tsx', 'WorkspaceAvatar'],
   ['ChatPanel.tsx', 'WorkspaceAvatar'],

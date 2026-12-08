@@ -1,4 +1,3 @@
-import type { Entry, JsonlSessionMetadata, Session } from '@earendil-works/pi-agent-core'
 import type { Conversation, ConversationSummary, StoredMessage } from '../conversation-store'
 import { normalizeStoredMessage } from '../conversation-store'
 import { resolveAgentId } from '../../shared/agent-identity'
@@ -11,6 +10,15 @@ import {
   readSessionHeader,
   type OpenPipalProductSnapshot,
 } from './openpipal-session-events'
+import type { SessionEntry, SessionLogMetadata } from './jsonl-v4-session-log'
+
+/** What projection needs from a session log (V4SessionLog; tests adapt Pi's old Session to it). */
+export interface ProjectableSession {
+  getMetadata(): Pick<SessionLogMetadata, 'id' | 'metadata'>
+  /** Entries from the root to the lane's leaf. */
+  branch(lane: string): SessionEntry[]
+  latestOnBranch(lane: string, customType: string): SessionEntry | undefined
+}
 
 export interface ProjectedMessageBranch {
   messages: StoredMessage[]
@@ -18,21 +26,14 @@ export interface ProjectedMessageBranch {
   anchors: string[]
 }
 
-function customEntries(entries: Entry[], customType: string): Entry[] {
-  return entries.filter((entry) => entry.type === 'custom' && entry.customType === customType)
-}
-
-export async function projectMessageBranch(session: Session<JsonlSessionMetadata>): Promise<ProjectedMessageBranch> {
-  const entries = customEntries(
-    await session.findEntriesOnBranch({ order: 'oldestFirst' }),
-    OPENPIPAL_MESSAGE_EVENT
-  )
+export async function projectMessageBranch(session: ProjectableSession): Promise<ProjectedMessageBranch> {
+  const entries = session.branch('main')
+    .filter((entry) => entry.type === 'custom' && entry.customType === OPENPIPAL_MESSAGE_EVENT)
   const messages: StoredMessage[] = []
   const anchors: string[] = []
   const positions = new Map<string, number>()
 
   for (const entry of entries) {
-    if (entry.type !== 'custom') continue
     const event = readMessageEvent(entry.data)
     if (!event) continue
     const message = normalizeStoredMessage(event.message)
@@ -51,31 +52,19 @@ export async function projectMessageBranch(session: Session<JsonlSessionMetadata
   return { messages, anchors }
 }
 
-async function projectProductSnapshot(
-  session: Session<JsonlSessionMetadata>
-): Promise<OpenPipalProductSnapshot | null> {
-  const entries = await session.view('product').findEntriesOnBranch({
-    type: 'custom',
-    customType: OPENPIPAL_PRODUCT_SNAPSHOT,
-    order: 'newestFirst',
-    limit: 1,
-  })
-  const entry = entries[0]
-  return entry?.type === 'custom' ? readProductSnapshot(entry.data) : null
+function projectProductSnapshot(session: ProjectableSession): OpenPipalProductSnapshot | null {
+  const entry = session.latestOnBranch('product', OPENPIPAL_PRODUCT_SNAPSHOT)
+  return entry ? readProductSnapshot(entry.data) : null
 }
 
-export async function projectConversation(
-  session: Session<JsonlSessionMetadata>
-): Promise<Conversation> {
-  const metadata = await session.getMetadata()
+export async function projectConversation(session: ProjectableSession): Promise<Conversation> {
+  const metadata = session.getMetadata()
   const header = readSessionHeader(metadata.metadata)
   if (!header || header.conversationId !== metadata.id) {
     throw new Error(`Session ${metadata.id} is not an OpenPipal JSONL session`)
   }
-  const [{ messages }, product] = await Promise.all([
-    projectMessageBranch(session),
-    projectProductSnapshot(session),
-  ])
+  const { messages } = await projectMessageBranch(session)
+  const product = projectProductSnapshot(session)
   const messageUpdatedAt = messages.reduce((latest, message) => Math.max(latest, message.timestamp), 0)
   const agentId = product ? product.agentId : header.initialAgentId
   // 老的 agentId（模板）并入 Pal 后当 workspaceId 看（读侧派生，不改文件）

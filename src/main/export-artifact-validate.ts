@@ -73,13 +73,17 @@ export interface Mp4ProbeData {
   height: number
   durationSec: number
   frames: number
+  /** 成片里的音频流时长（秒）；没有音频流时不带这个字段 */
+  audioSec?: number
 }
 
 /** mp4 校验文本：分辨率/时长/帧数/文件大小一次给全，模型据此判断这次导出对不对、要不要重试。 */
 export function formatMp4ValidationText(absPath: string, probe: Mp4ProbeData, sizeBytes: number): string {
   // mp4 门槛比文档类更高——几 KB 的"视频"大概率是空画布/坏帧，10KB 内基本不可能是真实短片
   const { label } = describeFileSize(sizeBytes, 10 * 1024)
-  return `已导出 mp4：${absPath}（${probe.width}x${probe.height}，${probe.durationSec.toFixed(1)}s，${probe.frames} 帧，${label}）`
+  // 声音是读成片本身读出来的（不是「本来想混进去」），没有音频流就不提，文本与加声音之前一样
+  const sound = probe.audioSec != null ? `，带声音 ${probe.audioSec.toFixed(1)}s` : ''
+  return `已导出 mp4：${absPath}（${probe.width}x${probe.height}，${probe.durationSec.toFixed(1)}s，${probe.frames} 帧${sound}，${label}）`
 }
 
 export interface PptxProbeData {

@@ -43,11 +43,11 @@ function CsvTable({ text }: { text: string }) {
       return line.split(',')
     })
   }, [text])
-  if (rows.length === 0) return <div className="p-4 text-surface-400 text-sm">{t('shell.workspace.filePreview.emptyTable')}</div>
+  if (rows.length === 0) return <div className="p-4 text-surface-400 text-sw-base">{t('shell.workspace.filePreview.emptyTable')}</div>
   const [head, ...body] = rows
   return (
     <div className="flex-1 overflow-auto p-2">
-      <table className="text-xs border-collapse w-full">
+      <table className="text-sw-sm border-collapse w-full">
         <thead className="sticky top-0 bg-surface-50">
           <tr>
             {head.map((c, i) => (
@@ -66,7 +66,7 @@ function CsvTable({ text }: { text: string }) {
         </tbody>
       </table>
       {rows.length >= 500 && (
-        <div className="text-[11px] text-surface-400 mt-2 px-2">{t('shell.workspace.filePreview.firstRowsOnly', { count: 500 })}</div>
+        <div className="text-sw-xs text-surface-400 mt-2 px-2">{t('shell.workspace.filePreview.firstRowsOnly', { count: 500 })}</div>
       )}
     </div>
   )
@@ -139,32 +139,32 @@ export function FileTab({ filePath }: FileTabProps) {
   return (
     <div className="flex-1 flex flex-col min-h-0">
       <div className="h-8 shrink-0 flex items-center gap-2 px-2.5 border-b border-surface-100 bg-surface-0 dark:bg-surface-50">
-        <span className="text-xs text-surface-600 truncate flex-1" title={filePath}>{fileName}</span>
-        <button onClick={handleReveal} className="h-6 px-1.5 rounded flex items-center gap-1 text-[11px] text-surface-500 hover:bg-surface-100" title={t('shell.workspace.filePreview.revealInFinder')}>
+        <span className="text-sw-sm text-surface-600 truncate flex-1" title={filePath}>{fileName}</span>
+        <button onClick={handleReveal} className="h-6 px-1.5 rounded flex items-center gap-1 text-sw-xs text-surface-500 hover:bg-surface-100" title={t('shell.workspace.filePreview.revealInFinder')}>
           <Folder size={11} /> {t('shell.workspace.filePreview.finder')}
         </button>
-        <button onClick={handleOpen} className="h-6 px-1.5 rounded flex items-center gap-1 text-[11px] text-surface-500 hover:bg-surface-100" title={t('shell.workspace.filePreview.openDefaultTitle')}>
+        <button onClick={handleOpen} className="h-6 px-1.5 rounded flex items-center gap-1 text-sw-xs text-surface-500 hover:bg-surface-100" title={t('shell.workspace.filePreview.openDefaultTitle')}>
           <ExternalLink size={11} /> {t('shell.workspace.filePreview.open')}
         </button>
       </div>
 
       {state.loading && (
-        <div className="flex-1 flex items-center justify-center text-surface-400 text-xs gap-2">
+        <div className="flex-1 flex items-center justify-center text-surface-400 text-sw-sm gap-2">
           <Loader2 size={14} className="animate-spin" /> {t('shell.workspace.filePreview.loading')}
         </div>
       )}
 
       {!state.loading && state.failed && (
-        <div className="flex-1 flex flex-col items-center justify-center text-surface-500 text-xs gap-3 px-6">
+        <div className="flex-1 flex flex-col items-center justify-center text-surface-500 text-sw-sm gap-3 px-6">
           <AlertCircle size={20} className="text-rose-400" />
           <div className="text-center leading-relaxed">
             <div>{localizedError}</div>
             {state.error && state.error !== localizedError && (
-              <div className="mt-1 text-[11px] opacity-70 break-words">{state.error}</div>
+              <div className="mt-1 text-sw-xs opacity-70 break-words">{state.error}</div>
             )}
             <div className="mt-2 opacity-70">{t('shell.workspace.filePreview.openHint')}</div>
           </div>
-          <button onClick={handleOpen} className="px-3 py-1 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 text-xs hover:bg-brand-100 dark:hover:bg-brand-900/50">
+          <button onClick={handleOpen} className="px-3 py-1 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 text-sw-sm hover:bg-brand-100 dark:hover:bg-brand-900/50">
             {t('shell.workspace.filePreview.openDefault')}
           </button>
         </div>
@@ -177,13 +177,13 @@ export function FileTab({ filePath }: FileTabProps) {
       )}
 
       {!state.loading && !state.failed && kind === 'text' && (
-        <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-surface-700 bg-surface-50 whitespace-pre-wrap break-all leading-relaxed">
+        <pre className="flex-1 overflow-auto p-4 text-sw-sm font-mono text-surface-700 bg-surface-50 whitespace-pre-wrap break-all leading-relaxed">
           {state.text}
         </pre>
       )}
 
       {!state.loading && !state.failed && kind === 'json' && (
-        <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-surface-700 bg-surface-50 whitespace-pre-wrap leading-relaxed">
+        <pre className="flex-1 overflow-auto p-4 text-sw-sm font-mono text-surface-700 bg-surface-50 whitespace-pre-wrap leading-relaxed">
           {(() => {
             try { return JSON.stringify(JSON.parse(state.text || ''), null, 2) } catch { return state.text }
           })()}
@@ -213,14 +213,14 @@ export function FileTab({ filePath }: FileTabProps) {
       )}
 
       {!state.loading && kind === 'unsupported' && (
-        <div className="flex-1 flex flex-col items-center justify-center text-surface-500 text-xs gap-3 px-6">
-          <div className="text-surface-400 text-sm">{t('shell.workspace.filePreview.unsupported')}</div>
-          <div className="text-[11px] opacity-80">.{ext} · {fileName}</div>
+        <div className="flex-1 flex flex-col items-center justify-center text-surface-500 text-sw-sm gap-3 px-6">
+          <div className="text-surface-400 text-sw-base">{t('shell.workspace.filePreview.unsupported')}</div>
+          <div className="text-sw-xs opacity-80">.{ext} · {fileName}</div>
           <div className="flex flex-wrap justify-center gap-2">
-            <button onClick={handleReveal} className="px-3 py-1 rounded bg-surface-100 text-surface-700 text-xs hover:bg-surface-200">
+            <button onClick={handleReveal} className="px-3 py-1 rounded bg-surface-100 text-surface-700 text-sw-sm hover:bg-surface-200">
               {t('shell.workspace.filePreview.revealInFinder')}
             </button>
-            <button onClick={handleOpen} className="px-3 py-1 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 text-xs hover:bg-brand-100 dark:hover:bg-brand-900/50">
+            <button onClick={handleOpen} className="px-3 py-1 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 text-sw-sm hover:bg-brand-100 dark:hover:bg-brand-900/50">
               {t('shell.workspace.filePreview.openDefault')}
             </button>
           </div>

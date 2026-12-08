@@ -124,10 +124,6 @@ export function installMainLog(): void {
   console.log(`[Log] 主进程日志落盘: ${LOG_PATH}`)
 }
 
-export function mainLogPath(): string {
-  return LOG_PATH
-}
-
 // 模块求值即安装（index.ts 把本模块列为第一个 import）——比"在某个函数里调一次"更早，
 // 能盖住其它模块顶层代码与启动链路的输出。installMainLog 幂等，重复 import 无副作用。
 // 只在真 Electron 主进程里装：单测 import 本模块只为拿 redactSecrets，不该劫持 console、

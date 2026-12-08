@@ -71,13 +71,24 @@ describe('createTranscriptCollector', () => {
     expect(c.finish()).toBe('第一段\n\n第二段')
   })
 
-  it('包含式去重仍然生效：message_end 的 fallback 全文不再记第二份', () => {
+  it('后一段包含前一段也要留：短开场白不能吞掉最终答案', () => {
     const c = createTranscriptCollector()
-    c.feed({ type: 'text', content: '流式片段' })
+    c.feed({ type: 'text', content: '好的' })
     c.feed({ type: 'text_flush' })
-    c.feed({ type: 'text', content: '流式片段的完整版本' })
+    c.feed({ type: 'tool_end', name: 'read', toolCallId: 'call_9', mcpResult: '（已读 3 行）' })
+    c.feed({ type: 'text', content: '好的，文件看完了，结论是一切正常。' })
+    expect(c.finishTranscript().filter(e => e.kind === 'text').map(e => (e as { content: string }).content))
+      .toEqual(['好的', '好的，文件看完了，结论是一切正常。'])
+  })
+
+  it('逐字相同的段只记一次（断流重连后模型把工具前那句原样重写）', () => {
+    const c = createTranscriptCollector()
+    c.feed({ type: 'text', content: '我先看一下' })
     c.feed({ type: 'text_flush' })
-    expect(c.finish()).toBe('流式片段')
+    c.feed({ type: 'stream_retry' })
+    c.feed({ type: 'text', content: '我先看一下' })
+    c.feed({ type: 'text_flush' })
+    expect(c.finish()).toBe('我先看一下')
   })
 })
 

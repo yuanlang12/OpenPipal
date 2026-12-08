@@ -69,9 +69,13 @@ describe('Conversation Service JSONL product integration', () => {
     }
     expect(await service.appendMessages(fresh.id, [user, oldAssistant])).toBe(true)
     expect(await service.replaceMessages(fresh.id, [user, newAssistant])).toBe(true)
+    // 目标由主进程经 mutateConversationConfig 写（生产同一条路）；updateConversationConfig 是渲染层整份写回的入口，不收主进程自有的键
     expect(await service.updateConversationConfig(fresh.id, {
       workingDir: '/tmp/project',
       acp: { adapter: 'openpipal-acp', client: 'Zed', protocolVersion: 2 },
+    })).toBe(true)
+    expect(await service.mutateConversationConfig(fresh.id, (config) => ({
+      ...config,
       goal: {
         text: '完成首页',
         createdAt: 20,
@@ -80,6 +84,11 @@ describe('Conversation Service JSONL product integration', () => {
         status: 'active',
         consecutiveBlocks: 0,
       },
+    }))).toBe(true)
+    // 渲染层随后整份写回一份不含 goal 的旧配置（切模型 / 开关思考）：目标必须还在
+    expect(await service.updateConversationConfig(fresh.id, {
+      workingDir: '/tmp/project',
+      acp: { adapter: 'openpipal-acp', client: 'Zed', protocolVersion: 2 },
     })).toBe(true)
 
     expect((await service.listConversations()).map((item) => item.id).sort())
@@ -206,5 +215,23 @@ describe('Conversation Service JSONL product integration', () => {
     const warnings = (await secondRestart.getConversation(conversation.id))?.messages
       .filter((message) => message.messageSubtype === 'runtime-interrupted')
     expect(warnings).toHaveLength(1)
+  })
+
+  // 2026-11-17 装机版：列表刷新期间新建的对话被当成"磁盘上没了"忘掉，之后每次写入都返回 false——
+  // 对话一条都存不上，「新建对话」要先存旧会话，于是点了没反应。修前这里 10 轮丢 10 轮。
+  it('a conversation created while the list is refreshing stays writable', async () => {
+    isolatedHome()
+    vi.resetModules()
+    const service = await import('../../src/main/conversation-service')
+    await service.initializeConversationService({ newSessionStorage: 'pi-jsonl-v4' })
+    for (let i = 0; i < 10; i++) await service.createConversation('general', `旧${i}`)
+
+    for (let round = 0; round < 5; round++) {
+      const listing = service.listConversations()
+      const fresh = await service.createConversation('general')
+      await listing
+      expect(await service.appendMessages(fresh.id, [{ id: `u${round}`, role: 'user', content: '你是谁', timestamp: round }])).toBe(true)
+      expect((await service.listConversations()).some((summary) => summary.id === fresh.id)).toBe(true)
+    }
   })
 })

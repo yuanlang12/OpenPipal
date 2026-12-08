@@ -18,7 +18,7 @@ export async function generateTitle(userMessage: string, assistantReply?: string
     const model = getPiModel()
     ensurePiApiKey(model.provider)
     const mc = getEffectiveModelConfig()
-    const tune = auxCompletionTuning(mc, model, 30)
+    const tune = auxCompletionTuning(mc, model, 30, 0.3)
 
     const conversation = assistantReply
       ? `用户: ${userMessage.substring(0, 200)}\n助手: ${assistantReply.substring(0, 200)}`
@@ -34,7 +34,7 @@ export async function generateTitle(userMessage: string, assistantReply?: string
       maxTokens: tune.maxTokens,
       reasoning: tune.reasoning,
       apiKey: mc.apiKey || undefined, // 显式 key 防并发 env 互踩（对齐其余辅助路径）
-      temperature: 0.3,
+      temperature: tune.temperature,
       timeoutMs: 60_000,
       maxRetries: 2,
       onPayload: createModelPayloadAdapter()

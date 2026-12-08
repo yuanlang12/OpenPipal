@@ -4,7 +4,7 @@ import { useWorkspaceStore } from '../stores/workspaceStore'
 import { stripDcSuffix } from '../utils/format'
 import { shouldDismissTodosArtifact } from '../utils/todosArtifactLifecycle'
 import { artifactTabTitleDescriptor } from '../components/workspace/workspaceLabels'
-import { collectDcSiblingArtifactIds, isDcHtml, isSceneSourceArtifact } from '../components/artifacts/dcRuntime'
+import { isSceneSourceArtifact, referencedMaterialIds } from '../components/artifacts/dcRuntime'
 
 /**
  * Artifact ⇄ Workspace 桥接。
@@ -26,16 +26,6 @@ import { collectDcSiblingArtifactIds, isDcHtml, isSceneSourceArtifact } from '..
  * 顺带自动打开 workspace 面板（仅"新内容来临"时，用户手动关闭后不再打扰）。
  * useRef 追踪已处理过的 artifact id，避免重复打开。
  */
-
-/** 会话里被任一 dc 薄壳 from 引用的产物 id —— 它们已经在薄壳里被看见了，不必再各占一个 tab */
-function referencedMaterialIds(artifacts: Artifact[]): Set<string> {
-  const out = new Set<string>()
-  for (const a of artifacts) {
-    if (!(a.type === 'html' || !a.type) || !isDcHtml(a.content || '')) continue
-    for (const id of collectDcSiblingArtifactIds(a.content || '')) out.add(id)
-  }
-  return out
-}
 
 export function useArtifactWorkspaceBridge() {
   const streaming = useArtifactStore(s => s.streamingArtifact)
@@ -96,7 +86,12 @@ export function useArtifactWorkspaceBridge() {
       }
     }
 
-    const visibleArtifacts = artifacts.filter(artifact => !shouldDismissTodosArtifact(artifact))
+    // 问卷（questions，AI 用 questions_v2 发来的一组题）照常开标签页：复杂的对齐要整页填，不挤在输入框上方
+    // （所有者 2026-11-21）。窄窗 / 用户刚关过面板时只登记不弹出，输入框上方有一行入口（NeedsYouDock）。
+    // todos（AI 的计划）不开：它是这一轮「做到哪了」的进度，摆在对话里那一轮的过程最上面（ProcessGroup 的计划块），
+    // 不再另起一个标签页把右边的面板顶出来——长任务里它每更新一次就弹一次，窄窗下还会把对话挤没（2026-11-18 真机截图）。
+    const visibleArtifacts = artifacts.filter(artifact =>
+      !shouldDismissTodosArtifact(artifact) && artifact.type !== 'todos')
     const previousIds = knownArtifactIdsRef.current
     const currentIds = new Set(visibleArtifacts.map(artifact => artifact.id))
     const added = visibleArtifacts.filter(artifact => !previousIds.has(artifact.id))

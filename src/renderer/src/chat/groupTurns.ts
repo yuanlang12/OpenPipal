@@ -11,8 +11,9 @@
  * (说一句 → 调工具 → 再说一句 → 结论),旧规则把它们全部归为 final,完成后与结论
  * 平铺交错,造成台面拥挤。新规则:只有 turn 内**最后一条**纯文本消息是结论(conclusion),
  * 之前的叙述文本并入过程段(与 thinking/tool 按真实顺序合并折叠)。
- * ask_user / permission_request 同理:已被后续用户消息"盖过"或已 approved/denied 的
- * 视为已解决,折进过程;仍 pending 的留在台面上(需要用户处理)。
+ * permission_request 同理:已 approved/denied 的折进过程(留一行记录);还在等的是台面段,
+ * 由输入框上方的「需要你」卡呈现。ask_user 没答的同样在那张卡里;答过的留在台面上当一句普通的话
+ * (2026-11-18 修订,理由见 classifyRaw)。
  *
  * 交付物外置(2026-08 修订):交付物(可视化/MCP App/artifact)是用户点名要看的成品。
  * 它不能折进会自动收起的过程段(focus 下直接看不见 —— 上一版的体验 bug),所以自成一类
@@ -85,13 +86,17 @@ export interface GroupTurnsOptions {
   /** 最后一个 turn 是否正在流式生成中 —— true 时该 turn 完全保留旧分类(全量交错渲染,一个字节不变),
    *  不做"中间叙述归并到过程组"的收敛处理。 */
   streamingLastTurn?: boolean
+  /** 这条权限请求是不是还有人在等(chatStore.inlinePermissionRequests 在册)。给了这个判断后,
+   *  记录里状态还是 pending、却已经没人在等的请求(上次停止 / 重启前没答完的)不再留在台面上要人点,
+   *  折进过程清单留一行「没有处理」。不给时照旧:pending 一律算待处理(纯函数单测、旧调用方)。 */
+  isLivePermission?: (requestId: string) => boolean
 }
 
 type RawTag =
   | 'process'            // thinking / 无交付物标记的 tool
   | 'deliverable'         // 带 visualizerHtml/mcpAppPayload/artifactRef 的 tool —— 常显成品卡
-  | 'ask-final'           // 未解决的 ask_user / permission_request —— 需要用户处理,常显
-  | 'ask-process'         // 已解决的 ask_user / permission_request —— 折进过程
+  | 'ask-final'           // 还没处理的 ask_user / permission_request —— 需要用户处理,恒为台面段
+  | 'ask-process'         // 已有结论(或已经没人在等)的 permission_request —— 折进过程,留一行记录
   | 'fixed-final'         // voice / inject-notice —— 保持现状,常显
   | 'conclusion-candidate' // 纯文本 assistant 消息 —— 只有 turn 内最后一条才是结论
 
@@ -107,7 +112,17 @@ interface RawTurn {
   items: RawItem[]
 }
 
-function classifyRaw(msg: ChatMessage, hasLaterUser: boolean): RawTag {
+/** manage_team 的「组建」结果(工具把 foundedTeam 放进 details.args → toolArgs) */
+export function isTeamFoundedMessage(msg: ChatMessage): boolean {
+  return msg.toolName === 'manage_team' && !!msg.toolArgs?.includes('"foundedTeam"')
+}
+
+/** team_thread 的「开任务」结果(工具把 startedThread 放进 details.args → toolArgs) */
+export function isThreadStartedMessage(msg: ChatMessage): boolean {
+  return msg.toolName === 'team_thread' && !!msg.toolArgs?.includes('"startedThread"')
+}
+
+function classifyRaw(msg: ChatMessage, hasLaterUser: boolean, isLivePermission?: (requestId: string) => boolean): RawTag {
   const kind = getMessageKind(msg)
   if (kind === 'thinking') return 'process'
   if (kind === 'tool') {
@@ -116,14 +131,26 @@ function classifyRaw(msg: ChatMessage, hasLaterUser: boolean): RawTag {
     // 会自动收起的过程组 —— 那样 turn 一结束用户就再也看不到图了。其余过程细节(思考/
     // 搜索结果/截图)仍折叠。
     if (msg.visualizerHtml || (msg as any).mcpAppPayload || (msg as any).mcpAppRef || msg.artifactRef) return 'deliverable'
+    // 普通对话里建好的团队:那张「开始第一条话题」的卡是下一步的入口,折进过程组用户就找不到了
+    if (isTeamFoundedMessage(msg)) return 'deliverable'
+    // 团队主对话里组长开出来的任务:那张卡是进任务的门,同样不能折进过程组
+    if (isThreadStartedMessage(msg)) return 'deliverable'
     return 'process'
   }
   if (kind === 'ask_user') {
-    return hasLaterUser ? 'ask-process' : 'ask-final'
+    // 没答的:需要用户处理(带选项 / 表单的由输入框上方的「需要你」卡呈现,见 chat/needsYou.ts)。
+    // 答过的:**留在台面上当一句普通的话**,不折进过程 —— 它是这一轮 AI 最后说的那句,
+    // 下一条就是用户的回答;把它折起来,对话记录里那句「正式一点」就没头没尾了。
+    // (以前折起来是因为它带着一排还能点的按钮,台面上嫌乱;按钮现在只在卡里,答完就没了。)
+    return hasLaterUser ? 'fixed-final' : 'ask-final'
   }
   if (kind === 'permission_request') {
     const resolved = msg.permissionStatus === 'approved' || msg.permissionStatus === 'denied'
-    return resolved ? 'ask-process' : 'ask-final'
+    if (resolved) return 'ask-process'
+    const requestId = msg.permissionRequest?.requestId
+    // 状态还是 pending,但已经没人在等它了(见 GroupTurnsOptions.isLivePermission)
+    if (isLivePermission && requestId && !isLivePermission(requestId)) return 'ask-process'
+    return 'ask-final'
   }
   if (kind === 'assistant') return 'conclusion-candidate'
   // voice / inject-notice(以及任何未知类型兜底)—— 保持现状,常显
@@ -232,7 +259,8 @@ function finalizeTurn(rt: RawTurn, isActive: boolean): ConversationTurn {
  * - user 消息开启新 turn
  * - thinking / tool(无交付物标记)→ 过程
  * - tool 带 visualizerHtml/mcpAppPayload/artifactRef → 交付物,永远移出 segments 挂轮尾常显
- * - ask_user / permission_request:已解决(后续有 user 回复 / approved·denied)→ 过程;未解决 → 常显
+ * - permission_request:已 approved·denied(或已经没人在等)→ 过程;还在等 → 台面段(画在「需要你」卡里)
+ * - ask_user:没答 → 台面段(带选项 / 表单的画在「需要你」卡里);答过 → 留在台面上当一句普通的话
  * - voice / inject-notice → 保持现状,常显
  * - assistant 纯文本 → 只有 turn 内最后一条是结论(常显),之前的并入过程
  * - task-trigger → 跳过(UI 不渲染)
@@ -266,6 +294,11 @@ export function groupTurns(messages: ChatMessage[], opts: GroupTurnsOptions = {}
     // 纯空白的 assistant 文本整条丢掉 —— 它会占一条 final 段把过程切成两截(见
     // isBlankAssistantMessage)。放在 turn 划分之前,连 items 都不进,后面的分段逻辑不用知道它。
     if (isBlankAssistantMessage(msg)) return
+    // ask_user / questions_v2 的工具痕迹同理:发问这件事由紧跟着的那条消息承载(ask 消息 / 问答卡锚点),
+    // 这条工具消息永远没有内容、也画不出任何东西。留着它,它会被算成「结论后面还有过程步骤」,
+    // 把 AI 发问前说的那句话折进过程清单 —— 用户只看到一张提问的卡,看不到前面那句解释
+    // (2026-11-18 真机实测:两种提问的记录都是 [那句话, 空的工具痕迹, 提问本身])。
+    if (kind === 'tool' && (msg.toolName === 'ask_user' || msg.toolName === 'questions_v2') && !msg.content && !msg.artifactRef) return
 
     if (kind === 'user') {
       if (current) rawTurns.push(current)
@@ -277,7 +310,7 @@ export function groupTurns(messages: ChatMessage[], opts: GroupTurnsOptions = {}
       // 对话开头就是非 user 消息(罕见)— 建 headless turn
       current = { id: msg.id, userMsg: null, items: [] }
     }
-    current.items.push({ msg, tag: classifyRaw(msg, laterHasUser[idx]) })
+    current.items.push({ msg, tag: classifyRaw(msg, laterHasUser[idx], opts.isLivePermission) })
   })
   if (current) rawTurns.push(current)
 

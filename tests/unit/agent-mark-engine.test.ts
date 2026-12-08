@@ -6,7 +6,7 @@ import {
 } from '../../src/renderer/src/components/agent-mark/geometry'
 import { blendExpression, EXPRESSIONS, NEUTRAL } from '../../src/renderer/src/components/agent-mark/expressions'
 import { RINGS, ringPaths } from '../../src/renderer/src/components/agent-mark/rings'
-import { sample, staticFrame, STATE_EXPRESSION, type MarkClock } from '../../src/renderer/src/components/agent-mark/engine'
+import { nextMotionAt, sample, staticFrame, STATE_EXPRESSION, type MarkClock } from '../../src/renderer/src/components/agent-mark/engine'
 
 /**
  * 这份测试钉的是「换实现不许换外观」：中性态必须逐项等于品牌素材包那两个 rect。
@@ -143,6 +143,32 @@ describe('sample 是时间的纯函数', () => {
     expect(sample(0, gen).scale).toBeCloseTo(1, 3)
     expect(sample(2, gen).scale).toBeLessThan(0.7)
     expect(sample(2, gen).ringAlpha).toBeCloseTo(1, 3)
+  })
+
+  it('小头像待机不呼吸、只眨眼；大头像呼吸照旧', () => {
+    const idle = { state: 'idle' as const, prevState: 'idle' as const, expression: null, prevExpression: null, since: -999 }
+    // 2.2 秒一个呼吸周期，四分之一周期（0.55 秒）处幅度最大；这一刻不在眨眼窗口里
+    expect(sample(0.55, idle).scaleY).toBeGreaterThan(1.01)
+    const calm = sample(0.55, { ...idle, calm: true })
+    expect(calm.scaleY).toBe(1)
+    expect(calm.scaleX).toBe(1)
+    // 眨眼不受影响：周期起点后 0.08 秒正闭着
+    expect(sample(5.4 + 0.08, { ...idle, calm: true }).eyeSquash).toBeLessThan(0.2)
+  })
+
+  it('nextMotionAt：待机的小头像只在眨眼那 0.17 秒里要每帧重画，其余时间告诉调用方下次什么时候醒', () => {
+    const calm = { state: 'idle' as const, prevState: 'idle' as const, expression: null, prevExpression: null, since: 0, calm: true }
+    expect(nextMotionAt(5.4 + 0.1, calm)).toBe(5.4 + 0.1)          // 正在眨眼：现在就动
+    expect(nextMotionAt(5.4 + 1, calm)).toBeCloseTo(10.8, 6)       // 两次眨眼之间：下一次眨眼开始时
+    expect(nextMotionAt(0.1, { ...calm, since: 0 })).toBe(0.1)     // 切表情的过渡没走完：现在就动
+    expect(nextMotionAt(7, { ...calm, calm: false })).toBe(7)      // 会呼吸的：一直在动
+    expect(nextMotionAt(7, { ...calm, state: 'doze' })).toBe(Infinity)
+    expect(nextMotionAt(7, { ...calm, state: 'thinking' })).toBe(7)
+    expect(nextMotionAt(7, { ...calm, state: 'generating' })).toBe(7)
+    // 停掉的这段时间里画面确实不变（否则「停」就会被看出来）
+    const a = sample(5.4 + 1, calm)
+    const b = sample(5.4 + 4, calm)
+    expect({ ...a, t: 0 }).toEqual({ ...b, t: 0 })
   })
 
   it('静止帧不带任何动效', () => {

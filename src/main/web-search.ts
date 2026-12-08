@@ -17,12 +17,32 @@ export type SearchOutcome =
   | { ok: false; reason: 'no_key' | 'request_failed' | 'http_error' | 'bad_response'; detail: string }
 
 /** 单次 Tavily 检索。key 由调用方给——生效配置或设置页正在测试的临时值。 */
-function runTavilySearch(apiKey: string, query: string, maxResults: number): Promise<SearchOutcome> {
-  return new Promise((resolve) => {
+function runTavilySearch(apiKey: string, query: string, maxResults: number, signal?: AbortSignal): Promise<SearchOutcome> {
+  return new Promise((settle) => {
+    if (signal?.aborted) {
+      settle({ ok: false, reason: 'request_failed', detail: '已停止' })
+      return
+    }
+    // 对端不回包时请求会一直挂着，这一轮对话就停在"搜索中"。到点主动断开。
+    const timer = setTimeout(() => {
+      request.abort()
+      resolve({ ok: false, reason: 'request_failed', detail: '搜索超时（20 秒无响应）' })
+    }, 20_000)
+    // 用户点了停止：立刻断开，不让这一轮再挂满 20 秒
+    const onAbort = (): void => {
+      request.abort()
+      resolve({ ok: false, reason: 'request_failed', detail: '已停止' })
+    }
+    const resolve = (outcome: SearchOutcome): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      settle(outcome)
+    }
     const request = net.request({
       url: 'https://api.tavily.com/search',
       method: 'POST'
     })
+    signal?.addEventListener('abort', onAbort, { once: true })
     request.setHeader('Content-Type', 'application/json')
 
     const body = JSON.stringify({
@@ -70,14 +90,14 @@ function runTavilySearch(apiKey: string, query: string, maxResults: number): Pro
   })
 }
 
-export async function webSearch(query: string, maxResults = 5): Promise<SearchOutcome> {
+export async function webSearch(query: string, maxResults = 5, signal?: AbortSignal): Promise<SearchOutcome> {
   // 每次调用现读配置:用户在设置页改完 key,下一次搜索即生效,不需重启
   const apiKey = getEffectiveSearchConfig().apiKey
   if (!apiKey) {
     console.error('[web-search] 未配置搜索服务(用户配置与内置回退均为空)—— 搜索不可用')
     return { ok: false, reason: 'no_key', detail: '未配置搜索服务' }
   }
-  return runTavilySearch(apiKey, query, maxResults)
+  return runTavilySearch(apiKey, query, maxResults, signal)
 }
 
 /**

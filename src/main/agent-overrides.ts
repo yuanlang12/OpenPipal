@@ -8,8 +8,11 @@
  * 保证桌面端 IPC 和 openpipal-acp HTTP 链路行为一致。
  */
 
+import { existsSync } from 'fs'
+import { sep } from 'path'
 import type { AgentOverrides } from './agent-runtime/contracts'
 import type { ConversationConfig } from './conversation-service'
+import { GOAL_MAX_TURNS } from './conversation-goal'
 import { listConversationsCached, peekConversation, updateConversationConfig } from './conversation-service'
 import { outputsDirFor } from './data-root'
 import { loadConfig } from './config-manager'
@@ -21,6 +24,7 @@ import { parseFrontmatter } from '../shared/frontmatter'
 import { DEFAULT_AGENT_ID, resolveAgentId } from '../shared/agent-identity'
 import { capInsert } from './prompt-cache-fifo'
 import { buildTeamPromptLayer, resolveTeamScope } from './team-store'
+import { rememberTaskRepo } from './team-repo'
 
 // ---- prompt 前缀缓存 P3：workspace basePrompt 会话快照 ----
 // workspace.agentMd + memories 每轮现场拼装；evolver/agent-dreamer 会在会话中途异步改写
@@ -87,6 +91,7 @@ export function resolveExecutionRoleName(
  * 构建 overrides:Workspace Agent > Agent 模板 > 对话级 config > 仅 conversationId
  *
  * 优先级:
+ * - teamId（团队还在）→ 默认助手，系统提示 = 默认助手的提示词 + 项目层；不认 Pal
  * - workspaceId → 自定义 Agent (用户保存的) 系统提示 = agent.md + memories
  * - agentId（老字段，曾指模板）→ 模板已并入 Pal，认得出是 Pal 就当 workspaceId
  * - conversationConfig → 仅运行参数 (workingDir/projectName/thinking 等)
@@ -117,20 +122,46 @@ export function resolveAgentOverrides(args: ResolveOverridesArgs): AgentOverride
       }
     } catch { /* 会话不存在（新会话首发）→ 沿用全局角色 */ }
   }
+  // 目标是主进程自己写的键（/goal 定、每次检查后记进度，见 conversation-service 的 MAIN_OWNED_CONFIG_KEYS）：以盘上为准。
+  // 桌面端随消息带来的是界面手里那份配置，里面没有它的最新值——刚定的目标它还不知道（定了也不会追），
+  // 追完的目标它还当没追完（下一句又从头追一遍）。2026-11-21 真机实测：/goal 之后发消息，目标检查一次都没发生。
+  const storedGoal = diskConv ? diskConv.config?.goal : conversationConfig?.goal
+  // 上限从 8 改成 3 之前定下的目标，盘上还写着 8（桌面端那时定了也不追，这样的目标不少）：按现在的上限追
+  const goal = storedGoal && storedGoal.maxTurns > GOAL_MAX_TURNS ? { ...storedGoal, maxTurns: GOAL_MAX_TURNS } : storedGoal
 
-  // 团队话题：会话记录里带着 teamId（建会话时定，之后不可改）。团队层叠在 Lead 自己的人设之上；
-  // 团队不存在了（目录被删）就按普通 Pal 会话跑，并把这件事记进日志——不静默、也不整条拒绝
+  // 团队对话（界面上叫「项目」）：会话记录里带着 teamId（建会话时定，之后不可改）。所有者 2026-12-01：项目里没有成员和组长——
+  // 主对话、任务、老话题一律以默认助手跑，系统提示 = 默认助手的提示词 + 项目层；会话记录和入口带来的 Pal
+  // （老团队的组长 / 成员）都不认，那些 Pal 本身原样留着，还是普通的 Pal。
+  // 团队不存在了（目录被删）就按普通会话跑，并把这件事记进日志——不静默、也不整条拒绝
   const teamId = args.teamId ?? diskConv?.teamId
   const channel = args.channel ?? diskConv?.channel
   const teamScope = teamId ? resolveTeamScope(teamId, channel) : null
   if (teamId && !teamScope) {
-    console.warn(`[Team] 会话 ${conversationId?.slice(0, 8) ?? '-'} 绑定的团队 ${teamId.slice(0, 8)}${channel ? ` › ${channel}` : ''} 不存在或没有成员，本轮按普通 Pal 会话跑`)
+    console.warn(`[Team] 会话 ${conversationId?.slice(0, 8) ?? '-'} 绑定的团队 ${teamId.slice(0, 8)}${channel ? ` › ${channel}` : ''} 不存在，本轮按普通会话跑`)
   }
-  // 模板并入 Pal 后（第 5 段）：老的 agentId 就是 Pal id，读侧当 workspaceId。
-  // 话题永远由 Lead 跑：会话记录里的 workspaceId 就是它；没落盘的入口补成频道的 Lead
-  const workspaceId = palIdOf(args) || teamScope?.lead
+  if (teamScope) roleName = DEFAULT_AGENT_ID
+  // 模板并入 Pal 后（第 5 段）：老的 agentId 就是 Pal id，读侧当 workspaceId
+  const workspaceId = teamScope ? undefined : palIdOf(args)
 
-  if (workspaceId) {
+  if (teamScope) {
+    // 快照到会话首轮（同下面 Pal 那一支的理由：前缀稳定）；记忆、章程中途改了，下一条新对话才看到
+    const snapshotKey = conversationId ? `team:${conversationId}` : undefined
+    let prompt = snapshotKey ? workspaceBasePromptSnapshots.get(snapshotKey) : undefined
+    if (prompt === undefined) {
+      // 主对话（自己判在这里做还是开任务）；主对话开出来的任务把一件活做到底；其余是老形态的话题（人直接在团队下开的）
+      const teamRole = diskConv?.config?.teamMain ? 'coordinator' : diskConv?.config?.teamThread ? 'owner' : 'topic'
+      // 频道最近话题的索引（只有标题与产物目录）；主对话不需要，它有 team_thread 的 list / read
+      const recentThreads = teamRole === 'coordinator' ? [] : listConversationsCached()
+        .filter(c => c.teamId === teamScope.teamId && (c.channel ?? undefined) === teamScope.channel && c.id !== conversationId && !c.config?.teamMain)
+        .slice(0, 8)
+        .map(c => ({ title: c.title, updatedAt: c.updatedAt, outputsDir: outputsDirFor(c.id) }))
+      // overrides 里的 systemPrompt 会顶替角色自己的提示词（openpipal-prompt-core），所以默认助手那段要一起放进来
+      const assistantPrompt = getRoleConfig(DEFAULT_AGENT_ID)?.systemPrompt ?? ''
+      prompt = `${assistantPrompt}\n\n${buildTeamPromptLayer(teamScope, teamRole, { recentThreads, repo: diskConv?.config?.teamThread?.repo })}`
+      if (snapshotKey) capInsert(workspaceBasePromptSnapshots, snapshotKey, prompt, BASE_PROMPT_SNAPSHOT_CAP)
+    }
+    overrides = { systemPrompt: prompt, conversationId }
+  } else if (workspaceId) {
     const snapshotKey = conversationId ? `${workspaceId}:${conversationId}` : undefined
     const cached = snapshotKey ? workspaceBasePromptSnapshots.get(snapshotKey) : undefined
     if (cached !== undefined) {
@@ -144,15 +175,6 @@ export function resolveAgentOverrides(args: ResolveOverridesArgs): AgentOverride
       if (workspace) {
         // agent.md 的 frontmatter 是声明（artifacts / skills / memory…），不是人设，不进提示词
         let prompt = parseFrontmatter(workspace.agentMd || '').body
-        // 团队层（章程 / 名单 / 记忆索引 / 交接规矩）排在人设之后、成员自己的记忆之前（设计稿 §6 的顺序）。
-        // 频道最近话题的索引也在这里（只有标题与产物目录；快照进会话首轮，前缀稳定）
-        if (teamScope) {
-          const recentThreads = listConversationsCached()
-            .filter(c => c.teamId === teamScope.teamId && (c.channel ?? undefined) === teamScope.channel && c.id !== conversationId)
-            .slice(0, 8)
-            .map(c => ({ title: c.title, updatedAt: c.updatedAt, outputsDir: outputsDirFor(c.id) }))
-          prompt += `\n\n${buildTeamPromptLayer(teamScope, workspaceId, 'lead', { recentThreads })}`
-        }
         if (workspace.memories.length > 0) {
           prompt += '\n\n## 你的记忆\n\n以下是你积累的领域知识和用户偏好，请在回答时参考：\n\n'
           for (const mem of workspace.memories) {
@@ -176,18 +198,18 @@ export function resolveAgentOverrides(args: ResolveOverridesArgs): AgentOverride
     conversationConfig?.thinkingEnabled !== undefined ||
     conversationConfig?.thinkingLevel !== undefined ||
     conversationConfig?.modelPresetId !== undefined ||
-    conversationConfig?.goal !== undefined
+    goal !== undefined
   ) {
     overrides = {
       systemPrompt: '',
-      workingDir: conversationConfig.workingDir,
-      modelPresetId: conversationConfig.modelPresetId,
-      roleBrief: conversationConfig.roleBrief,
-      initialAssets: conversationConfig.initialAssets,
-      projectName: conversationConfig.projectName,
-      thinkingEnabled: conversationConfig.thinkingEnabled,
-      thinkingLevel: conversationConfig.thinkingLevel,
-      goal: conversationConfig.goal,
+      workingDir: conversationConfig?.workingDir,
+      modelPresetId: conversationConfig?.modelPresetId,
+      roleBrief: conversationConfig?.roleBrief,
+      initialAssets: conversationConfig?.initialAssets,
+      projectName: conversationConfig?.projectName,
+      thinkingEnabled: conversationConfig?.thinkingEnabled,
+      thinkingLevel: conversationConfig?.thinkingLevel,
+      goal,
       conversationId,
     }
   }
@@ -202,8 +224,8 @@ export function resolveAgentOverrides(args: ResolveOverridesArgs): AgentOverride
   // 权限档位只在编码助手的会话上生效。别的角色的会话即便 config 里带了这个字段也忽略——
   // UI 不给它们这个开关，而 ACP / HTTP 那条路上外部客户端能 PATCH 会话 config，
   // 不设这道门就等于留了一条"把任意会话提成完全允许"的路子（放宽必须有门，收紧不必）。
-  // 统一身份：写进 overrides，后面的提示词 / 技能 / 工具 / 声明都从这个 Agent 的档案取
-  const executionAgentId = resolveAgentId({ workspaceId, agentId, role: roleName })
+  // 统一身份：写进 overrides，后面的提示词 / 技能 / 工具 / 声明都从这个 Agent 的档案取（团队对话一律是默认助手）
+  const executionAgentId = resolveAgentId({ workspaceId, agentId: teamScope ? undefined : agentId, role: roleName })
   if (overrides) overrides.agentId = executionAgentId
   // 权限档位能放宽的只有档案里声明了 permission-tier: allowed 的 Agent（今天是编码助手），不再按角色名认
   if (overrides && conversationConfig?.permissionTier && getAgent(executionAgentId)?.policies.permissionTier === 'allowed') {
@@ -216,6 +238,11 @@ export function resolveAgentOverrides(args: ResolveOverridesArgs): AgentOverride
   }
   if (overrides && conversationConfig?.thinkingLevel !== undefined && overrides.thinkingLevel === undefined) {
     overrides.thinkingLevel = conversationConfig.thinkingLevel
+  }
+  // 云电脑开关同是会话级运行参数；渲染层载荷可能是 null（普通"+"新建的会话），就读落盘的
+  const cloudComputer = conversationConfig?.cloudComputer ?? diskConv?.config?.cloudComputer
+  if (overrides && cloudComputer !== undefined && overrides.cloudComputer === undefined) {
+    overrides.cloudComputer = cloudComputer
   }
 
   // 会话专属模型预设同样是会话级运行参数,与模板无关 —— 透传(pi-agent-service 解析,预设已删回退全局)
@@ -249,8 +276,8 @@ export function resolveAgentOverrides(args: ResolveOverridesArgs): AgentOverride
 
   // goal 同样是会话级状态,与 agent/workspace 模板无关 —— 透传
   // (workspace/agent 模板分支没显式带 goal,这里补上,让任何模板下 /goal 都生效)
-  if (overrides && conversationConfig?.goal !== undefined && overrides.goal === undefined) {
-    overrides.goal = conversationConfig.goal
+  if (overrides && goal !== undefined && overrides.goal === undefined) {
+    overrides.goal = goal
   }
 
   // preflow 前置信息（roleBrief/initialAssets/projectName）同样是会话级状态,与模板无关 —— 透传
@@ -271,11 +298,19 @@ export function resolveAgentOverrides(args: ResolveOverridesArgs): AgentOverride
   }
 
   // 团队层的运行参数：工作目录 = 团队的（会话显式选了目录仍以会话为准，同上一段的口径）；
-  // 权限档位 = 成员自己的 ∩ 团队天花板，只收窄不放宽（readonly 天花板对谁都生效，哪怕它本来没有档位开关）
+  // 权限档位 = 会话自己的 ∩ 团队天花板，只收窄不放宽（readonly 天花板对谁都生效，哪怕它本来没有档位开关）
   if (overrides && teamScope) {
     overrides.teamId = teamScope.teamId
     if (teamScope.channel) overrides.channel = teamScope.channel
-    if (!conversationConfig?.workingDir) overrides.workingDir = teamScope.workingDir
+    // 主对话开出来的任务在它自己的任务文件夹里干活（相对路径、命令行默认都落在这里，同时在跑的任务互不踩）；
+    // 团队另配了工作目录（比如一个代码仓库）时仍用团队的——任务文件夹只是共享文件夹下的一个子文件夹
+    const threadFolder = diskConv?.config?.teamThread?.folder
+    const inTaskFolder = !!threadFolder && teamScope.workingDir === teamScope.sharedDir && threadFolder.startsWith(teamScope.sharedDir + sep) && existsSync(threadFolder)
+    // 改代码仓库的任务：在它自己的仓库副本里干活。每次开跑都重新记一次副本是哪个仓库的（进程里的表，重启就没了）——沙箱靠它不让任务写主人的仓库
+    const repo = diskConv?.config?.teamThread?.repo
+    const inRepo = !!repo && existsSync(repo.dir)
+    if (inRepo) rememberTaskRepo(repo)
+    if (!conversationConfig?.workingDir) overrides.workingDir = inRepo ? repo.dir : inTaskFolder ? threadFolder : teamScope.workingDir
     // 真值表只有两行会改：天花板 readonly 压给所有人；天花板 auto 只压掉 full。天花板 full 什么都不放宽
     if (teamScope.tier === 'readonly') overrides.permissionTier = 'readonly'
     else if (teamScope.tier === 'auto' && overrides.permissionTier === 'full') overrides.permissionTier = 'auto'

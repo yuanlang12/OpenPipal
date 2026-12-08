@@ -355,6 +355,21 @@
   box-shadow: none;
 }
 
+/* 标题栏最左边那一格:装侧栏开关。macOS 上系统的红绿灯压在它上面(位置在主进程
+   platform-window.ts 的 TRAFFIC_LIGHT_POSITION:x=14 起、三枚共宽 60,右缘 74),
+   开关往右让到 82px;别的平台没有红绿灯,贴左 12px。这一格本身是拖拽区,只有开关 no-drag。
+   改红绿灯位置时两处一起改。 */
+.op-titlebar-lead {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-width: 76px;
+  padding-left: 12px;
+}
+.platform-darwin .op-titlebar-lead {
+  padding-left: 82px;
+}
+
 /* 顶光 —— 官方 GlassPanel 默认就开着 sheen,我上一版为了克制没加,
    结果白底上玻璃只剩一层平膜:没有高光,它就只是「半透明」,不是「被照亮」。
    放在 ::before,内容靠 z-index 抬到上面。 */

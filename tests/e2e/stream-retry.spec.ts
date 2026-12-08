@@ -53,7 +53,7 @@ const CONV = 'conv-stream-retry'
 async function openChat(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.evaluate(async () => {
     const store = (window as any).__chatStore
     await store.getState().newConversation('learner')

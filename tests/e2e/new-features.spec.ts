@@ -81,7 +81,7 @@ window.api = {
 async function setupWithRole(page: Page) {
   await page.addInitScript({ content: MOCK_WITH_ROLE })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   // App 启动停在 WelcomePage(messages 为空)——bootstrapChat 建会话 + 塞一条初始消息
   // 把 WelcomePage 挤掉,让 ChatPanel 挂载。
   await bootstrapChat(page, {
@@ -239,8 +239,8 @@ test.describe('阶段三：学习产出系统', () => {
     await page.locator('[data-testid="process-group-toggle"]').first().click()
     await page.waitForTimeout(200)
 
-    // 文档卡片可见（brand 颜色背景）
-    const docCard = page.locator('text=📄')
+    // 文档行可见（过程清单里的一行：图标 + 标题，不再拿表情当图标）
+    const docCard = page.locator('[data-testid="document-text-row"]')
     await expect(docCard.first()).toBeVisible({ timeout: 3000 })
 
     await page.screenshot({ path: `${ARTIFACTS_DIR}/tc-3.1-doc-card.png` })
@@ -316,7 +316,7 @@ test.describe('阶段三：学习产出系统', () => {
     await expect(content.first()).toBeVisible({ timeout: 3000 })
 
     // 点击标题折叠
-    const header = page.locator('text=📄 折叠测试')
+    const header = page.locator('[data-testid="document-text-row"] button', { hasText: '折叠测试' })
     await header.click()
     await page.waitForTimeout(300)
 

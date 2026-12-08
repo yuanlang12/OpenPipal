@@ -69,6 +69,27 @@ interface ConversationState {
 
 const states = new Map<string, ConversationState>()
 
+/**
+ * 有没有任何一轮正在跑（不分入口）。入口据此在有活时不让电脑自己睡着（index.ts 的 powerSaveBlocker）：
+ * 无人值守的团队任务和自动化一跑十几分钟，电脑中途闲置睡眠会把模型的连接掐断，这一轮就废了。
+ * 只在"从没有到有 / 从有到没有"时喊一声；这个模块不碰 electron。
+ */
+type ActivityListener = (running: boolean) => void
+let activityListener: ActivityListener | null = null
+let activeCount = 0
+export function setConversationActivityListener(listener: ActivityListener | null): void {
+  activityListener = listener
+  if (activeCount > 0) notifyActivity(true)
+}
+function notifyActivity(running: boolean): void {
+  try { activityListener?.(running) } catch (error) { console.warn('[Execution] 活动通知失败:', (error as Error)?.message) }
+}
+function noteActive(delta: 1 | -1): void {
+  const before = activeCount > 0
+  activeCount += delta
+  if (before !== activeCount > 0) notifyActivity(!before)
+}
+
 function cleanupState(conversationId: string, state: ConversationState): void {
   if (!state.active && state.queue.length === 0 && states.get(conversationId) === state) {
     states.delete(conversationId)
@@ -113,6 +134,7 @@ function grant(
   }
 
   state.active = active
+  noteActive(1)
 
   return Object.freeze({
     conversationId,
@@ -135,6 +157,8 @@ function grant(
         state.active = undefined
         dispatchNext(conversationId, state)
       }
+      // 放在交棒之后：同一条对话后面排着队的接上了，就不算"没活了"，免得一停一起
+      noteActive(-1)
     }
   })
 }
@@ -238,6 +262,17 @@ export function acquireConversationExecution(
     }
     if (options.signal?.aborted) waiter.onExternalAbort?.()
   })
+}
+
+/**
+ * 停掉这条对话当前这一轮，不论是哪个入口在跑（团队暂停用）。没有在跑的返回 false；排着队的不动——
+ * 它们拿到执行权时各自的入口会再问一次团队是不是停着。
+ */
+export function abortConversationExecution(conversationId: string, reason?: unknown): boolean {
+  const active = states.get(conversationId)?.active
+  if (!active || active.released || active.controller.signal.aborted) return false
+  active.controller.abort(abortError('Conversation execution was stopped', reason))
+  return true
 }
 
 export interface ConversationExecutionSnapshot {

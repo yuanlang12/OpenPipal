@@ -52,7 +52,7 @@ window.api = {
 async function boot(page: Page, hasKey: boolean): Promise<void> {
   await page.addInitScript({ content: mockApi(hasKey) })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.waitForSelector('textarea', { timeout: 10000 })
 }
 

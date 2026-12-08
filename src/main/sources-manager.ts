@@ -86,6 +86,8 @@ function getSourcesRoot(): string {
 }
 
 function getSourceDir(id: string): string {
+  // id 来自渲染层；不校验的话 '../..' 会让 removeSource 递归删掉数据根
+  if (typeof id !== 'string' || !id || id === '.' || id === '..' || /[/\\]/.test(id)) throw new Error(`Invalid source id: ${id}`)
   return join(getSourcesRoot(), id)
 }
 

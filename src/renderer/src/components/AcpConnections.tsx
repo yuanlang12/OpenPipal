@@ -14,6 +14,8 @@ import { useTranslation } from 'react-i18next'
 import { AlertCircle, Plug, ShieldQuestion } from 'lucide-react'
 import type { AcpAdapterLaunch, AcpStatus } from '../../../shared/acp-status-contract'
 import { formatRelativeTime } from '../i18n/formatters'
+import { Button, PageHeader } from './ui'
+import { Notice, SettingGroup, SettingRow } from './settingsControls'
 
 /**
  * 拼一份能直接粘给另一个 AI 的对接说明。三段：往哪儿发、怎么带令牌、收发什么格式。
@@ -173,45 +175,29 @@ export function AcpConnections(): React.JSX.Element | null {
   const pending = status?.pendingPermissions ?? []
 
   return (
-    <div data-testid="acp-connections" className="space-y-0">
-      <p className="text-[11px] text-surface-400 mb-3">{t('settings.connections.description')}</p>
+    <div data-testid="acp-connections">
+      <PageHeader title={t('settings.connections.title')} subtitle={t('settings.connections.description')} />
 
       {failed ? (
-        <p role="alert" className="text-[11px] text-red-500 break-words">
+        <p role="alert" className="break-words text-sw-sm text-danger">
           {t('settings.connections.errors.load')}
         </p>
       ) : (
-        <>
-          {/* 服务状态 */}
-          <div className="flex items-center gap-2 py-2 px-2 mb-2 rounded-lg bg-surface-50">
-            <Plug className={`w-3.5 h-3.5 shrink-0 ${listening ? 'text-brand-500' : 'text-surface-300'}`} />
-            <p className="text-[13px] text-surface-700 min-w-0 break-words">
-              {listening
-                ? t('settings.connections.service.listening', { port: status?.port })
-                : t('settings.connections.service.off')}
-            </p>
-          </div>
-
+        <div className="space-y-6">
           {/* 待确认权限——这一节存在的最大理由 */}
           {pending.length > 0 && (
-            <div
-              data-testid="acp-pending-permissions"
-              className="py-2 px-2 mb-2 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800"
-            >
-              <div className="flex items-center gap-2 mb-1">
-                <ShieldQuestion className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                <p className="text-[13px] text-amber-800 dark:text-amber-200 min-w-0 break-words">
-                  {t('settings.connections.pending.title', { count: pending.length })}
-                </p>
-              </div>
-              <p className="text-[11px] text-amber-700 dark:text-amber-300 break-words">
+            <Notice tone="warning" icon={<ShieldQuestion />} data-testid="acp-pending-permissions">
+              <p className="text-sw-base text-ink-primary">
+                {t('settings.connections.pending.title', { count: pending.length })}
+              </p>
+              <p className="mt-0.5 text-sw-sm text-ink-secondary">
                 {t('settings.connections.pending.hint')}
               </p>
               <ul className="mt-1.5 space-y-0.5">
                 {pending.map(item => (
                   <li
                     key={`${item.conversationId}-${item.tool}-${item.requestedAt}`}
-                    className="text-[11px] text-amber-800 dark:text-amber-200 break-words"
+                    className="break-words text-sw-sm text-ink-primary"
                   >
                     {item.risk
                       ? t('settings.connections.pending.itemWithRisk', { tool: item.tool, risk: item.risk })
@@ -219,29 +205,39 @@ export function AcpConnections(): React.JSX.Element | null {
                   </li>
                 ))}
               </ul>
-            </div>
+            </Notice>
           )}
 
-          {/* 会话列表 */}
-          {sessions.length === 0 ? (
-            <div className="flex items-start gap-2 py-2 px-2 rounded-lg">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-surface-300" />
-              <p className="text-[11px] text-surface-400 min-w-0 break-words">
-                {/* 握手过但没会话 ≠ 没装好：这两种"空"要给出不同的下一步 */}
-                {t(status?.lastHandshakeAt
-                  ? 'settings.connections.emptyAfterHandshake'
-                  : 'settings.connections.empty')}
+          <SettingGroup>
+            {/* 服务状态 */}
+            <div className="flex items-center gap-2.5 px-4 py-3">
+              <Plug className={`h-4 w-4 shrink-0 ${listening ? 'text-success' : 'text-ink-tertiary'}`} />
+              <p className="min-w-0 break-words text-sw-base text-ink-primary">
+                {listening
+                  ? t('settings.connections.service.listening', { port: status?.port })
+                  : t('settings.connections.service.off')}
               </p>
             </div>
-          ) : (
-            <div className="space-y-1">
-              {sessions.map(session => (
-                <div key={session.conversationId} className="py-1.5 px-2 rounded-lg hover:bg-surface-50">
+
+            {/* 会话列表 */}
+            {sessions.length === 0 ? (
+              <div className="flex items-start gap-2.5 px-4 py-3">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-ink-tertiary" />
+                <p className="min-w-0 break-words text-sw-sm text-ink-secondary">
+                  {/* 握手过但没会话 ≠ 没装好：这两种"空"要给出不同的下一步 */}
+                  {t(status?.lastHandshakeAt
+                    ? 'settings.connections.emptyAfterHandshake'
+                    : 'settings.connections.empty')}
+                </p>
+              </div>
+            ) : (
+              sessions.map(session => (
+                <div key={session.conversationId} className="px-4 py-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] text-surface-700 min-w-0 break-words">{session.title}</span>
+                    <span className="min-w-0 break-words text-sw-base text-ink-primary">{session.title}</span>
                     <span
-                      className={`text-[10px] shrink-0 whitespace-nowrap ${
-                        session.streaming ? 'text-brand-600 dark:text-brand-400' : 'text-surface-300'
+                      className={`shrink-0 whitespace-nowrap text-sw-sm ${
+                        session.streaming ? 'text-success' : 'text-ink-tertiary'
                       }`}
                     >
                       {session.streaming
@@ -249,7 +245,7 @@ export function AcpConnections(): React.JSX.Element | null {
                         : formatRelativeTime(session.lastActivityAt, locale)}
                     </span>
                   </div>
-                  <p className="text-[11px] text-surface-400 break-words">
+                  <p className="mt-0.5 break-words text-sw-sm text-ink-secondary">
                     {session.client
                       ? t('settings.connections.session.clientLine', {
                         client: session.client,
@@ -259,69 +255,69 @@ export function AcpConnections(): React.JSX.Element | null {
                   </p>
                   {/* 真机验收发现：深目录会把这行撑成三行,盖过其它信息。截断 + hover 看全 */}
                   {session.cwd && (
-                    <p className="text-[11px] text-surface-400 truncate" title={session.cwd}>
+                    <p className="truncate text-sw-sm text-ink-tertiary" title={session.cwd}>
                       {session.cwd}
                     </p>
                   )}
                   {session.agent && (
-                    <p className="text-[11px] text-surface-400 break-words">
+                    <p className="break-words text-sw-sm text-ink-tertiary">
                       {t('settings.connections.session.agent', { agent: session.agent })}
                     </p>
                   )}
                   {session.mcpServers.length > 0 && (
-                    <p className="text-[11px] text-surface-400 break-words">
+                    <p className="break-words text-sw-sm text-ink-tertiary">
                       {t('settings.connections.session.mcp', {
                         servers: session.mcpServers.map(s => `${s.name} (${s.toolCount})`).join(', ')
                       })}
                     </p>
                   )}
                 </div>
-              ))}
-            </div>
-          )}
-
-          {/* 编辑器怎么启动适配器——随包带的那份，用户不必自己装 */}
-          <p className="mt-3 text-[11px] text-surface-400 break-words">
-            {t(status?.adapter
-              ? 'settings.connections.adapter.bundled'
-              : 'settings.connections.adapter.missing')}
-          </p>
-          {status?.adapter && (
-            <pre
-              data-testid="acp-launch-command"
-              // 路径很长：横向滚动会被截成半个词，看着像坏了——让它折行，反正旁边有复制按钮
-              className="mt-1 px-2 py-1.5 rounded-lg bg-surface-50 text-[11px] text-surface-500 whitespace-pre-wrap break-all"
-            >
-              {buildLaunchSnippet(status.adapter)}
-            </pre>
-          )}
-
-          {/* 接入方式 */}
-          <div className="mt-3 flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() => void copy('spec')}
-              disabled={!listening}
-              data-testid="acp-copy-spec"
-              className="text-[12px] px-3 py-1.5 rounded-lg border border-surface-100 text-surface-500 whitespace-nowrap hover:text-surface-700 hover:border-surface-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {copied === 'spec' ? t('settings.connections.copied') : t('settings.connections.copyForAi')}
-            </button>
-            {status?.adapter && (
-              <button
-                type="button"
-                onClick={() => void copy('launch')}
-                data-testid="acp-copy-launch"
-                className="text-[12px] px-3 py-1.5 rounded-lg border border-surface-100 text-surface-500 whitespace-nowrap hover:text-surface-700 hover:border-surface-200 transition-colors"
-              >
-                {copied === 'launch' ? t('settings.connections.copied') : t('settings.connections.copyLaunch')}
-              </button>
+              ))
             )}
-            <span className="text-[11px] text-surface-300 min-w-0 truncate">
-              {t('settings.connections.tokenPath', { path: status?.tokenPath ?? '' })}
-            </span>
-          </div>
-        </>
+          </SettingGroup>
+
+          {/* 接入方式：编辑器怎么启动适配器——随包带的那份，用户不必自己装 */}
+          <SettingGroup>
+            <SettingRow
+              stacked
+              description={t(status?.adapter
+                ? 'settings.connections.adapter.bundled'
+                : 'settings.connections.adapter.missing')}
+            >
+              {status?.adapter && (
+                <pre
+                  data-testid="acp-launch-command"
+                  // 路径很长：横向滚动会被截成半个词，看着像坏了——让它折行，反正旁边有复制按钮
+                  className="mb-3 whitespace-pre-wrap break-all rounded-md bg-surface-secondary px-3 py-2 font-mono text-sw-xs text-ink-secondary"
+                >
+                  {buildLaunchSnippet(status.adapter)}
+                </pre>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  onClick={() => void copy('spec')}
+                  disabled={!listening}
+                  data-testid="acp-copy-spec"
+                >
+                  {copied === 'spec' ? t('settings.connections.copied') : t('settings.connections.copyForAi')}
+                </Button>
+                {status?.adapter && (
+                  <Button
+                    size="sm"
+                    onClick={() => void copy('launch')}
+                    data-testid="acp-copy-launch"
+                  >
+                    {copied === 'launch' ? t('settings.connections.copied') : t('settings.connections.copyLaunch')}
+                  </Button>
+                )}
+                <span className="min-w-0 truncate text-sw-sm text-ink-tertiary">
+                  {t('settings.connections.tokenPath', { path: status?.tokenPath ?? '' })}
+                </span>
+              </div>
+            </SettingRow>
+          </SettingGroup>
+        </div>
       )}
     </div>
   )

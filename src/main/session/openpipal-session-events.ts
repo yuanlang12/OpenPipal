@@ -1,4 +1,3 @@
-import type { JsonValue } from '@earendil-works/pi-agent-core'
 import type { ConversationConfig, StoredMessage } from '../conversation-store'
 import { DEFAULT_AGENT_ID } from '../../shared/agent-identity'
 
@@ -41,6 +40,9 @@ export interface OpenPipalProductSnapshot {
   config?: ConversationConfig
   updatedAt: number
 }
+
+export type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject
+export interface JsonObject { [key: string]: JsonValue }
 
 export function toJsonValue(value: unknown): JsonValue {
   const encoded = JSON.stringify(value)

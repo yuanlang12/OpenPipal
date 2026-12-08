@@ -15,6 +15,8 @@ export async function* parseSSE(
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  // 已确认不含分隔符的前缀长度：带文件的事件一条就有十几 MB，每来一块都从头找会退化成平方
+  let scanFrom = 0
 
   try {
     while (true) {
@@ -27,9 +29,10 @@ export async function* parseSSE(
 
       // SSE 事件以 \n\n 分隔
       let idx
-      while ((idx = buffer.indexOf('\n\n')) >= 0) {
+      while ((idx = buffer.indexOf('\n\n', scanFrom)) >= 0) {
         const chunk = buffer.slice(0, idx)
         buffer = buffer.slice(idx + 2)
+        scanFrom = 0
 
         // 每个 chunk 形如 "data: {...}"
         const dataLine = chunk.split('\n').find((l) => l.startsWith('data: '))
@@ -44,6 +47,8 @@ export async function* parseSSE(
           console.error(`[openpipal-acp] failed to parse SSE chunk: ${json.slice(0, 100)}`)
         }
       }
+      // 留一个字符：分隔符可能正好被拆在两块之间
+      scanFrom = Math.max(0, buffer.length - 1)
     }
   } finally {
     try {

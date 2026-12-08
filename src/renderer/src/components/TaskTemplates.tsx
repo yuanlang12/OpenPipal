@@ -7,6 +7,7 @@
 import type { TFunction } from 'i18next'
 import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { IconButton } from './ui'
 
 export interface TaskTemplate {
   id: BuiltinTaskTemplateId
@@ -51,38 +52,33 @@ export function TaskTemplates({ onPick, onClose }: Props) {
 
   return (
     <div
-      className="absolute inset-0 bg-surface-0 dark:bg-surface-50 rounded-2xl z-20 flex flex-col"
+      className="op-enter absolute inset-0 z-20 flex flex-col rounded-xl bg-surface-primary"
       onClick={e => e.stopPropagation()}
       role="dialog"
       aria-modal="true"
       aria-label={t('tasks.templates.title')}
     >
-      <div className="shrink-0 px-5 pt-5 pb-3 flex items-center gap-2">
-        <span className="flex-1 text-[18px] font-semibold text-surface-700">
+      <div className="flex shrink-0 items-center gap-2 px-5 pb-3 pt-5">
+        <span className="flex-1 text-sw-lg font-semibold text-ink-primary">
           {t('tasks.templates.title')}
         </span>
-        <button
-          onClick={onClose}
-          className="p-1.5 rounded-full hover:bg-surface-100 text-surface-400"
-          aria-label={t('common.actions.close')}
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <IconButton icon={<X />} label={t('common.actions.close')} onClick={onClose} />
       </div>
 
-      <div className="flex-1 min-h-0 px-5 pb-5 overflow-y-auto">
-        <div className="grid grid-cols-2 gap-3">
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {templates.map(tpl => (
             <button
+              type="button"
               key={tpl.id}
               onClick={() => onPick(tpl)}
-              className="min-w-0 text-left p-4 rounded-xl border border-surface-100 hover:border-brand-300 hover:bg-brand-50/30 dark:hover:bg-brand-900/10 transition-colors"
+              className="op-card op-card-pad min-w-0 text-left transition-colors hover:bg-[var(--sw-list-hover)] focus-visible:outline-none focus-visible:[box-shadow:var(--op-focus-ring)]"
             >
-              <div className="text-2xl mb-2" aria-hidden="true">{tpl.icon}</div>
-              <div className="text-[13px] font-medium text-surface-700 mb-1 break-words">
+              <div className="mb-2 text-sw-lg leading-none" aria-hidden="true">{tpl.icon}</div>
+              <div className="mb-1 break-words text-sw-base font-medium text-ink-primary">
                 {tpl.name}
               </div>
-              <div className="text-[11px] text-surface-400 line-clamp-3 leading-relaxed break-words">
+              <div className="line-clamp-3 break-words text-sw-sm leading-relaxed text-ink-secondary">
                 {tpl.description}
               </div>
             </button>

@@ -71,7 +71,7 @@ function fmtBytes(n?: number): string {
 function StatusIndicator({ status, t }: { status: Source['status']; t: TFunction }) {
   if (status === 'ready') {
     return (
-      <div className="flex items-center gap-1 text-[10px] text-emerald-600 dark:text-emerald-400">
+      <div className="flex items-center gap-1 text-sw-xs text-emerald-600 dark:text-emerald-400">
         <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
         <span>{t('shell.workspace.sourceLibrary.status.ready')}</span>
       </div>
@@ -79,7 +79,7 @@ function StatusIndicator({ status, t }: { status: Source['status']; t: TFunction
   }
   if (status === 'pending' || status === 'ingesting') {
     return (
-      <div className="flex items-center gap-1.5 text-[10px] text-surface-500">
+      <div className="flex items-center gap-1.5 text-sw-xs text-surface-500">
         <Loader2 size={10} className="animate-spin" />
         <span>{t(`shell.workspace.sourceLibrary.status.${status}`)}</span>
       </div>
@@ -87,7 +87,7 @@ function StatusIndicator({ status, t }: { status: Source['status']; t: TFunction
   }
   if (status === 'failed') {
     return (
-      <div className="flex items-center gap-1 text-[10px] text-rose-600 dark:text-rose-400">
+      <div className="flex items-center gap-1 text-sw-xs text-rose-600 dark:text-rose-400">
         <div className="w-1.5 h-1.5 rounded-full bg-rose-500" />
         <span>{t('shell.workspace.sourceLibrary.status.failed')}</span>
       </div>
@@ -113,7 +113,7 @@ function SourceCard({ source, t }: { source: Source; t: TFunction }) {
       {/* 角标(citation index) */}
       {typeof source.citationIndex === 'number' && (
         <div
-          className="absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full bg-brand-500 text-ink-on-accent text-[10px] font-medium flex items-center justify-center shadow-sm"
+          className="absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full bg-brand-500 text-ink-on-accent text-sw-xs font-medium flex items-center justify-center shadow-sm"
           title={t('shell.workspace.sourceLibrary.citationNumber', { index: source.citationIndex })}
         >
           {source.citationIndex}
@@ -140,11 +140,11 @@ function SourceCard({ source, t }: { source: Source; t: TFunction }) {
           <Icon size={18} />
         </div>
         <div className="flex-1 min-w-0">
-          <div className="text-[13px] font-medium text-surface-800 leading-tight line-clamp-2">
+          <div className="text-sw-base font-medium text-surface-800 leading-tight line-clamp-2">
             {source.title}
           </div>
           {source.byteSize && (
-            <div className="text-[10px] text-surface-400 mt-1">
+            <div className="text-sw-xs text-surface-400 mt-1">
               {fmtBytes(source.byteSize)}
             </div>
           )}
@@ -153,7 +153,7 @@ function SourceCard({ source, t }: { source: Source; t: TFunction }) {
 
       {/* Summary preview (ready 后) */}
       {source.summary && source.status === 'ready' && (
-        <p className="mt-3 text-[11px] text-surface-500 leading-relaxed line-clamp-2">
+        <p className="mt-3 text-sw-xs text-surface-500 leading-relaxed line-clamp-2">
           {source.summary}
         </p>
       )}
@@ -166,7 +166,7 @@ function SourceCard({ source, t }: { source: Source; t: TFunction }) {
             href={source.sourceUrl}
             target="_blank"
             rel="noreferrer"
-            className="text-[10px] text-surface-400 hover:text-brand-500 truncate max-w-[120px]"
+            className="text-sw-xs text-surface-400 hover:text-brand-500 truncate max-w-[120px]"
             title={source.sourceUrl}
           >
             {t('shell.workspace.sourceLibrary.sourceLink')}
@@ -183,14 +183,14 @@ function EmptyState({ t }: { t: TFunction }) {
       <div className="w-16 h-16 rounded-2xl bg-surface-50 dark:bg-surface-50/40 flex items-center justify-center mb-5">
         <FileText size={28} className="text-surface-400" />
       </div>
-      <h3 className="text-base font-medium text-surface-700 mb-2">
+      <h3 className="text-sw-lg font-medium text-surface-700 mb-2">
         {t('shell.workspace.sourceLibrary.emptyTitle')}
       </h3>
-      <p className="text-[13px] text-surface-500 leading-relaxed max-w-xs">
+      <p className="text-sw-base text-surface-500 leading-relaxed max-w-xs">
         {t('shell.workspace.sourceLibrary.emptyIntro')}<br />
         {t('shell.workspace.sourceLibrary.supported')}
       </p>
-      <div className="mt-6 text-[11px] text-surface-400">
+      <div className="mt-6 text-sw-xs text-surface-400">
         {t('shell.workspace.sourceLibrary.dropHint')}
       </div>
     </div>
@@ -257,7 +257,7 @@ export function SourcesPanel() {
       {/* 拖拽 overlay —— dragenter 时蓝色覆盖,克制不喧宾夺主 */}
       {isDragOver && (
         <div className="absolute inset-0 z-10 pointer-events-none flex items-center justify-center bg-brand-500/10 dark:bg-brand-400/10 border-2 border-dashed border-brand-400 dark:border-brand-500 rounded-lg m-2">
-          <div className="bg-surface-0 dark:bg-surface-50 px-5 py-3 rounded-lg shadow-md flex items-center gap-2.5 text-sm text-brand-700 dark:text-brand-300">
+          <div className="bg-surface-0 dark:bg-surface-50 px-5 py-3 rounded-lg shadow-md flex items-center gap-2.5 text-sw-base text-brand-700 dark:text-brand-300">
             <Plus size={16} className="opacity-80" />
             {t('shell.workspace.sourceLibrary.dropOverlay')}
           </div>
@@ -266,7 +266,7 @@ export function SourcesPanel() {
 
       {/* 内容区 */}
       {!loaded ? (
-        <div className="h-full flex items-center justify-center text-[12px] text-surface-400">
+        <div className="h-full flex items-center justify-center text-sw-sm text-surface-400">
           {t('shell.workspace.sourceLibrary.loading')}
         </div>
       ) : sources.length === 0 ? (
@@ -274,13 +274,13 @@ export function SourcesPanel() {
       ) : (
         <div className="h-full overflow-y-auto px-5 py-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="min-w-0 text-[13px] font-medium text-surface-600">
+            <h2 className="min-w-0 text-sw-base font-medium text-surface-600">
               {t('shell.workspace.sourceLibrary.count', { count: sources.length })}
             </h2>
             <button
               type="button"
               onClick={refresh}
-              className="text-[11px] text-surface-400 hover:text-brand-500 transition-colors"
+              className="text-sw-xs text-surface-400 hover:text-brand-500 transition-colors"
               title={t('shell.workspace.sourceLibrary.refresh')}
             >
               {t('shell.workspace.sourceLibrary.refresh')}

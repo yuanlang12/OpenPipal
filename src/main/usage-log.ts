@@ -47,6 +47,35 @@ export interface UsageCallRecord {
   compacted: boolean
   /** 本次调用实报成本（服务商有定价数据时>0，未知为 0）——用量卡"今日"分区用 */
   cost?: number
+  /**
+   * 这次调用是交接出去的成员 / 子代理发的：它的名字。以前成员的用量只跟着工具结果走（界面卡片上有、这份流水里没有），
+   * 今日用量卡和评测花费都按 call 行算，成员花的钱就漏在外面；无人值守的任务里连卡片上那份也不落盘。
+   */
+  actor?: string
+}
+
+/**
+ * 收尾判定器（/goal 与团队验收卡关）的一次调用。照样记成 call 行——今日用量卡和评测花费按 call 行算，
+ * 判定器花的钱得在里面；purpose 把它和对话本身的调用分开。不记 prompt 原文，只记结论、理由和用时。
+ */
+export interface UsageJudgeRecord {
+  kind: 'call'
+  purpose: 'judge'
+  /** 哪道闸：goal = 主人设的 /goal；acceptance = 团队话题的交付卡关 */
+  gate: 'goal' | 'acceptance'
+  conv: string
+  model: string
+  input: number
+  cacheRead: number
+  cacheWrite: number
+  output: number
+  prompt: number
+  hit: number
+  cost: number
+  /** ok = 判完成；blocked = 打回；fallback = 判定器自己出错 / 答不出，按放过处理 */
+  verdict: 'ok' | 'blocked' | 'fallback'
+  reason: string
+  durationMs: number
 }
 
 export interface UsageTurnRecord {
@@ -118,7 +147,7 @@ async function writeLine(line: string): Promise<void> {
 }
 
 /** 追加一条用量记录（fire-and-forget，绝不 throw、绝不阻塞对话） */
-export function appendUsageRecord(record: UsageCallRecord | UsageTurnRecord | RuntimeTurnRecord): void {
+export function appendUsageRecord(record: UsageCallRecord | UsageJudgeRecord | UsageTurnRecord | RuntimeTurnRecord): void {
   if (!_dirChecked) {
     try { mkdirSync(OPENPIPAL_DIR, { recursive: true }) } catch { /* 忽略 */ }
     _dirChecked = true
@@ -127,8 +156,16 @@ export function appendUsageRecord(record: UsageCallRecord | UsageTurnRecord | Ru
   void writeLine(line).catch(() => { /* 用量记录不值得影响一次真实对话 */ })
 }
 
+/**
+ * 流水里记的是模型真名（评测算花费要用）。给界面看之前，内置服务商的模型一律并成这一个名字、带上 builtin 位
+ * （红线：内置模型的名字不出主进程；界面按 builtin 位显示成本地化的「内置模型」）。哪些算内置由调用方给名单。
+ */
+export const BUILTIN_MODEL_LABEL = '内置模型'
+
 export interface TodayModelUsage {
   model: string
+  /** 内置服务商的模型：model 已经换成了 BUILTIN_MODEL_LABEL */
+  builtin?: boolean
   /** 真实 prompt tokens 累计 = input + cacheRead + cacheWrite */
   prompt: number
   output: number
@@ -147,7 +184,7 @@ export interface TodayModelUsage {
  * 栏比报错强。前提是 ts 单调——系统时钟向后跳（NTP 校正/改时区）会让这里少
  * 算一段，对一张展示用的卡片是可接受的代价，不值得为它放弃早停。
  */
-export async function readTodayUsageByModel(): Promise<TodayModelUsage[]> {
+export async function readTodayUsageByModel(builtinModels: ReadonlySet<string> = new Set()): Promise<TodayModelUsage[]> {
   const dayStart = new Date()
   dayStart.setHours(0, 0, 0, 0)
   const dayStartMs = dayStart.getTime()
@@ -174,18 +211,65 @@ export async function readTodayUsageByModel(): Promise<TodayModelUsage[]> {
       if (!Number.isFinite(ts)) continue
       if (ts < dayStartMs) { reachedYesterday = true; break }
       if (record?.kind !== 'call') continue
-      const entry = byModel.get(record.model) || {
-        model: record.model, prompt: 0, output: 0, cacheRead: 0, calls: 0, cost: 0
+      const builtin = builtinModels.has(record.model)
+      const model = builtin ? BUILTIN_MODEL_LABEL : record.model
+      const entry = byModel.get(model) || {
+        model, ...(builtin ? { builtin } : {}), prompt: 0, output: 0, cacheRead: 0, calls: 0, cost: 0
       }
       entry.prompt += record.prompt || 0
       entry.output += record.output || 0
       entry.cacheRead += record.cacheRead || 0
       entry.calls += 1
       entry.cost += record.cost || 0
-      byModel.set(record.model, entry)
+      byModel.set(model, entry)
     }
     if (reachedYesterday) break
   }
   // Array.from 而不是展开：tsconfig target 低于 es2015，展开 Map 迭代器过不了 tsc
   return Array.from(byModel.values()).sort((a, b) => b.prompt - a.prompt)
+}
+
+export interface ConversationUsage {
+  /** 模型一共处理了多少 token（每次调用的 prompt + output 累计） */
+  tokens: number
+  /** 实报成本累计。只作参考：自定义端点的单价是模板的占位值，和账单对不上（见 tests/e2e/bench-cost.ts），界面上不拿它当钱数显示 */
+  cost: number
+  calls: number
+  /** 按模型分开的 token 数，多的在前（内置模型并成一行，见 BUILTIN_MODEL_LABEL） */
+  models: Array<{ model: string; tokens: number; builtin?: boolean }>
+}
+
+/**
+ * 按对话汇总用量（团队总览用：每条任务花了多少）。组长、任务负责人、交接出去的成员、判定器的调用都记在
+ * 派它的那条对话名下（conv = 对话 id 前 8 位），所以按这 8 位归并就是"这条任务一共花了多少"。
+ * 只在总览要看时读一次；流水只留两代（各 8MB 封顶），更早的任务查不到就是 0——如实少算，不去估。
+ */
+export async function readUsageByConversation(conversationIds: string[], builtinModels: ReadonlySet<string> = new Set()): Promise<Record<string, ConversationUsage>> {
+  const byPrefix = new Map<string, ConversationUsage>()
+  for (const id of conversationIds) byPrefix.set(id.slice(0, 8), { tokens: 0, cost: 0, calls: 0, models: [] })
+  if (byPrefix.size > 0) {
+    for (const path of [USAGE_LOG_PATH, USAGE_LOG_PATH + '.1']) {
+      const text = await readFile(path, 'utf-8').catch(() => '')
+      for (const line of text.split('\n')) {
+        // 先用 conv 把不相干的行筛掉，再解析：流水里绝大多数行不属于这个团队
+        const entry = byPrefix.get(/"conv":"([^"]{8})"/.exec(line)?.[1] ?? '')
+        if (!entry) continue
+        let record: { kind?: string; cost?: number; prompt?: number; output?: number; model?: string }
+        try { record = JSON.parse(line) } catch { continue }
+        if (record.kind !== 'call') continue
+        const tokens = (record.prompt || 0) + (record.output || 0)
+        entry.tokens += tokens
+        entry.cost += record.cost || 0
+        entry.calls += 1
+        if (!tokens || !record.model) continue
+        const builtin = builtinModels.has(record.model)
+        const model = builtin ? BUILTIN_MODEL_LABEL : record.model
+        const row = entry.models.find(item => item.model === model)
+        if (row) row.tokens += tokens
+        else entry.models.push({ model, tokens, ...(builtin ? { builtin } : {}) })
+      }
+    }
+    byPrefix.forEach(entry => entry.models.sort((a, b) => b.tokens - a.tokens))
+  }
+  return Object.fromEntries(conversationIds.map(id => [id, byPrefix.get(id.slice(0, 8))!]))
 }

@@ -64,7 +64,7 @@ test.use({ viewport: { width: 1100, height: 760 } })
 async function openAgentsPage(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.evaluate(() => (window as any).__appStore.getState().setActiveView('agents'))
   await expect(page.getByTestId('agents-search')).toBeVisible()
 }

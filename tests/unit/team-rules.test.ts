@@ -29,7 +29,7 @@ const registry = await import('../../src/main/hooks/hook-registry')
 const chain = await import('../../src/main/hooks/hook-chain')
 afterAll(() => rmSync(HOME, { recursive: true, force: true }))
 
-const team = store.createTeam({ name: '教研组', members: [LEAD] })
+const team = store.createTeam({ name: '教研组' })
 writeFileSync(join(team.dir, 'rules', 'no-bash.ts'), RULE('团队里不许跑 bash', 'bash'), 'utf8')
 mkdirSync(join(team.dir, 'channels', '批改', 'rules'), { recursive: true })
 writeFileSync(join(team.dir, 'channels', '批改', 'rules', 'no-bash.ts'), RULE('批改频道也不许跑 bash', 'bash'), 'utf8')
@@ -37,7 +37,8 @@ writeFileSync(join(team.dir, 'channels', '批改', 'rules', 'no-write.ts'), RULE
 
 describe('团队规则', () => {
   it('团队话题装团队的规则；有频道再装频道的，同名文件靠容器段分开', async () => {
-    const teamOnly = await registry.loadActiveHooks(undefined, { workspaceId: LEAD, teamId: team.id })
+    // 项目对话（2026-12-01 起不带 Pal）只带 teamId
+    const teamOnly = await registry.loadActiveHooks(undefined, { teamId: team.id })
     expect(teamOnly.failures).toEqual([])
     expect(teamOnly.hooks.map(h => h.id)).toEqual([`team:${team.id}/no-bash`])
     expect(teamOnly.report[0].source).toEqual({ kind: 'team', id: team.id, name: '教研组' })

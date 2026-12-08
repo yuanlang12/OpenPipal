@@ -106,7 +106,7 @@ export function FileDropHighlight(): React.JSX.Element | null {
       aria-hidden
       className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-brand-400 bg-brand-50/40 dark:bg-brand-900/15"
     >
-      <span className="px-3 py-1.5 rounded-full bg-surface-0/90 dark:bg-surface-50/90 text-[12px] text-brand-600 dark:text-brand-400 shadow-sm">
+      <span className="px-3 py-1.5 rounded-full bg-surface-0/90 dark:bg-surface-50/90 text-sw-sm text-brand-600 dark:text-brand-400 shadow-sm">
         {t('chat.input.dropFiles')}
       </span>
     </div>

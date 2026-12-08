@@ -17,11 +17,12 @@
  */
 
 import { useMemo, useState } from 'react'
-import { WorkspaceAvatar } from '../agent-mark'
 import { useTranslation } from 'react-i18next'
-import { Sparkles, CheckCircle2, AlertCircle, ChevronDown } from 'lucide-react'
+import { Sparkles, Check, X, ChevronDown } from 'lucide-react'
 import type { ChatMessage } from '../../types'
 import { MessageBubble } from '../MessageBubble'
+import { subagentName } from '../../chat/toolPhrases'
+import { processRowBodyCls, processRowChevronCls, processRowCls, processRowLabelCls, processRowPreviewCls } from './shared/processRow'
 
 import { parseSubagentMaxTurnsNotice } from '../../../../shared/runtime-notice'
 
@@ -44,8 +45,6 @@ interface ChildMessage {
 
 interface CardData {
   profile?: string
-  /** 团队交接：成员的 Pal id（卡头画成员自己的头像，标签换成"交接给"） */
-  palId?: string
   modelId?: string
   usage?: {
     input?: number
@@ -210,12 +209,7 @@ export function SubagentCard({ message }: { message: ChatMessage }) {
   const isError = !!data.errorMessage || data.stopReason === 'error' || data.stopReason === 'aborted'
 
   const u = data.usage || {}
-  const tokenParts: string[] = []
-  if (u.turns) tokenParts.push(t('chat.subagent.turns', { count: u.turns }))
-  if (u.input) tokenParts.push(`↑${fmtTokens(u.input)}`)
-  if (u.output) tokenParts.push(`↓${fmtTokens(u.output)}`)
   const cost = fmtCost(u.cost)
-  if (cost) tokenParts.push(cost)
 
   const childMessages = data.messages || []
   const hasHistory = childMessages.length > 0
@@ -227,90 +221,71 @@ export function SubagentCard({ message }: { message: ChatMessage }) {
     [childMessages, expanded, message.id, message.timestamp, noOutput]
   )
 
+  // 用量、花费、用的哪个模型是给想细究的人看的，收在点开后的最后一行；台面上只说"交给了谁、跑了几轮"
+  const usageParts: string[] = []
+  if (u.input) usageParts.push(`↑${fmtTokens(u.input)}`)
+  if (u.output) usageParts.push(`↓${fmtTokens(u.output)}`)
+  if (cost) usageParts.push(cost)
+  if (data.modelId) usageParts.push(data.modelId)
+  const abnormalStop = data.stopReason && data.stopReason !== 'stop' && data.stopReason !== 'end_turn' ? data.stopReason : ''
+  const expandable = hasHistory || usageParts.length > 0
+  // 有人话名字的帮手（verifier → 验收帮手）名字本身就说清了是谁，只写名字；别的照旧「交给帮手 · 档位名」
+  const shownName = data.profile ? subagentName(data.profile, t) : ''
+  const plainName = shownName && shownName !== data.profile ? shownName : ''
+
   return (
     <div className="flex justify-start mb-msg animate-fade-in">
-      <div className="group/sub max-w-msg w-full rounded-lg border border-brand-200/60 dark:border-brand-700/60 bg-brand-50/40 dark:bg-brand-900/20 overflow-hidden">
-        {/* 顶部：profile + status + via modelId（团队交接：成员头像 + "交接给 成员名"） */}
-        <div className="min-w-0 flex items-center gap-2 px-3 py-2 border-b border-brand-100/60 dark:border-brand-800/60" data-testid="subagent-card-header" data-pal-id={data.palId || undefined}>
-          {data.palId
-            ? <WorkspaceAvatar workspaceId={data.palId} size={16} className="text-sm leading-none shrink-0" />
-            : <Sparkles className="w-3.5 h-3.5 text-brand-500 shrink-0" />}
-          <span className="text-chat-label font-semibold text-brand-700 dark:text-brand-300 shrink-0">{data.palId ? t('chat.subagent.handoff') : t('chat.subagent.label')}</span>
-          <span
-            className="min-w-0 truncate text-chat-label text-surface-700 font-medium"
-            title={data.profile}
-          >
-            {data.profile || t('chat.subagent.unknownProfile')}
-          </span>
+      <div className="group/sub max-w-msg w-full" data-testid="subagent-card">
+        {/* 一行：状态 + "交给了哪个帮手" + 跑了几轮；和别的步骤同一个外形 */}
+        <button
+          onClick={() => expandable && setExpanded(!expanded)}
+          aria-expanded={expandable ? expanded : undefined}
+          className={`${processRowCls} ${expandable ? '' : 'cursor-default'}`}
+          title={expandable ? (expanded ? t('chat.subagent.collapseTitle') : t('chat.subagent.expandTitle')) : undefined}
+          data-testid="subagent-card-header"
+          data-profile={data.profile || undefined}
+        >
           {isError ? (
-            <AlertCircle
-              role="img"
-              aria-label={t('chat.subagent.status.failed')}
-              className="w-3.5 h-3.5 text-red-500 shrink-0"
-            />
+            <X role="img" aria-label={t('chat.subagent.status.failed')} className="w-3.5 h-3.5 text-danger shrink-0" strokeWidth={1.75} />
           ) : (
-            <CheckCircle2
-              role="img"
-              aria-label={t('chat.subagent.status.completed')}
-              className="w-3.5 h-3.5 text-emerald-500 shrink-0"
-            />
+            <Check role="img" aria-label={t('chat.subagent.status.completed')} className="w-3.5 h-3.5 text-success shrink-0" strokeWidth={1.75} />
           )}
-          {data.modelId && (
-            <span
-              className="min-w-0 max-w-[45%] truncate text-chat-small text-surface-400 ml-auto"
-              title={data.modelId}
-            >
-              {t('chat.subagent.via')} {data.modelId}
-            </span>
+          <Sparkles className="w-3.5 h-3.5 text-ink-tertiary shrink-0" strokeWidth={1.75} />
+          {!plainName && <span className="text-chat-label text-surface-500 shrink-0">{t('chat.subagent.label')}</span>}
+          <span className={processRowLabelCls} title={shownName || undefined} data-testid="subagent-card-name">{shownName || t('chat.subagent.unknownProfile')}</span>
+          {!expanded && u.turns ? <span className={processRowPreviewCls}>{t('chat.subagent.turns', { count: u.turns })}</span> : null}
+          {expandable && (
+            <ChevronDown className={`${processRowChevronCls} ${!expanded && u.turns ? '' : 'ml-auto'} ${expanded ? 'rotate-180' : ''} opacity-0 group-hover/sub:opacity-100 group-has-[:focus-visible]/sub:opacity-100`} />
           )}
-        </div>
+        </button>
 
-        {/* 展开态：嵌套对话流——直接用 MessageBubble 渲染 child messages */}
-        {expanded && (
-          <div className="px-3 py-3 max-h-[600px] overflow-auto">
-            {chatMessages.length > 0 ? (
-              chatMessages.map(m => (
-                <MessageBubble key={m.id} message={m} />
-              ))
-            ) : (
-              <div className="text-chat-label text-surface-400">{t('chat.subagent.noHistory')}</div>
-            )}
-          </div>
-        )}
-
-        {/* 折叠时显示错误提示——让用户知道失败了 */}
+        {/* 收着的时候，失败原因仍然看得见 */}
         {!expanded && isError && data.errorMessage && (
-          <div className="px-3 py-1.5 text-chat-meta text-red-500 bg-red-50/50 dark:bg-red-900/20 break-words">
+          <div className="ml-3 pl-3 py-1 text-chat-meta text-danger break-words">
             {t('chat.subagent.errorLabel')}: {localizeSubagentError(t, data.errorMessage)}
           </div>
         )}
 
-        {/* 底部：token 统计 + 展开/收起按钮 */}
-        <div className="flex items-center gap-2 px-3 py-1.5 bg-surface-50/50 dark:bg-surface-50/40 border-t border-brand-100/40 dark:border-brand-800/40">
-          <div className="flex items-center gap-2 text-chat-small text-surface-400 flex-wrap">
-            {tokenParts.length > 0
-              ? tokenParts.map((p, i) => <span key={i}>{p}</span>)
-              : <span>{t('chat.subagent.noUsage')}</span>}
-            {data.stopReason && data.stopReason !== 'stop' && data.stopReason !== 'end_turn' && (
-              <span className="max-w-full truncate text-amber-500" title={data.stopReason}>
-                {t('chat.subagent.stopReasonLabel')}: {data.stopReason}
-              </span>
+        {/* 点开：它自己的那段对话，照主对话的样子画；最后一行是用量 */}
+        {expanded && (
+          <div className={processRowBodyCls}>
+            <div className="max-h-[600px] overflow-auto">
+              {chatMessages.length > 0 ? (
+                chatMessages.map(m => (
+                  <MessageBubble key={m.id} message={m} inProcess />
+                ))
+              ) : (
+                <div className="text-chat-label text-surface-400">{t('chat.subagent.noHistory')}</div>
+              )}
+            </div>
+            {(usageParts.length > 0 || abnormalStop) && (
+              <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-chat-small text-ink-tertiary" data-testid="subagent-usage">
+                {usageParts.map((part, index) => <span key={index}>{part}</span>)}
+                {abnormalStop && <span className="text-amber-600 dark:text-amber-400" title={abnormalStop}>{t('chat.subagent.stopReasonLabel')}: {abnormalStop}</span>}
+              </div>
             )}
           </div>
-          {hasHistory && (
-            <button
-              onClick={() => setExpanded(!expanded)}
-              aria-expanded={expanded}
-              className={`ml-auto flex items-center gap-1 px-2 py-0.5 text-chat-meta font-medium text-brand-600 dark:text-brand-400 hover:bg-brand-100/60 dark:hover:bg-brand-900/40 rounded transition-all opacity-0 group-hover/sub:opacity-100 group-has-[:focus-visible]/sub:opacity-100`}
-              title={expanded ? t('chat.subagent.collapseTitle') : t('chat.subagent.expandTitle')}
-            >
-              <ChevronDown
-                className={`w-3 h-3 transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`}
-              />
-              {expanded ? t('chat.subagent.collapse') : t('chat.subagent.expand')}
-            </button>
-          )}
-        </div>
+        )}
       </div>
     </div>
   )

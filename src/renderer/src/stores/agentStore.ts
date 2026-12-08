@@ -39,16 +39,24 @@ export interface Workspace {
   dir: string
 }
 
-// ---- 团队（teams/<id>/）----
+// ---- 团队（teams/<id>/，界面上叫「项目」：一个 AI 在主对话里协调、自己把每条任务做完，没有成员和组长）----
 
 export type TeamTier = 'readonly' | 'auto' | 'full'
+
+/** 团队停着：暂停 / 归档（主进程 team-store 的 TeamStatus；没有 = 正常） */
+export type TeamStatus = 'paused' | 'archived'
+/** 团队为什么停着（顶替输入框的那一条按它摆）：暂停 / 归档，或者在云端电脑上（正在搬也算） */
+export type TeamHalt = TeamStatus | 'cloud'
+/** 在云端电脑上优先：那时本机这份一律停着，不看 status */
+export const teamHaltOf = (team: { status?: TeamStatus; cloud?: unknown } | undefined): TeamHalt | undefined => (team?.cloud ? 'cloud' : team?.status)
 
 export interface TeamSummary {
   id: string
   name: string
-  lead: string
-  members: string[]
   tier: TeamTier
+  status?: TeamStatus
+  /** 搬到了云端电脑上（主进程算好的）；'moving' = 正在搬。在就停着，界面给"打开 / 搬回本机" */
+  cloud?: { url: string; ready: boolean } | 'moving'
   channels: string[]
   createdAt: number
   updatedAt: number
@@ -68,12 +76,14 @@ interface AgentActions {
   deleteWorkspace: (id: string) => Promise<void>
   // Team
   loadTeams: () => Promise<void>
-  /** 团队目录变了（主进程 team:changed / 话题跑完兜底）：团队列表与 Pal 列表（组长刚建的成员）一起重拉 */
+  /** 团队目录变了（主进程 team:changed / 话题跑完兜底）：团队列表与 Pal 列表一起重拉（老团队搬回本机时会带回它名单上的 Pal） */
   refreshTeams: () => Promise<void>
-  /** 组建：主进程先造默认组长 + 团队目录；名字、章程、成员都在话题里跟组长聊出来 */
+  /** 新建项目：主进程只建团队目录（叫「新项目」、章程空着）；名字和章程在主对话里聊出来 */
   foundTeam: () => Promise<TeamSummary>
-  createTeam: (data: { name: string; members: string[]; lead?: string; tier?: TeamTier; charter?: string }) => Promise<TeamSummary>
+  createTeam: (data: { name: string; tier?: TeamTier; charter?: string }) => Promise<TeamSummary>
   deleteTeam: (id: string) => Promise<void>
+  /** 暂停 / 归档整个团队；null = 恢复。主进程会把正在跑的一并停下 */
+  setTeamStatus: (id: string, status: TeamStatus | null) => Promise<void>
 }
 
 export const useAgentStore = create<AgentState & AgentActions>((set, get) => ({
@@ -99,8 +109,7 @@ export const useAgentStore = create<AgentState & AgentActions>((set, get) => ({
 
   foundTeam: async () => {
     const team = await window.api.foundTeam!()
-    const [teams, workspaces] = await Promise.all([window.api.listTeams?.() || [], window.api.listAgentWorkspaces?.() || []])
-    set({ teams, workspaces })
+    set({ teams: await window.api.listTeams?.() || [] })
     return team
   },
 
@@ -115,6 +124,11 @@ export const useAgentStore = create<AgentState & AgentActions>((set, get) => ({
     await window.api.deleteTeam!(id)
     const list = await window.api.listTeams?.() || []
     set({ teams: list })
+  },
+
+  setTeamStatus: async (id, status) => {
+    await window.api.setTeamStatus!(id, status)
+    await get().loadTeams()
   },
 
 

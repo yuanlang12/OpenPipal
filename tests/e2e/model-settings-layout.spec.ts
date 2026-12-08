@@ -68,7 +68,7 @@ window.api = {
 async function openModelTab(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.waitForSelector('textarea', { timeout: 10000 })
   await page.getByRole('button', { name: '设置' }).first().click()
   await page.getByRole('button', { name: '模型', exact: true }).click()

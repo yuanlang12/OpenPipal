@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { toDisplayError, renderDisplayError, type DisplayError } from '../utils/mainError'
 import { displayModelEntryName } from '../utils/modelDisplay'
 import { AnchoredMenu } from './shared/AnchoredMenu'
+import { Button, Collapse, EmptyState, IconButton, PageHeader } from './ui'
+import { Field, Segmented } from './settingsControls'
 
 interface ThinkingBudgets {
   low: number
@@ -90,7 +92,7 @@ function ThinkingBudgetEditor({
         value={mode}
         onChange={e => onModeChange(e.target.value as ThinkingBudgetMode)}
         data-testid={`${testIdPrefix}-mode`}
-        className="w-full text-[12px] text-surface-700 bg-surface-50 border border-surface-100 rounded-md px-2.5 py-1.5 outline-none focus:border-brand-400 transition-colors"
+        className="op-input"
       >
         <option value="auto">{t(autoLabelKey)}</option>
         <option value="custom">{t('settings.model.thinkingBudget.modes.custom')}</option>
@@ -100,8 +102,8 @@ function ThinkingBudgetEditor({
         <>
           <div className="grid grid-cols-3 gap-2">
             {(['low', 'medium', 'high'] as const).map(level => (
-              <label key={level} className="space-y-1">
-                <span className="block text-[10px] text-surface-400">
+              <label key={level} className="min-w-0 space-y-1">
+                <span className="block text-sw-sm text-ink-secondary">
                   {t(`settings.model.thinkingBudget.levels.${level}`)}
                 </span>
                 <input
@@ -111,12 +113,12 @@ function ThinkingBudgetEditor({
                   value={draft[level]}
                   onChange={e => setValue(level, e.target.value)}
                   data-testid={`${testIdPrefix}-${level}`}
-                  className="w-full text-[12px] px-2 py-1.5 rounded-md border border-surface-100 bg-surface-0 dark:bg-surface-50 outline-none focus:border-brand-400"
+                  className="op-input tabular-nums"
                 />
               </label>
             ))}
           </div>
-          <p className={`text-[10px] ${invalid ? 'text-red-500' : 'text-surface-400'}`}>
+          <p className={`text-sw-sm ${invalid ? 'text-danger' : 'text-ink-tertiary'}`}>
             {invalid
               ? t('settings.model.thinkingBudget.invalid')
               : t('settings.model.thinkingBudget.help')}
@@ -757,28 +759,23 @@ export function ModelSettings() {
         : t('settings.model.context.help')
 
   const renderPresetRow = (p: ModelPreset) => (
-    <div
-      key={p.id}
-      className={`flex items-center gap-3 p-3 rounded-lg border transition-colors ${
-        p.active
-          ? 'border-brand-200 dark:border-brand-700 bg-brand-50 dark:bg-brand-900/20'
-          : 'border-surface-100 hover:border-surface-200'
-      }`}
-    >
+    <div key={p.id} className="flex items-center gap-3 py-2.5 pl-3 pr-2">
+      {/* 圆点 = 设为默认模型；实心的就是现在在用的 */}
       <button
+        type="button"
         onClick={() => handleSwitch(p.id)}
-        className={`w-4 h-4 rounded-full border-2 shrink-0 transition-colors ${
-          p.active ? 'border-brand-500 bg-brand-500' : 'border-surface-300'
+        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 transition-colors duration-fast ease-smooth focus-visible:outline-none focus-visible:shadow-[var(--op-focus-ring)] ${
+          p.active ? 'border-brand-500 bg-brand-500' : 'border-border-heavy hover:border-brand-500'
         }`}
       >
-        {p.active && <Check className="w-3 h-3 text-white" strokeWidth={3} />}
+        {p.active && <Check className="h-3 w-3 text-ink-on-accent" strokeWidth={3} />}
       </button>
-      <div className="flex-1 min-w-0">
-        <span className="text-[13px] font-medium text-surface-700 block truncate">{displayModelEntryName(p, t, 'settings.model.preset.builtinModel')}</span>
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-[11px] text-surface-400 truncate">{displayModelEntryName({ name: p.model, builtin: p.builtin }, t, 'settings.model.preset.builtinModel')}</span>
+      <div className="min-w-0 flex-1">
+        <span className="block truncate text-sw-base font-medium text-ink-primary">{displayModelEntryName(p, t, 'settings.model.preset.builtinModel')}</span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate text-sw-sm text-ink-tertiary">{displayModelEntryName({ name: p.model, builtin: p.builtin }, t, 'settings.model.preset.builtinModel')}</span>
           {p.supportsThinking && (
-            <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-surface-100 text-surface-500 shrink-0">
+            <span className="shrink-0 rounded-full bg-[var(--sw-list-active)] px-1.5 py-0.5 text-sw-xs text-ink-secondary">
               {p.supportsEffortDial
                 ? t('settings.model.preset.thinkingLevels')
                 : t('settings.model.preset.thinkingToggle')}
@@ -788,20 +785,27 @@ export function ModelSettings() {
       </div>
       {!p.builtin && (
         <>
-          <button
+          <IconButton
+            size="sm"
             onClick={() => handleEdit(p.id)}
             data-testid={`edit-model-${p.id}`}
-            className="text-surface-300 hover:text-surface-500 transition-colors p-1"
-            title={t('settings.model.preset.edit')}
-          >
-            <Edit2 className="w-3.5 h-3.5" />
-          </button>
-          <button onClick={() => handleDelete(p.id)} className="text-surface-300 hover:text-red-400 transition-colors p-1" title={t('settings.model.preset.delete')}>
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
+            label={t('settings.model.preset.edit')}
+            icon={<Edit2 />}
+          />
+          <IconButton
+            size="sm"
+            onClick={() => handleDelete(p.id)}
+            label={t('settings.model.preset.delete')}
+            icon={<Trash2 />}
+          />
         </>
       )}
     </div>
+  )
+
+  /** 模型列表：一个描边框，行与行之间细线 */
+  const presetList = (models: ModelPreset[]) => (
+    <div className="divide-y divide-border-light overflow-hidden rounded-lg border border-border">{models.map(renderPresetRow)}</div>
   )
 
   const closeForm = (): void => { setShowForm(false); setEditingId(null) }
@@ -811,16 +815,18 @@ export function ModelSettings() {
   // 300 行 JSX(含 57 处 t() 查表)在列表视图的每次渲染里白建一遍再丢掉。
   const formView = !showForm ? null : (
       <div className="space-y-4">
-        <div className="flex items-center gap-2">
-          <button
+        <div className="flex min-w-0 items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={closeForm}
             data-testid="model-form-back"
-            className="flex items-center gap-1 -ml-1 px-1.5 py-1 rounded-md text-[12px] text-surface-500 hover:text-surface-700 hover:bg-surface-50 transition-colors"
+            icon={<ChevronLeft />}
+            className="-ml-2.5"
           >
-            <ChevronLeft className="w-3.5 h-3.5" />
             {t('common.actions.back')}
-          </button>
-          <span className="text-[13px] font-medium text-surface-700">
+          </Button>
+          <span className="min-w-0 truncate text-sw-base font-semibold text-ink-primary">
             {editingId
               ? t('settings.model.form.editTitle')
               : formEntry === 'provider'
@@ -828,11 +834,10 @@ export function ModelSettings() {
                 : t('settings.model.form.addTitle')}
           </span>
         </div>
-      <div className="p-4 rounded-lg border border-surface-100 space-y-2.5">
+        <div className="space-y-4">
 
           {/* Provider */}
-          <div>
-            <label className="block text-[11px] text-surface-400 mb-1">{t('settings.model.form.providerLabel')}</label>
+          <Field label={t('settings.model.form.providerLabel')}>
             {/* 不用原生 <select>：目录接进来后这里有 30+ 家，macOS 会把系统菜单按选中项
                 对齐到触发框、整体顶出窗口顶部，且不受任何 CSS 控制 */}
             <button
@@ -842,10 +847,10 @@ export function ModelSettings() {
               aria-haspopup="listbox"
               aria-expanded={showProviderMenu}
               onClick={() => { setProviderQuery(''); setShowProviderMenu(o => !o) }}
-              className="w-full flex items-center justify-between gap-2 text-[13px] text-surface-700 bg-surface-50 border border-surface-100 rounded-md px-2.5 py-1.5 outline-none hover:border-surface-200 focus:border-brand-400 transition-colors"
+              className="op-input flex items-center justify-between gap-2 text-left"
             >
               <span className="truncate">{providerLabelOf(provider)}</span>
-              <ChevronDown className="w-3.5 h-3.5 shrink-0 text-surface-400" />
+              <ChevronDown className="h-4 w-4 shrink-0 text-ink-tertiary" />
             </button>
             {/* 条件挂载而不是把 open 交给浮层自己判：children 是普通 props，
                 菜单关着时也会被整个求值一遍再扔掉 */}
@@ -856,16 +861,16 @@ export function ModelSettings() {
               onClose={() => setShowProviderMenu(false)}
               testId="model-provider-menu"
             >
-              <div className="sticky top-0 bg-surface-0 dark:bg-surface-50 p-1.5 border-b border-surface-100">
+              <div className="sticky top-0 border-b border-border-light bg-surface-elevated p-1.5">
                 <div className="relative">
-                  <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-surface-300" />
+                  <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-tertiary" />
                   <input
                     autoFocus
                     value={providerQuery}
                     onChange={e => setProviderQuery(e.target.value)}
                     placeholder={t('settings.model.form.providerSearchPlaceholder')}
                     data-testid="model-provider-search"
-                    className="w-full text-[12px] text-surface-700 bg-surface-50 dark:bg-surface-100 border border-surface-100 rounded-md pl-6 pr-2 py-1 outline-none focus:border-brand-400"
+                    className="op-input op-input-sm pl-8"
                   />
                 </div>
               </div>
@@ -878,77 +883,57 @@ export function ModelSettings() {
                   aria-selected={key === provider}
                   data-testid={`model-provider-option-${key}`}
                   onClick={() => { handleProviderChange(key); setShowProviderMenu(false) }}
-                  className={`w-full text-left px-2.5 py-1.5 hover:bg-surface-50 dark:hover:bg-surface-100 transition-colors ${key === provider ? 'bg-brand-50 dark:bg-brand-900/20' : ''}`}
+                  className={`w-full px-3 py-1.5 text-left transition-colors hover:bg-[var(--sw-list-hover)] ${key === provider ? 'bg-[var(--sw-list-active)]' : ''}`}
                 >
-                  <span className={`block text-[13px] truncate ${key === provider ? 'text-brand-600' : 'text-surface-600'}`}>
+                  <span className={`block truncate text-sw-base ${key === provider ? 'font-medium text-ink-primary' : 'text-ink-secondary'}`}>
                     {providerLabelOf(key)}
                   </span>
-                  <span className="block text-[10px] text-surface-400 truncate">
+                  <span className="block truncate text-sw-sm text-ink-tertiary">
                     {key === 'custom' ? t('settings.model.form.providerCustomHint') : `${p.models.length} · ${hostOf(p.baseUrl)}`}
                   </span>
                 </button>
               ))}
             </AnchoredMenu>
             )}
-          </div>
+          </Field>
 
           {/* 接口格式：只有自定义 provider 才需要选——内置服务商协议是固定的 */}
           {provider === 'custom' && (
-            <div>
-              <label className="block text-[11px] text-surface-400 mb-1">{t('settings.model.form.apiFormatLabel')}</label>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                <button type="button" onClick={() => setApiFormat('openai')}
-                  className={`w-full text-[12px] px-2.5 py-1.5 rounded-md border transition-colors ${
-                    apiFormat === 'openai'
-                      ? 'border-brand-400 bg-brand-50 dark:bg-brand-900/20 text-brand-700 dark:text-brand-300'
-                      : 'border-surface-100 text-surface-500 hover:text-surface-700'
-                  }`}>
-                  {t('settings.model.form.openAiCompatibleDefault')}
-                </button>
-                <button type="button" onClick={() => setApiFormat('anthropic')}
-                  className={`w-full text-[12px] px-2.5 py-1.5 rounded-md border transition-colors ${
-                    apiFormat === 'anthropic'
-                      ? 'border-brand-400 bg-brand-50 dark:bg-brand-900/20 text-brand-700 dark:text-brand-300'
-                      : 'border-surface-100 text-surface-500 hover:text-surface-700'
-                  }`}>
-                  Anthropic (v1/messages)
-                </button>
-                <button type="button" onClick={() => setApiFormat('openai-responses')}
-                  className={`w-full text-[12px] px-2.5 py-1.5 rounded-md border transition-colors ${
-                    apiFormat === 'openai-responses'
-                      ? 'border-brand-400 bg-brand-50 dark:bg-brand-900/20 text-brand-700 dark:text-brand-300'
-                      : 'border-surface-100 text-surface-500 hover:text-surface-700'
-                  }`}>
-                  OpenAI Responses
-                </button>
-              </div>
-              <span className="block text-[10.5px] text-surface-400 mt-1">
-                {t('settings.model.form.apiFormatHelp')}
-              </span>
-            </div>
+            <Field label={t('settings.model.form.apiFormatLabel')} hint={t('settings.model.form.apiFormatHelp')}>
+              <Segmented
+                fill
+                value={apiFormat}
+                onChange={setApiFormat}
+                options={[
+                  { value: 'openai', label: t('settings.model.form.openAiCompatibleDefault') },
+                  { value: 'anthropic', label: 'Anthropic (v1/messages)' },
+                  { value: 'openai-responses', label: 'OpenAI Responses' },
+                ]}
+              />
+            </Field>
           )}
 
           {/* Base URL */}
-          <div>
-            <label className="block text-[11px] text-surface-400 mb-1">{t('settings.model.form.baseUrlLabel')}</label>
+          <Field label={t('settings.model.form.baseUrlLabel')}>
             <input type="text" value={baseUrl} onChange={e => setBaseUrl(e.target.value)}
               readOnly={endpointLocked}
               data-testid="model-base-url"
               placeholder={provider === 'custom' && apiFormat === 'anthropic' ? 'https://your-gateway.com' : 'https://api.openai.com/v1'}
-              className={`w-full text-[13px] border border-surface-100 rounded-md px-2.5 py-1.5 outline-none transition-colors ${
+              className={`op-input ${
                 endpointLocked
-                  ? 'text-surface-400 bg-surface-100/60 cursor-default'
-                  : 'text-surface-700 bg-surface-50 focus:border-brand-400'
+                  ? 'cursor-default bg-surface-secondary text-ink-tertiary'
+                  : ''
               }`} />
             {catalogEntry ? (
-              <div className="flex items-center gap-2 mt-1">
-                <span className="text-[10.5px] text-surface-400">
+              <div className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5">
+                <span className="text-sw-sm text-ink-tertiary">
                   {endpointUnlocked
                     ? t('settings.model.form.endpointOverridden')
                     : t('settings.model.form.endpointFromCatalog')}
                 </span>
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="sm"
                   data-testid="model-endpoint-advanced"
                   onClick={() => {
                     // 收进"高级"：镜像/代理是少数场景，但不给入口的话这类用户只能退回自定义、
@@ -956,13 +941,13 @@ export function ModelSettings() {
                     if (endpointUnlocked) setBaseUrl(catalogEntry.baseUrl)
                     setEndpointUnlocked(u => !u)
                   }}
-                  className="text-[10.5px] text-brand-600 hover:text-brand-700 transition-colors"
+                  className="px-1.5 text-brand-600 dark:text-brand-400"
                 >
                   {endpointUnlocked ? t('settings.model.form.endpointRestore') : t('settings.model.form.endpointEdit')}
-                </button>
+                </Button>
               </div>
             ) : (
-              <span className="block text-[10.5px] text-surface-400 mt-1">
+              <span className="mt-1.5 block text-sw-sm text-ink-tertiary">
                 {apiFormat === 'anthropic'
                   ? t('settings.model.form.baseUrlHelpAnthropic')
                   : apiFormat === 'openai-responses'
@@ -970,33 +955,31 @@ export function ModelSettings() {
                     : t('settings.model.form.baseUrlHelpDefault')}
               </span>
             )}
-          </div>
+          </Field>
 
           {/* API Key */}
-          <div>
-            <label className="block text-[11px] text-surface-400 mb-1">{t('settings.model.form.apiKeyLabel')}</label>
+          <Field label={t('settings.model.form.apiKeyLabel')}>
             <div className="relative">
               <input type={showKey ? 'text' : 'password'} value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder="sk-..."
-                className="w-full text-[13px] text-surface-700 bg-surface-50 border border-surface-100 rounded-md px-2.5 py-1.5 pr-8 outline-none focus:border-brand-400 transition-colors" />
-              <button
+                className="op-input pr-9" />
+              <IconButton
+                size="sm"
                 onClick={() => setShowKey(s => !s)}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-surface-300 hover:text-surface-500 transition-colors"
+                className="absolute right-1 top-1/2 -translate-y-1/2"
                 tabIndex={-1}
-                title={showKey ? t('settings.model.form.hideApiKey') : t('settings.model.form.showApiKey')}
-              >
-                {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              </button>
+                label={showKey ? t('settings.model.form.hideApiKey') : t('settings.model.form.showApiKey')}
+                icon={showKey ? <EyeOff /> : <Eye />}
+              />
             </div>
-          </div>
+          </Field>
 
           {/* Model */}
-          <div>
-            <label className="block text-[11px] text-surface-400 mb-1">{t('settings.model.form.modelLabel')}</label>
+          <Field label={t('settings.model.form.modelLabel')}>
             <input ref={modelInputRef} type="text" value={model} onChange={e => setModel(e.target.value)}
               onFocus={() => { if (modelSuggestions.length > 0) setShowModelDropdown(true) }}
               onClick={() => { if (modelSuggestions.length > 0) setShowModelDropdown(true) }}
               placeholder={t('settings.model.form.modelPlaceholder')}
-              className="w-full text-[13px] text-surface-700 bg-surface-50 border border-surface-100 rounded-md px-2.5 py-1.5 outline-none focus:border-brand-400 transition-colors" />
+              className="op-input" />
             {showModelDropdown && filteredSuggestions.length > 0 && (
             <AnchoredMenu
               anchorRef={modelInputRef}
@@ -1008,10 +991,10 @@ export function ModelSettings() {
                 <button key={entry.id} type="button" onClick={() => pickCatalogModel(entry)}
                   role="option" data-menu-item aria-selected={entry.id === model}
                   data-testid={`model-suggestion-${entry.id}`}
-                  className={`w-full text-left px-2.5 py-1.5 hover:bg-surface-50 dark:hover:bg-surface-100 transition-colors ${entry.id === model ? 'bg-brand-50' : ''}`}>
-                  <span className={`block text-[13px] truncate ${entry.id === model ? 'text-brand-600' : 'text-surface-600'}`}>{entry.id}</span>
+                  className={`w-full px-3 py-1.5 text-left transition-colors hover:bg-[var(--sw-list-hover)] ${entry.id === model ? 'bg-[var(--sw-list-active)]' : ''}`}>
+                  <span className={`block truncate text-sw-base ${entry.id === model ? 'font-medium text-ink-primary' : 'text-ink-secondary'}`}>{entry.id}</span>
                   {(entry.contextWindow || entry.reasoning || entry.known === false) && (
-                    <span className="block text-[10px] text-surface-400 mt-0.5">
+                    <span className="mt-0.5 block text-sw-sm text-ink-tertiary">
                       {[
                         entry.contextWindow ? `${Math.round(entry.contextWindow / 1000)}K` : null,
                         entry.reasoning ? t('settings.model.form.capabilityThinking') : null,
@@ -1024,63 +1007,63 @@ export function ModelSettings() {
               ))}
             </AnchoredMenu>
             )}
-            <div className="flex items-center gap-2 mt-1">
+            <div className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5">
               {modelSuggestions.length > 0 && (
-                <span className="text-[10.5px] text-surface-400">
+                <span className="text-sw-sm text-ink-tertiary">
                   {remoteFresh?.models
                     ? t('settings.model.form.modelRemoteHint', { count: modelSuggestions.length })
                     : t('settings.model.form.modelSearchHint', { count: modelSuggestions.length })}
                 </span>
               )}
               {/* 手动入口：改了 key / 地址想重新问一次，不必先走一遍测试连接 */}
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="sm"
                 data-testid="model-fetch-remote"
                 disabled={!baseUrl.trim() || remoteLoading}
                 onClick={() => handleFetchRemoteModels()}
-                className="flex items-center gap-1 text-[10.5px] text-brand-600 hover:text-brand-700 disabled:text-surface-300 transition-colors"
+                icon={<RefreshCw className={remoteLoading ? 'animate-spin' : ''} />}
+                className={`px-1.5 text-brand-600 dark:text-brand-400 ${modelSuggestions.length > 0 ? '' : '-ml-1.5'}`}
               >
-                <RefreshCw className={`w-3 h-3 ${remoteLoading ? 'animate-spin' : ''}`} />
                 {remoteLoading
                   ? t('settings.model.form.modelFetching')
                   : t('settings.model.form.modelFetchRemote')}
-              </button>
+              </Button>
             </div>
             {remoteFresh?.error && (
-              <span className="block text-[10.5px] text-surface-400 mt-1" data-testid="model-fetch-remote-error">
+              <span className="mt-1 block text-sw-sm text-ink-tertiary" data-testid="model-fetch-remote-error">
                 {renderDisplayError(t, remoteFresh.error)}
               </span>
             )}
-          </div>
+          </Field>
 
           {/* 思考能力 */}
-          <div className="pt-1">
-            <label className="flex items-start gap-2 cursor-pointer select-none">
+          <div>
+            <label className="flex cursor-pointer select-none items-start gap-2.5">
               <input
                 type="checkbox"
                 checked={supportsThinking}
                 onChange={e => setSupportsThinking(e.target.checked)}
                 className="sw-checkbox mt-0.5"
               />
-              <span className="flex-1">
-                <span className="flex items-center gap-1 text-[12px] text-surface-700">
-                  <Brain className="w-3.5 h-3.5" />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5 text-sw-base text-ink-primary">
+                  <Brain className="h-4 w-4 shrink-0 text-ink-tertiary" />
                   {t('settings.model.form.thinking.title')}
                 </span>
-                <span className="block text-[10.5px] text-surface-400 mt-0.5">
+                <span className="mt-0.5 block text-sw-sm text-ink-secondary">
                   {t('settings.model.form.thinking.description')}
                 </span>
               </span>
             </label>
             {supportsThinking && (provider === 'custom' || provider === 'zai') && (
-              <div className="mt-2 pl-5 space-y-2.5">
-                <div>
-                  <label className="block text-[10.5px] text-surface-400 mb-1">{t('settings.model.form.thinking.protocolLabel')}</label>
+              <div className="mt-3 space-y-3 pl-[26px]">
+                <Field label={t('settings.model.form.thinking.protocolLabel')} hint={t('settings.model.form.thinking.overrideHelp')}>
                   <select
                     value={thinkingFormat}
                     onChange={e => setThinkingFormat(e.target.value as typeof thinkingFormat)}
                     data-testid="model-thinking-format"
-                    className="w-full text-[12px] text-surface-700 bg-surface-50 border border-surface-100 rounded-md px-2.5 py-1.5 outline-none focus:border-brand-400 transition-colors"
+                    className="op-input"
                   >
                     <option value="auto">{t('settings.model.form.thinking.autoOverride')}</option>
                     <option value="zai">GLM / Z.AI</option>
@@ -1088,17 +1071,14 @@ export function ModelSettings() {
                     <option value="deepseek">DeepSeek / thinking</option>
                     <option value="openai">OpenAI / reasoning_effort</option>
                   </select>
-                  <span className="block text-[10px] text-surface-400 mt-1">
-                    {t('settings.model.form.thinking.overrideHelp')}
-                  </span>
-                </div>
+                </Field>
                 {qwenThinkingSelected && (
-                  <div className="rounded-md bg-surface-50 dark:bg-surface-50/40 p-2.5 space-y-1.5">
-                    <span className="block text-[10.5px] font-medium text-surface-500">
+                  <div className="space-y-2 rounded-md bg-surface-secondary p-3">
+                    <span className="block text-sw-sm font-medium text-ink-secondary">
                       {t('settings.model.form.thinking.qwenDepth')}
                     </span>
                     {nativeQwen38 ? (
-                      <p className="text-[10px] text-surface-400">
+                      <p className="text-sw-sm text-ink-tertiary">
                         {t('settings.model.form.thinking.qwen38Native')}
                       </p>
                     ) : (
@@ -1111,7 +1091,7 @@ export function ModelSettings() {
                           autoLabelKey="settings.model.form.thinking.inheritAuto"
                           testIdPrefix="model-thinking-budget"
                         />
-                        <p className="text-[10px] text-surface-400">
+                        <p className="text-sw-sm text-ink-tertiary">
                           {t('settings.model.form.thinking.qwen37Defaults')}
                         </p>
                       </>
@@ -1123,19 +1103,19 @@ export function ModelSettings() {
           </div>
 
           {/* 图片输入能力 */}
-          <div className="pt-1">
-            <label className="flex items-start gap-2 cursor-pointer select-none">
+          <div>
+            <label className="flex cursor-pointer select-none items-start gap-2.5">
               <input
                 type="checkbox"
                 checked={supportsImages}
                 onChange={e => setSupportsImages(e.target.checked)}
                 className="sw-checkbox mt-0.5"
               />
-              <span className="flex-1">
-                <span className="text-[12px] text-surface-700">
+              <span className="min-w-0 flex-1">
+                <span className="text-sw-base text-ink-primary">
                   {t('settings.model.form.images.title')}
                 </span>
-                <span className="block text-[10.5px] text-surface-400 mt-0.5">
+                <span className="mt-0.5 block text-sw-sm text-ink-secondary">
                   {t('settings.model.form.images.description')}
                 </span>
               </span>
@@ -1143,8 +1123,7 @@ export function ModelSettings() {
           </div>
 
           {/* 上下文窗口 */}
-          <div className="pt-1">
-            <span className="block text-[12px] text-surface-700 mb-1">{t('settings.model.context.title')}</span>
+          <Field label={t('settings.model.context.title')} hint={contextHelp}>
             <div className="flex items-center gap-2">
               <select
                 value={contextWindowChoice}
@@ -1162,7 +1141,7 @@ export function ModelSettings() {
                     setContextWindow(choice)
                   }
                 }}
-                className="flex-1 text-[13px] text-surface-700 bg-surface-0 dark:bg-surface-50 border border-surface-100 rounded-md px-2.5 py-1.5 outline-none focus:border-brand-400"
+                className="op-input min-w-0 flex-1"
               >
                 <option value="default">{t('settings.model.context.automatic')}</option>
                 {CONTEXT_WINDOW_PRESETS.map(preset => (
@@ -1175,13 +1154,12 @@ export function ModelSettings() {
                 ))}
                 <option value="custom">{t('settings.model.context.custom')}</option>
               </select>
-              <button
+              <Button
                 onClick={handleDetectCtx}
                 disabled={!model}
-                className="text-[12px] px-3 py-1.5 rounded-md border border-surface-100 text-surface-500 hover:text-surface-700 transition-colors disabled:opacity-40"
               >
                 {t('settings.model.context.detect')}
-              </button>
+              </Button>
             </div>
             {contextWindowChoice === 'custom' && (
               <input
@@ -1190,18 +1168,14 @@ export function ModelSettings() {
                 value={contextWindow}
                 onChange={e => setContextWindow(e.target.value)}
                 placeholder={t('settings.model.context.exactPlaceholder')}
-                className="w-full mt-2 text-[13px] px-2.5 py-1.5 rounded-md border border-surface-100 bg-surface-0 dark:bg-surface-50 outline-none focus:border-brand-400"
+                className="op-input mt-2 tabular-nums"
               />
             )}
-            <span className="block text-[10.5px] text-surface-400 mt-1">
-              {contextHelp}
-            </span>
-          </div>
+          </Field>
 
-          {/* Actions */}
-          <div className="flex items-center gap-2 pt-1 flex-wrap">
-            <button onClick={handleTest} disabled={!apiKey || !model || connectionStatus === 'testing'}
-              className="flex items-center gap-1 text-[12px] px-3 py-1.5 rounded-md border border-surface-100 text-surface-500 hover:text-surface-700 transition-colors disabled:opacity-40">
+          {/* Actions：主操作在右 */}
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border-light pt-4">
+            <Button onClick={handleTest} disabled={!apiKey || !model || connectionStatus === 'testing'}>
               {connectionStatus === 'testing' ? t('settings.model.actions.testing')
                 : connectionStatus === 'success'
                   ? (autoCorrected
@@ -1210,34 +1184,33 @@ export function ModelSettings() {
                 : connectionStatus === 'error'
                   ? t('settings.model.actions.failed')
                   : t('settings.model.actions.testConnection')}
-            </button>
-            <button onClick={handleTestThinking} disabled={!apiKey || !model || thinkingStatus === 'testing'}
-              className="flex items-center gap-1 text-[12px] px-3 py-1.5 rounded-md border border-surface-100 text-surface-500 hover:text-surface-700 transition-colors disabled:opacity-40"
-              title={t('settings.model.actions.thinkingTitle')}>
-              <Brain className="w-3 h-3" />
+            </Button>
+            <Button onClick={handleTestThinking} disabled={!apiKey || !model || thinkingStatus === 'testing'}
+              title={t('settings.model.actions.thinkingTitle')}
+              icon={<Brain />}>
               {thinkingStatus === 'testing' ? t('settings.model.actions.thinkingTesting')
                 : thinkingStatus === 'detected' ? t('settings.model.actions.thinkingDetected')
                 : thinkingStatus === 'not_detected' ? t('settings.model.actions.thinkingNotDetected')
                 : thinkingStatus === 'error' ? t('settings.model.actions.failed')
                 : t('settings.model.actions.testThinking')}
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="primary"
               onClick={handleSave}
               disabled={!apiKey || !model || thinkingBudgetInvalid}
-              data-testid="model-save"
-              className="text-[12px] px-3 py-1.5 rounded-md bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors disabled:opacity-40">
+              data-testid="model-save">
               {editingId ? t('settings.model.actions.update') : t('settings.model.actions.save')}
-            </button>
+            </Button>
           </div>
           {connectionStatus === 'error' && (
-            <p className="text-[11px] text-red-500 break-words">
+            <p className="text-sw-sm text-danger break-words">
               {connectionErrorOverride
                 ? t(connectionErrorOverride.key, connectionErrorOverride.params)
                 : (connectionError || t(connectionErrorKey))}
             </p>
           )}
           {connectionStatus === 'success' && autoCorrected && (
-            <p className="text-[11px] text-surface-400 break-words">
+            <p className="break-words text-sw-sm text-ink-tertiary">
               {t('settings.model.status.autoCorrected', {
                 baseUrl,
                 action: editingId ? t('settings.model.actions.update') : t('settings.model.actions.save'),
@@ -1245,14 +1218,14 @@ export function ModelSettings() {
             </p>
           )}
           {thinkingStatus === 'error' && (
-            <p className="text-[11px] text-red-500 break-words">
+            <p className="text-sw-sm text-danger break-words">
               {thinkingError
                 ? t('settings.model.status.thinkingFailed', { error: renderDisplayError(t, thinkingError) })
                 : t('settings.model.errors.thinkingDetectionUnsupported')}
             </p>
           )}
           {thinkingStatus === 'not_detected' && (
-            <p className="text-[11px] text-surface-400">{t('settings.model.status.thinkingNotDetectedHelp')}</p>
+            <p className="text-sw-sm text-ink-tertiary">{t('settings.model.status.thinkingNotDetectedHelp')}</p>
           )}
         </div>
 
@@ -1265,33 +1238,34 @@ export function ModelSettings() {
   const railRow = (key: string, label: string, models: ModelPreset[], prov?: ProviderEntity): JSX.Element => (
     <button
       key={key}
+      type="button"
       onClick={() => selectProvider(key, prov)}
       data-testid={`select-provider-${key}`}
       aria-current={selectedKey === key ? 'true' : undefined}
-      className={`w-full rounded-md px-2 py-2 transition-colors ${
+      className={`flex h-8 w-full items-center rounded-md px-2.5 transition-colors duration-fast ease-smooth focus-visible:outline-none focus-visible:shadow-[var(--op-focus-ring)] ${
         selectedKey === key && wide
-          ? 'bg-surface-100'
-          : 'hover:bg-surface-50 dark:hover:bg-surface-100/60'
+          ? 'bg-[var(--sw-list-active)] text-ink-primary'
+          : 'text-ink-secondary hover:bg-[var(--sw-list-hover)] hover:text-ink-primary'
       }`}
     >
       <span className="flex flex-1 min-w-0 items-center gap-2 text-left">
-        <Box className="w-3.5 h-3.5 shrink-0 text-surface-400" />
-        <span className="text-[12.5px] font-medium text-surface-600 truncate">{label}</span>
-        <span className="ml-auto flex items-center gap-1.5 shrink-0">
+        <Box className="h-4 w-4 shrink-0 text-ink-tertiary" />
+        <span className="text-sw-sm font-medium truncate" title={label}>{label}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {/* 绿点 = 当前在用的模型住在这家 */}
-          {activeIn(models) && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
-          {!wide && <ChevronRight className="w-3.5 h-3.5 text-surface-300" />}
+          {activeIn(models) && <span className="h-1.5 w-1.5 rounded-full bg-success" />}
+          {!wide && <ChevronRight className="h-4 w-4 text-ink-tertiary" />}
         </span>
       </span>
     </button>
   )
 
   const rail = (
-    <div className="flex flex-col h-full min-h-0">
-      <div className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-3">
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-2">
         {builtinGroups.length > 0 && (
           <div>
-            <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wider text-surface-300">
+            <div className="op-section-label px-2.5 pb-1.5 pt-1">
               {t('settings.model.provider.builtinGroup')}
             </div>
             <div className="space-y-0.5">
@@ -1303,7 +1277,7 @@ export function ModelSettings() {
           </div>
         )}
         <div>
-          <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wider text-surface-300">
+          <div className="op-section-label px-2.5 pb-1.5 pt-1">
             {t('settings.model.provider.customGroup')}
           </div>
           <div className="space-y-0.5">
@@ -1313,20 +1287,22 @@ export function ModelSettings() {
             })}
             {ungrouped.length > 0 && railRow(UNGROUPED_KEY, t('settings.model.provider.ungrouped'), ungrouped)}
             {customGroups.length === 0 && ungrouped.length === 0 && (
-              <p className="px-2 py-1 text-[11px] text-surface-300">{t('settings.model.preset.empty')}</p>
+              <p className="px-2.5 py-1 text-sw-sm text-ink-tertiary">{t('settings.model.preset.empty')}</p>
             )}
           </div>
         </div>
       </div>
-      <div className="p-1.5 border-t border-surface-100">
-        <button
+      <div className="border-t border-border-light p-2">
+        <Button
+          variant="ghost"
+          size="sm"
           onClick={() => { resetForm(); setFormEntry('provider'); setShowForm(true) }}
           data-testid="model-add-new"
-          className="w-full flex items-center justify-center gap-1 rounded-md border border-dashed border-surface-200 py-1.5 text-[12px] text-surface-500 hover:text-brand-600 hover:border-brand-300 transition-colors"
+          icon={<Plus />}
+          className="w-full justify-start"
         >
-          <Plus className="w-3.5 h-3.5" />
           {t('settings.model.provider.addProvider')}
-        </button>
+        </Button>
       </div>
     </div>
   )
@@ -1336,8 +1312,8 @@ export function ModelSettings() {
     if (selectedKey === UNGROUPED_KEY) {
       return (
         <div>
-          <h3 className="text-[15px] font-semibold text-surface-800">{t('settings.model.provider.ungrouped')}</h3>
-          <div className="mt-4 space-y-2">{ungrouped.map(renderPresetRow)}</div>
+          <h3 className="text-sw-base font-semibold text-ink-primary">{t('settings.model.provider.ungrouped')}</h3>
+          <div className="mt-4">{presetList(ungrouped)}</div>
         </div>
       )
     }
@@ -1348,23 +1324,29 @@ export function ModelSettings() {
     const label = providerLabel(prov, t, host, named)
     const inUse = activeIn(models)
     const inUsePill = (
-      <span className="text-[10px] px-2 py-0.5 rounded-full bg-brand-500/[0.08] text-brand-500 shrink-0">
+      <span className="shrink-0 rounded-full bg-success-bg px-2 py-0.5 text-sw-xs font-medium text-success">
         {t('settings.model.provider.inUse')}
       </span>
+    )
+    const modelsHeader = (action?: JSX.Element) => (
+      <div className="mb-2 flex min-h-7 items-center justify-between gap-2">
+        <span className="op-section-label">{t('settings.model.provider.modelsLabel')}</span>
+        {action}
+      </div>
     )
 
     // 红线:内置服务商的连接信息既不可见也不可改 —— 详情栏只列模型
     if (prov.builtin) {
       return (
         <div>
-          <div className="flex items-center gap-2 min-w-0">
-            <h3 className="text-[15px] font-semibold text-surface-800 truncate">{label}</h3>
+          <div className="flex min-w-0 items-center gap-2">
+            <h3 className="truncate text-sw-base font-semibold text-ink-primary">{label}</h3>
             {inUse && inUsePill}
           </div>
-          <p className="mt-1 text-[11px] text-surface-400">{t('settings.model.provider.builtinManaged')}</p>
-          <div className="mt-4">
-            <div className="mb-2 text-[11px] text-surface-400">{t('settings.model.provider.modelsLabel')}</div>
-            <div className="space-y-2">{models.map(renderPresetRow)}</div>
+          <p className="mt-1 text-sw-sm text-ink-tertiary">{t('settings.model.provider.builtinManaged')}</p>
+          <div className="mt-5">
+            {modelsHeader()}
+            {presetList(models)}
           </div>
         </div>
       )
@@ -1374,7 +1356,7 @@ export function ModelSettings() {
     return (
       <div>
         {/* 头:名称(铅笔改名) + 使用中 + 删除(两击确认) */}
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex min-w-0 items-center gap-1.5">
           {renaming ? (
             <input
               autoFocus
@@ -1383,64 +1365,60 @@ export function ModelSettings() {
               onKeyDown={e => { if (e.key === 'Enter') setRenaming(false) }}
               placeholder={t('settings.model.provider.namePlaceholder')}
               data-testid={`rename-provider-${prov.id}`}
-              className="flex-1 min-w-0 text-[15px] font-semibold text-surface-800 bg-surface-50 border border-surface-200 rounded-md px-2 py-1 outline-none focus:border-brand-400"
+              className="op-input op-input-sm min-w-0 flex-1 font-semibold"
             />
           ) : (
-            <h3 className="text-[15px] font-semibold text-surface-800 truncate">{draft.name.trim() || label}</h3>
+            <h3 className="truncate text-sw-base font-semibold text-ink-primary">{draft.name.trim() || label}</h3>
           )}
-          <button
+          <IconButton
+            size="sm"
             onClick={() => setRenaming(r => !r)}
-            className="text-surface-300 hover:text-surface-500 transition-colors p-0.5 shrink-0"
-            title={t('settings.model.provider.editTitle')}
-          >
-            <Edit2 className="w-3.5 h-3.5" />
-          </button>
+            label={t('settings.model.provider.editTitle')}
+            icon={<Edit2 />}
+          />
           {inUse && inUsePill}
-          <button
+          {/* 同一个按钮在「删除」和「确认删除」之间切换，焦点留在它身上，点别处（失焦）就退回 */}
+          <Button
+            variant={confirmDeleteProv ? 'danger' : 'ghost'}
+            size="sm"
             onClick={() => {
               if (!confirmDeleteProv) { setConfirmDeleteProv(true); return }
               void handleDeleteProvider(prov.id, models.map(m => m.id))
             }}
             onBlur={() => setConfirmDeleteProv(false)}
             data-testid={`delete-provider-${prov.id}`}
-            className={`ml-auto shrink-0 flex items-center gap-1 p-1 rounded-md transition-colors ${
-              confirmDeleteProv ? 'text-red-500 bg-red-500/10' : 'text-surface-300 hover:text-red-400'
-            }`}
             title={t('settings.model.provider.deleteTitle')}
+            aria-label={confirmDeleteProv ? undefined : t('settings.model.provider.deleteTitle')}
+            icon={<Trash2 />}
+            className={`ml-auto ${confirmDeleteProv ? '' : 'w-7 px-0 text-ink-tertiary'}`}
           >
-            <Trash2 className="w-3.5 h-3.5" />
-            {confirmDeleteProv && (
-              <span className="text-[10.5px]">{t('settings.model.provider.deleteConfirm', { count: models.length })}</span>
-            )}
-          </button>
+            {confirmDeleteProv && t('settings.model.provider.deleteConfirm', { count: models.length })}
+          </Button>
         </div>
-        <p className="mt-0.5 text-[11px] text-surface-400 font-mono truncate">{host}</p>
+        <p className="mt-0.5 truncate font-mono text-sw-sm text-ink-tertiary">{host}</p>
 
         {/* 连接信息:常驻可编辑,改了保存钮才亮 */}
-        <div className="mt-4 space-y-3">
-          <div>
-            <label className="block text-[11px] text-surface-400 mb-1">Base URL</label>
+        <div className="mt-5 space-y-4">
+          <Field label="Base URL">
             <input
               value={draft.baseUrl}
               onChange={e => setDraft({ ...draft, baseUrl: e.target.value })}
               data-testid={`provider-base-url-${prov.id}`}
-              className="w-full text-[12.5px] font-mono text-surface-700 bg-surface-50 border border-surface-100 rounded-md px-2.5 py-1.5 outline-none focus:border-brand-400 transition-colors"
+              className="op-input font-mono text-sw-sm"
             />
-          </div>
-          <div>
-            <label className="block text-[11px] text-surface-400 mb-1">{t('settings.model.provider.apiFormatLabel')}</label>
+          </Field>
+          <Field label={t('settings.model.provider.apiFormatLabel')}>
             <select
               value={draft.apiFormat || 'openai'}
               onChange={e => setDraft({ ...draft, apiFormat: e.target.value })}
-              className="w-full text-[12.5px] text-surface-700 bg-surface-50 border border-surface-100 rounded-md px-2.5 py-1.5 outline-none focus:border-brand-400"
+              className="op-input"
             >
               <option value="openai">OpenAI Chat Completions</option>
               <option value="anthropic">Anthropic Messages</option>
               <option value="openai-responses">OpenAI Responses</option>
             </select>
-          </div>
-          <div>
-            <label className="block text-[11px] text-surface-400 mb-1">{t('settings.model.form.apiKeyLabel')}</label>
+          </Field>
+          <Field label={t('settings.model.form.apiKeyLabel')}>
             <input
               type="password"
               value={draft.apiKey}
@@ -1449,38 +1427,39 @@ export function ModelSettings() {
                 value: prov.apiKeyMasked || t('settings.model.provider.apiKeyOriginal'),
               })}
               data-testid={`provider-api-key-${prov.id}`}
-              className="w-full text-[12.5px] font-mono text-surface-700 bg-surface-50 border border-surface-100 rounded-md px-2.5 py-1.5 outline-none focus:border-brand-400 transition-colors"
+              className="op-input font-mono text-sw-sm"
             />
-          </div>
+          </Field>
 
           {/* 高级:思考协议与预算(testid 沿用 edit-provider-*,既有回归不动) */}
           <div>
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
               onClick={() => setAdvancedOpen(o => !o)}
               data-testid={`edit-provider-${prov.id}`}
               aria-expanded={advancedOpen}
-              className="flex items-center gap-1 text-[11.5px] text-surface-500 hover:text-surface-700 transition-colors"
+              icon={<ChevronRight className={`transition-transform duration-fast ease-smooth ${advancedOpen ? 'rotate-90' : ''}`} />}
+              className="-ml-2.5"
             >
-              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${advancedOpen ? '' : '-rotate-90'}`} />
               {t('settings.model.provider.advancedToggle')}
               {prov.thinkingBudgets !== undefined && (
-                <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-surface-100 text-surface-400">
+                <span className="rounded-full bg-[var(--sw-list-active)] px-1.5 py-0.5 text-sw-xs font-normal text-ink-secondary">
                   {prov.thinkingBudgets === null
                     ? t('settings.model.provider.qwenToggleBadge')
                     : `Qwen ${prov.thinkingBudgets.low / 1024}K/${prov.thinkingBudgets.medium / 1024}K/${prov.thinkingBudgets.high / 1024}K`}
                 </span>
               )}
-            </button>
-            {advancedOpen && (
-              <div className="mt-2 space-y-2">
-                <label className="block space-y-1">
-                  <span className="block text-[10.5px] text-surface-400">{t('settings.model.provider.defaultThinkingProtocol')}</span>
+            </Button>
+            <Collapse open={advancedOpen}>
+              <div className="space-y-3 pt-2">
+                <Field label={t('settings.model.provider.defaultThinkingProtocol')}>
                   <select
                     value={draft.thinkingFormat}
                     onChange={e => setDraft({ ...draft, thinkingFormat: e.target.value as ProviderDraft['thinkingFormat'] })}
                     data-testid={`provider-thinking-format-${prov.id}`}
-                    className="w-full px-2.5 py-1.5 text-[12px] rounded-md border border-surface-200 bg-surface-0 dark:bg-surface-50"
+                    aria-label={t('settings.model.provider.defaultThinkingProtocol')}
+                    className="op-input"
                   >
                     <option value="auto">{t('settings.model.provider.autoByModel')}</option>
                     <option value="qwen">Qwen</option>
@@ -1488,9 +1467,9 @@ export function ModelSettings() {
                     <option value="deepseek">DeepSeek</option>
                     <option value="openai">OpenAI</option>
                   </select>
-                </label>
-                <div className="rounded-md bg-surface-50 dark:bg-surface-50/40 p-2.5 space-y-1.5">
-                  <span className="block text-[10.5px] font-medium text-surface-500">
+                </Field>
+                <div className="space-y-2 rounded-md bg-surface-secondary p-3">
+                  <span className="block text-sw-sm font-medium text-ink-secondary">
                     {t('settings.model.provider.qwenBudgetTitle')}
                   </span>
                   <ThinkingBudgetEditor
@@ -1501,95 +1480,107 @@ export function ModelSettings() {
                     autoLabelKey="settings.model.provider.autoModelStudio"
                     testIdPrefix={`provider-thinking-budget-${prov.id}`}
                   />
-                  <p className="text-[10px] text-surface-400">
+                  <p className="text-sw-sm text-ink-tertiary">
                     {t('settings.model.provider.inheritanceHelp')}
                   </p>
                 </div>
               </div>
-            )}
+            </Collapse>
           </div>
 
           {/* 保存条:常驻,没改动时置灰;有改动多给一个「还原」 */}
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {draftDirty && (
-              <button
+              <Button
+                variant="ghost"
+                size="sm"
                 onClick={() => { setDraft(draftOf(prov)); setRenaming(false) }}
-                className="px-2.5 py-1 text-[11px] text-surface-400 hover:text-surface-600 transition-colors"
               >
                 {t('settings.model.provider.revert')}
-              </button>
+              </Button>
             )}
-            <button
+            <Button
+              variant="primary"
+              size="sm"
               onClick={handleSaveProvider}
               disabled={!draftDirty || draftBudgetsInvalid}
               data-testid={`save-provider-${prov.id}`}
-              className="px-2.5 py-1 text-[11px] rounded-md bg-brand-500 text-ink-on-accent hover:bg-brand-600 disabled:opacity-40 transition-colors"
             >
               {t('settings.model.provider.saveApplies', { count: prov.modelCount })}
-            </button>
+            </Button>
           </div>
         </div>
 
         {/* 模型列表 */}
-        <div className="mt-5">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] text-surface-400">{t('settings.model.provider.modelsLabel')}</span>
-            <button
+        <div className="mt-6">
+          {modelsHeader(
+            <Button
+              variant="ghost"
+              size="sm"
               onClick={() => handleAddUnderProvider(prov.id)}
-              className="flex items-center gap-1 text-[11px] text-brand-600 dark:text-brand-400 hover:text-brand-700 transition-colors"
               title={t('settings.model.provider.addTitle')}
+              icon={<Plus />}
+              className="-mr-2.5"
             >
-              <Plus className="w-3 h-3" />
               {t('settings.model.provider.addModel')}
-            </button>
-          </div>
-          <div className="space-y-2">{models.map(renderPresetRow)}</div>
+            </Button>
+          )}
+          {presetList(models)}
         </div>
       </div>
     )
   })()
 
+  const openAddProvider = (): void => { resetForm(); setFormEntry('provider'); setShowForm(true) }
+
   return (
     <div ref={rootRef} className="h-full min-h-0 flex flex-col">
+      <PageHeader title={t('settings.tabs.model')} />
       {presets.length === 0 ? (
         showForm ? (
-          <div className="flex-1 min-h-0 overflow-y-auto">{formView}</div>
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            <div className="op-card op-card-pad">{formView}</div>
+          </div>
         ) : (
-          <div className="flex-1 flex flex-col items-center justify-center gap-3">
-            <p className="text-[12px] text-surface-400">{t('settings.model.preset.empty')}</p>
-            <button
-              onClick={() => { resetForm(); setFormEntry('provider'); setShowForm(true) }}
-              data-testid="model-add-new"
-              className="flex items-center gap-1 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {t('settings.model.provider.addProviderAndModel')}
-            </button>
+          <div className="op-card flex flex-1 flex-col items-center justify-center">
+            <EmptyState
+              icon={<Box />}
+              title={t('settings.model.preset.empty')}
+              action={
+                <Button variant="primary" onClick={openAddProvider} data-testid="model-add-new" icon={<Plus />}>
+                  {t('settings.model.provider.addProviderAndModel')}
+                </Button>
+              }
+            />
           </div>
         )
       ) : wide ? (
-        <div className="flex-1 min-h-0 flex rounded-xl border border-surface-100 overflow-hidden">
-          <aside className="w-48 shrink-0 border-r border-surface-100 bg-surface-50/60 dark:bg-surface-50/30 min-h-0">
+        <div className="op-card flex-1 min-h-0 flex overflow-hidden">
+          <aside className="w-48 shrink-0 min-h-0 border-r border-border-light bg-surface-secondary">
             {rail}
           </aside>
-          <section className="flex-1 min-w-0 overflow-y-auto p-4">{showForm ? formView : detail}</section>
+          <section className="flex-1 min-w-0 overflow-y-auto p-5">{showForm ? formView : detail}</section>
         </div>
       ) : showForm ? (
-        <div className="flex-1 min-h-0 overflow-y-auto">{formView}</div>
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <div className="op-card op-card-pad">{formView}</div>
+        </div>
       ) : narrowDetail && selectionValid ? (
         <div className="flex-1 min-h-0 overflow-y-auto">
-          <button
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => setNarrowDetail(false)}
             data-testid="model-detail-back"
-            className="flex items-center gap-1 -ml-1 mb-3 px-1.5 py-1 rounded-md text-[12px] text-surface-500 hover:text-surface-700 hover:bg-surface-50 transition-colors"
+            icon={<ChevronLeft />}
+            className="-ml-2.5 mb-2"
           >
-            <ChevronLeft className="w-3.5 h-3.5" />
             {t('common.actions.back')}
-          </button>
-          {detail}
+          </Button>
+          <div className="op-card op-card-pad">{detail}</div>
         </div>
       ) : (
-        <div className="flex-1 min-h-0 rounded-xl border border-surface-100 overflow-hidden">{rail}</div>
+        <div className="op-card flex-1 min-h-0 overflow-hidden">{rail}</div>
       )}
     </div>
   )

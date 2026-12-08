@@ -2,6 +2,8 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { OpenPipalLogo } from './shared/OpenPipalLogo'
 import type { UpdateCheckResult } from '../../../shared/update-contract'
+import { Button, PageHeader } from './ui'
+import { SettingGroup, SettingRow } from './settingsControls'
 
 /** 全部写死在渲染层：远端数据永远变不成一个能点的地址 */
 const WEBSITE_URL = 'https://openpipal.com'
@@ -10,14 +12,14 @@ const RELEASES_URL = `${REPO_URL}/releases/latest`
 const ISSUES_URL = `${REPO_URL}/issues`
 
 const LINK_CLASS =
-  'text-[11px] text-brand-500 hover:text-brand-600 dark:hover:text-brand-400 transition-colors'
+  'rounded-sm text-sw-sm text-brand-600 hover:underline focus-visible:outline-none focus-visible:shadow-[var(--op-focus-ring)] dark:text-brand-400'
 
+/** 关于页的一行：名字在左，值在右——值可以是状态文字、链接或按钮 */
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3 py-1.5">
-      <span className="text-[11px] text-surface-400 shrink-0">{label}</span>
-      <span className="text-[11px] text-right min-w-0 break-words">{children}</span>
-    </div>
+    <SettingRow label={label}>
+      <span className="min-w-0 break-words text-right text-sw-sm">{children}</span>
+    </SettingRow>
   )
 }
 
@@ -60,61 +62,75 @@ export function AboutSection() {
   }, [])
 
   return (
-    <div className="max-w-sm mx-auto">
-      <div className="flex flex-col items-center gap-2.5 py-6">
-        <OpenPipalLogo variant="mark" size={48} />
-        <OpenPipalLogo variant="wordmark" size={34} />
-        <span className="text-[11px] text-surface-400">{__APP_VERSION__}</span>
-      </div>
+    <div>
+      <PageHeader title={t('settings.tabs.about')} />
 
-      <div className="border-t border-surface-100 pt-2">
-        {/* 查不到时也把这行留着：整行消失的话，用户没法判断是"已是最新"还是"根本没这功能" */}
-        <Row label={t('settings.about.update.label')}>
-          {update === 'checking' ? (
-            <span className="text-surface-400">{t('settings.about.update.checking')}</span>
-          ) : update.status === 'update-available' ? (
-            <ExternalLink href={RELEASES_URL}>
-              {t('settings.about.update.available', { version: update.latest })}
-            </ExternalLink>
-          ) : update.status === 'up-to-date' ? (
-            <span className="text-surface-500">{t('settings.about.update.upToDate')}</span>
-          ) : (
-            <span className="text-surface-400">{t('settings.about.update.unavailable')}</span>
-          )}
-        </Row>
+      <div className="space-y-6">
+        <div className="op-card flex flex-col items-center gap-2.5 px-6 py-8">
+          <OpenPipalLogo variant="mark" size={48} />
+          <OpenPipalLogo variant="wordmark" size={34} />
+          <span className="text-sw-sm tabular-nums text-ink-tertiary">{__APP_VERSION__}</span>
+        </div>
 
-        <Row label={t('settings.about.website')}>
-          <ExternalLink href={WEBSITE_URL}>openpipal.com</ExternalLink>
-        </Row>
+        <SettingGroup>
+          {/* 查不到时也把这行留着：整行消失的话，用户没法判断是"已是最新"还是"根本没这功能" */}
+          <Row label={t('settings.about.update.label')}>
+            {update === 'checking' ? (
+              <span className="text-ink-tertiary">{t('settings.about.update.checking')}</span>
+            ) : update.status === 'update-available' ? (
+              <ExternalLink href={RELEASES_URL}>
+                {t('settings.about.update.available', { version: update.latest })}
+              </ExternalLink>
+            ) : update.status === 'up-to-date' ? (
+              <span className="text-ink-secondary">{t('settings.about.update.upToDate')}</span>
+            ) : (
+              <span className="text-ink-tertiary">{t('settings.about.update.unavailable')}</span>
+            )}
+          </Row>
 
-        <Row label={t('settings.about.repository')}>
-          <a
-            href={REPO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            title="yuanlang12/OpenPipal"
-            aria-label={t('settings.about.repository')}
-            className="inline-flex text-surface-400 hover:text-brand-500 dark:hover:text-brand-400 transition-colors"
-            onClick={e => e.stopPropagation()}
-          >
-            <GithubMark />
-          </a>
-        </Row>
+          <Row label={t('settings.about.website')}>
+            <ExternalLink href={WEBSITE_URL}>openpipal.com</ExternalLink>
+          </Row>
 
-        <Row label={t('settings.about.feedback')}>
-          <ExternalLink href={ISSUES_URL}>{t('settings.about.submitIssue')}</ExternalLink>
-        </Row>
+          <Row label={t('settings.about.repository')}>
+            <a
+              href={REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="yuanlang12/OpenPipal"
+              aria-label={t('settings.about.repository')}
+              className="op-icon-btn"
+              onClick={e => e.stopPropagation()}
+            >
+              <GithubMark size={16} />
+            </a>
+          </Row>
 
-        {/* 引导只在首启自动弹,重看入口收在「关于」——它讲的是产品本身 */}
-        <Row label={t('onboarding.replay.title')}>
-          <button
-            data-testid="onboarding-replay"
-            onClick={() => window.dispatchEvent(new CustomEvent('openpipal:show-onboarding'))}
-            className={LINK_CLASS}
-          >
-            {t('onboarding.replay.button')}
-          </button>
-        </Row>
+          <Row label={t('settings.about.feedback')}>
+            <ExternalLink href={ISSUES_URL}>{t('settings.about.submitIssue')}</ExternalLink>
+          </Row>
+
+          {/* 引导只在首启自动弹,重看入口收在「关于」——它讲的是产品本身 */}
+          <Row label={t('onboarding.replay.title')}>
+            <Button
+              size="sm"
+              data-testid="onboarding-replay"
+              onClick={() => window.dispatchEvent(new CustomEvent('openpipal:show-onboarding'))}
+            >
+              {t('onboarding.replay.button')}
+            </Button>
+          </Row>
+
+          <Row label={t('whatsNew.replay.title')}>
+            <Button
+              size="sm"
+              data-testid="whats-new-replay"
+              onClick={() => window.dispatchEvent(new CustomEvent('openpipal:show-whats-new'))}
+            >
+              {t('whatsNew.replay.button')}
+            </Button>
+          </Row>
+        </SettingGroup>
       </div>
     </div>
   )

@@ -11,12 +11,36 @@ import {
   type AppSettingsState
 } from '../shared/app-following-contract'
 
+/** 云电脑开关现查到的机器状态（main 侧 CloudComputerState 的镜像，不跨 bundle import） */
+type CloudComputerMachineResult =
+  | { ok: true; state: 'none' | 'booting' | 'running' | 'paused' }
+  | { ok: false; message: string }
+
 interface TranscriptPersistenceRequest {
   conversationId: string
   executionId: string
 }
 
 let transcriptPersistenceListenerCount = 0
+
+/**
+ * 建窗时主进程放进启动参数的语言状态（`--openpipal-locale=<编码过的 JSON>`，见 main/index.ts createWindow）。
+ * 只用一次：它是建窗那一刻的值，之后用户改语言要走 IPC 拿最新的。参数缺失或解析不出就返回 null，照常走 IPC。
+ */
+const LOCALE_ARG_PREFIX = '--openpipal-locale='
+let initialLocaleTaken = false
+function takeInitialLocaleState(): LocaleState | null {
+  if (initialLocaleTaken) return null
+  initialLocaleTaken = true
+  try {
+    const raw = process.argv.find((arg) => arg.startsWith(LOCALE_ARG_PREFIX))
+    if (!raw) return null
+    const parsed = JSON.parse(decodeURIComponent(raw.slice(LOCALE_ARG_PREFIX.length)))
+    return parsed && typeof parsed.locale === 'string' && typeof parsed.preference === 'string' ? parsed as LocaleState : null
+  } catch {
+    return null
+  }
+}
 
 // 设计系统画廊 manifest 形状（本地声明，与 main 侧 role-manager 契约对齐，不跨 bundle import）
 interface DsCardMeta { rel: string; name: string; subtitle?: string; group: string; w: number; h: number }
@@ -135,8 +159,8 @@ const api = {
     ipcRenderer.on('chat:stream-retry', handler)
     return () => ipcRenderer.removeListener('chat:stream-retry', handler)
   },
-  onToolProgress: (callback: (conversationId: string, name: string, chars: number, path?: string) => void): (() => void) => {
-    const handler = (_e: Electron.IpcRendererEvent, cid: string, name: string, chars: number, path?: string): void => callback(cid, name, chars, path)
+  onToolProgress: (callback: (conversationId: string, name: string, chars: number, path?: string, actor?: string, childTool?: string) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, cid: string, name: string, chars: number, path?: string, actor?: string, childTool?: string): void => callback(cid, name, chars, path, actor, childTool)
     ipcRenderer.on('chat:tool-progress', handler)
     return () => ipcRenderer.removeListener('chat:tool-progress', handler)
   },
@@ -176,27 +200,38 @@ const api = {
     ipcRenderer.on('chat:hook-notice', handler)
     return () => ipcRenderer.removeListener('chat:hook-notice', handler)
   },
+  // 自动审核拦下一步 → 对话流一枚胶囊
+  onReviewNotice: (callback: (conversationId: string | null, notice: { toolName: string; reason: string }) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, cid: string | null, notice: { toolName: string; reason: string }): void => callback(cid, notice)
+    ipcRenderer.on('chat:review-notice', handler)
+    return () => ipcRenderer.removeListener('chat:review-notice', handler)
+  },
   listHooks: (): Promise<any[]> => ipcRenderer.invoke('hooks:list'),
   setHookEnabled: (file: string, enabled: boolean): Promise<any> => ipcRenderer.invoke('hooks:set-enabled', file, enabled),
   deleteHook: (file: string): Promise<any> => ipcRenderer.invoke('hooks:delete', file),
   // 今日按模型用量/成本（卡片展开时拉一次；聚合在读侧，见 usage-log.ts）
-  getTodayUsage: (): Promise<Array<{ model: string; prompt: number; output: number; cacheRead: number; calls: number; cost: number }>> =>
+  getTodayUsage: (): Promise<Array<{ model: string; builtin?: boolean; prompt: number; output: number; cacheRead: number; calls: number; cost: number }>> =>
     ipcRenderer.invoke('usage:get-today'),
+  // 按对话汇总用量（团队总览：每条任务花了多少）
+  getUsageByConversation: (ids: string[]): Promise<Record<string, { tokens: number; cost: number; calls: number; models: Array<{ model: string; tokens: number; builtin?: boolean }> }>> =>
+    ipcRenderer.invoke('usage:get-by-conversation', ids),
   onToolEnd: (
     callback: (
       conversationId: string, name: string,
       screenshot?: string, searchResults?: string, mcpResult?: string, mcpArgs?: string,
       visualizer?: { id: string; type: 'html' | 'svg' | 'chart'; title: string; content: string; height?: number },
       toolCallId?: string,
-      modelToolArgs?: string
+      modelToolArgs?: string,
+      isError?: boolean,
+      diff?: string
     ) => void
   ): (() => void) => {
     const handler = (
       _e: Electron.IpcRendererEvent, cid: string,
       name: string, screenshot?: string, searchResults?: string, mcpResult?: string, mcpArgs?: string,
       visualizer?: { id: string; type: 'html' | 'svg' | 'chart'; title: string; content: string; height?: number },
-      toolCallId?: string, modelToolArgs?: string
-    ): void => callback(cid, name, screenshot, searchResults, mcpResult, mcpArgs, visualizer, toolCallId, modelToolArgs)
+      toolCallId?: string, modelToolArgs?: string, isError?: boolean, diff?: string
+    ): void => callback(cid, name, screenshot, searchResults, mcpResult, mcpArgs, visualizer, toolCallId, modelToolArgs, isError, diff)
     ipcRenderer.on('chat:tool-end', handler)
     return () => ipcRenderer.removeListener('chat:tool-end', handler)
   },
@@ -301,9 +336,9 @@ const api = {
   /** 随消息图片落盘到本会话 artifacts/uploads/（官方形状），返回相对路径列表 */
   persistChatImages: (conversationId: string, images: string[]): Promise<string[]> =>
     ipcRenderer.invoke('chat:persist-images', conversationId, images),
-  /** 读会话 uploads 单资源（srcdoc 预览内联 data URI 用） */
-  readUploadAsset: (conversationId: string, name: string): Promise<{ base64: string; mime: string } | null> =>
-    ipcRenderer.invoke('artifact:read-upload', conversationId, name),
+  /** 读会话 uploads 单资源（图片：srcdoc 预览内联 data URI；音频：动画预览按需取） */
+  readUploadAsset: (conversationId: string, name: string, kind?: 'image' | 'audio'): Promise<{ base64: string; mime: string } | null> =>
+    ipcRenderer.invoke('artifact:read-upload', conversationId, name, kind),
   /** 产物 sidecar（*.state.json）写入——iframe 内 window.openpipal.writeFile 的宿主端 */
   writeArtifactSidecar: (conversationId: string, name: string, content: string): Promise<boolean> =>
     ipcRenderer.invoke('artifact:write-sidecar', conversationId, name, content),
@@ -330,12 +365,33 @@ const api = {
   clearSearchConfig: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('config:clear-search'),
   testSearchConnection: (apiKey?: string): Promise<{ ok: boolean; errorKey?: string; errorParams?: Record<string, string> }> =>
     ipcRenderer.invoke('config:test-search', apiKey),
+  // 云电脑 —— 出口同样是展示口径：apiKey 恒掩码
+  getCloudComputerConfig: (): Promise<{ provider: 'e2b'; apiKey: string; idleMinutes: number; network: 'limited' | 'open'; allowedSites: string[]; configured: boolean }> =>
+    ipcRenderer.invoke('config:get-cloud-computer'),
+  saveCloudComputerConfig: (config: { provider: 'e2b'; apiKey?: string; idleMinutes?: number; network?: 'limited' | 'open'; allowedSites?: string[] }): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('config:save-cloud-computer', config),
+  clearCloudComputerConfig: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('config:clear-cloud-computer'),
+  testCloudComputerConnection: (apiKey?: string): Promise<{ ok: boolean; bootMs?: number; screenshotMs?: number; errorKey?: string; errorParams?: Record<string, string> }> =>
+    ipcRenderer.invoke('config:test-cloud-computer', apiKey),
+  // 输入框底部的云电脑开关：现查机器状态 / 打开时提前开机 / 关掉时让对话自己那台马上休眠
+  cloudComputerStatus: (conversationId: string): Promise<CloudComputerMachineResult> =>
+    ipcRenderer.invoke('conv:cloud-computer-status', conversationId),
+  openCloudComputer: (conversationId: string): Promise<CloudComputerMachineResult> =>
+    ipcRenderer.invoke('conv:cloud-computer-open', conversationId),
+  sleepCloudComputer: (conversationId: string): Promise<{ ok: boolean; slept?: boolean; message?: string }> =>
+    ipcRenderer.invoke('conv:cloud-computer-sleep', conversationId),
   // 冷启动引导
-  getOnboardingStatus: (): Promise<{ completed: boolean }> => ipcRenderer.invoke('onboarding:status'),
+  getOnboardingStatus: (): Promise<{ completed: boolean; whatsNew?: boolean }> => ipcRenderer.invoke('onboarding:status'),
   completeOnboarding: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('onboarding:complete'),
+  markWhatsNewSeen: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('onboarding:whats-new-seen'),
   openScreenRecordingPrefs: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('system:open-screen-recording-prefs'),
   // 界面语言（Main 统一解析 system 偏好并持久化）
-  getLocaleState: (): Promise<LocaleState> => ipcRenderer.invoke('locale:get-state'),
+  // 第一次问语言不走 IPC：主进程建窗时已经把答案带在启动参数里（见 takeInitialLocaleState）。
+  // 首屏要等到语言才能渲染，而那一刻主进程常常正忙着初始化，一次往返实测要多等几十到上百毫秒。
+  getLocaleState: (): Promise<LocaleState> => {
+    const initial = takeInitialLocaleState()
+    return initial ? Promise.resolve(initial) : ipcRenderer.invoke('locale:get-state')
+  },
   setLocalePreference: (preference: LocalePreference): Promise<LocaleState> =>
     ipcRenderer.invoke('locale:set-preference', preference),
   onLocaleChanged: (callback: (state: LocaleState) => void): (() => void) => {
@@ -371,8 +427,8 @@ const api = {
     ipcRenderer.invoke('voice:preview', config, voice),
   stopVoicePreview: (): void => { ipcRenderer.send('voice:preview-stop') },
   // 语音音频留存(回听)
-  saveVoiceAudio: (conversationId: string, itemId: string, role: string, base64Pcm: string): Promise<{ path?: string; error?: string }> =>
-    ipcRenderer.invoke('voice:save-audio', conversationId, itemId, role, base64Pcm),
+  saveVoiceAudio: (conversationId: string, itemId: string, role: string, base64Pcm: string, sampleRate?: number): Promise<{ path?: string; error?: string }> =>
+    ipcRenderer.invoke('voice:save-audio', conversationId, itemId, role, base64Pcm, sampleRate),
   readVoiceAudio: (path: string): Promise<{ base64?: string; error?: string }> =>
     ipcRenderer.invoke('voice:read-audio', path),
   // 语音会话结束时触发记忆提取(对齐文字模式)
@@ -438,6 +494,14 @@ const api = {
   },
   respondPermissionInline: (requestId: string, approved: boolean, sessionApprove?: boolean, executionId?: string, conversationId?: string): void => {
     ipcRenderer.send('permission:inline-response', { requestId, approved, sessionApprove, executionId, conversationId })
+  },
+  // 一条权限请求没等到人点就结束了（停止 / 超时 / 发不出去）：界面据此撤掉那张等你确认的卡
+  onPermissionSettledInline: (
+    callback: (settlement: { requestId: string; cause: string }) => void
+  ): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, settlement: any): void => callback(settlement)
+    ipcRenderer.on('permission:inline-settled', handler)
+    return () => ipcRenderer.removeListener('permission:inline-settled', handler)
   },
   // 不传 conversationId = 全清（退出/重置类场景）；传了只清该会话，不误伤并发的其它会话
   clearSessionApprovals: (conversationId?: string): void => {
@@ -515,13 +579,45 @@ const api = {
   revokeMcpServerAuth: (name: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('mcp:revoke-auth', name),
   // MCP Apps: iframe 反向调用(仅限来源 server 的工具,主进程再做安全分类)
-  callMcpFromApp: (serverName: string, serverBinding: string, toolName: string, args: any, conversationId?: string): Promise<any> =>
-    ipcRenderer.invoke('mcp:call-from-app', serverName, serverBinding, toolName, args, conversationId),
+  callMcpFromApp: (serverName: string, serverBinding: string, toolName: string, args: any, conversationId?: string, userConfirmed?: boolean, callId?: string): Promise<any> =>
+    ipcRenderer.invoke('mcp:call-from-app', serverName, serverBinding, toolName, args, conversationId, userConfirmed, callId),
+  // 界面那次调用的进度（server 报一次来一次）与取消
+  onMcpAppCallProgress: (callback: (callId: string, progress: { progress: number; total?: number; message?: string }) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, callId: string, progress: any): void => callback(callId, progress)
+    ipcRenderer.on('mcp-app:call-progress', handler)
+    return () => ipcRenderer.removeListener('mcp-app:call-progress', handler)
+  },
+  cancelMcpAppCall: (callId: string): void => ipcRenderer.send('mcp-app:cancel-call', callId),
+  // 应用自己的 Pal 要用户点头（回答走 respondPermissionInline）
+  onMcpAppPalPermission: (callback: (request: any) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, request: any): void => callback(request)
+    ipcRenderer.on('mcp-app:pal-permission', handler)
+    return () => ipcRenderer.removeListener('mcp-app:pal-permission', handler)
+  },
+  // 「应用」:列表(带钉住与打开次数)、钉住、从左栏直接打开
+  listMcpApps: (): Promise<any[]> => ipcRenderer.invoke('mcp-app:list-apps'),
+  setMcpAppPinned: (id: string, pinned: boolean): Promise<{ ok: boolean }> => ipcRenderer.invoke('mcp-app:set-pinned', id, pinned),
+  prepareMcpApp: (id: string): Promise<any> => ipcRenderer.invoke('mcp-app:prepare', id),
+  inspectBuiltApps: (paths: string[], scan?: { root: string; since: number; until: number }): Promise<any[]> => ipcRenderer.invoke('mcp-app:inspect-built', paths, scan),
+  installBuiltApp: (dir: string): Promise<any> => ipcRenderer.invoke('mcp-app:install-built', dir),
+  openMcpApp: (id: string, serverBinding: string, userConfirmed?: boolean): Promise<any> => ipcRenderer.invoke('mcp-app:open', id, serverBinding, userConfirmed),
+  noteMcpAppVisited: (id: string): Promise<void> => ipcRenderer.invoke('mcp-app:visited', id),
   // MCP App 权限管理(microphone / camera / clipboard 等)
   getMcpAppPerms: (serverName: string, serverBinding: string, conversationId?: string): Promise<string[]> =>
     ipcRenderer.invoke('mcp-app:get-perms', serverName, serverBinding, conversationId),
   approveMcpAppPerms: (serverName: string, serverBinding: string, requested: string[], conversationId?: string): Promise<string[]> =>
     ipcRenderer.invoke('mcp-app:approve-perms', serverName, serverBinding, requested, conversationId),
+  // MCP Apps 界面向宿主提的其它请求(规范里的 resources/read、tools/list、ui/open-link、ui/update-model-context、ui/download-file)
+  readMcpResourceFromApp: (serverName: string, serverBinding: string, uri: string, conversationId?: string): Promise<{ ok: boolean; contents?: any[]; error?: string }> =>
+    ipcRenderer.invoke('mcp:read-resource-from-app', serverName, serverBinding, uri, conversationId),
+  listMcpToolsFromApp: (serverName: string, serverBinding: string, conversationId?: string): Promise<{ ok: boolean; tools?: any[]; error?: string }> =>
+    ipcRenderer.invoke('mcp:list-tools-from-app', serverName, serverBinding, conversationId),
+  openMcpAppLink: (url: string): Promise<{ isError?: boolean }> =>
+    ipcRenderer.invoke('mcp-app:open-link', url),
+  updateMcpAppModelContext: (serverName: string, serverBinding: string, toolName: string, conversationId: string, content?: unknown, structuredContent?: unknown): Promise<{ isError?: boolean }> =>
+    ipcRenderer.invoke('mcp-app:update-model-context', serverName, serverBinding, toolName, conversationId, content, structuredContent),
+  downloadMcpAppFile: (serverName: string, serverBinding: string, contents: unknown[], conversationId?: string): Promise<{ isError?: boolean }> =>
+    ipcRenderer.invoke('mcp-app:download-file', serverName, serverBinding, contents, conversationId),
   // CLI 工具管理
   listCliTools: (): Promise<any[]> => ipcRenderer.invoke('cli:list'),
   addCliTool: (tool: any): Promise<any> => ipcRenderer.invoke('cli:add', tool),
@@ -555,20 +651,53 @@ const api = {
   getTeam: (id: string): Promise<any> => ipcRenderer.invoke('workspace:get-team', id),
   /** 组建团队：先造默认组长，回来的团队名单只有它；之后在话题里跟组长聊出章程和成员 */
   foundTeam: (): Promise<any> => ipcRenderer.invoke('workspace:found-team'),
-  createTeam: (data: { name: string; members: string[]; lead?: string; tier?: 'readonly' | 'auto' | 'full'; charter?: string }): Promise<any> => ipcRenderer.invoke('workspace:create-team', data),
+  createTeam: (data: { name: string; tier?: 'readonly' | 'auto' | 'full'; charter?: string }): Promise<any> => ipcRenderer.invoke('workspace:create-team', data),
   writeTeamMd: (id: string, content: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('workspace:write-team-md', id, content),
   deleteTeam: (id: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('workspace:delete-team', id),
   readTeamFile: (id: string, relPath: string): Promise<string | null> => ipcRenderer.invoke('workspace:read-team-file', id, relPath),
+  /** paths：这一轮工具调用写过的文件，不管修改时间都列（还在的话） */
+  listTeamOutputs: (id: string, sinceMs?: number, untilMs?: number, paths?: string[], within?: string, outsideTasks?: boolean): Promise<Array<{ rel: string; size: number; mtime: number; path: string; title?: string }>> => ipcRenderer.invoke('workspace:team-outputs', id, sinceMs, untilMs, paths, within, outsideTasks),
+  /** 团队的主对话（没有就建）；任务列表（含老话题，按状态分好组）；把任务标成已完成 / 重新打开 */
+  ensureTeamMain: (id: string, channel?: string): Promise<{ ok: true; conversationId: string } | { ok: false; error: string }> => ipcRenderer.invoke('workspace:team-main', id, channel),
+  listTeamThreads: (id: string, channel?: string): Promise<Array<{ id: string; title: string; group: 'waiting' | 'review' | 'working' | 'resolved'; note?: string; updatedAt: number; folder?: string; legacy?: boolean; ask?: string; live?: { startedAt?: number; brief: string; count: number; steps: Array<{ tool?: string; text?: string; path?: string; actor?: string }> }; code?: { branch: string; merge?: import('../shared/team-thread').TaskMergeCheck } }>> => ipcRenderer.invoke('workspace:team-threads', id, channel),
+  stopTeamThread: (threadId: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('workspace:team-thread-stop', threadId),
+  resolveTeamThread: (threadId: string, resolved?: boolean): Promise<{ ok: boolean }> => ipcRenderer.invoke('workspace:team-thread-resolve', threadId, resolved),
+  /** 暂停 / 归档整个团队；null = 恢复 */
+  setTeamStatus: (id: string, status: 'paused' | 'archived' | null): Promise<{ ok: boolean; stopped: number }> => ipcRenderer.invoke('workspace:set-team-status', id, status),
+  openTeamFile: (id: string, relPath: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('workspace:open-team-file', id, relPath),
+  /** 资料库里主人自己放的资料：列 / 加（不带 paths 就弹系统选择框，pick 定挑文件还是文件夹）/ 拿掉（进废纸篓） */
+  listTeamLibrary: (id: string): Promise<Array<{ name: string; path: string; dir: boolean; size: number; files: number; mtime: number }>> => ipcRenderer.invoke('workspace:team-library', id),
+  addToTeamLibrary: (id: string, options?: { paths?: string[]; pick?: 'files' | 'folders' }): Promise<{ added: string[]; skipped: string[]; failed: Array<{ name: string; reason: 'too-big' | 'unsupported' | 'failed' }> }> => ipcRenderer.invoke('workspace:team-library-add', id, options),
+  removeFromTeamLibrary: (id: string, name: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('workspace:team-library-remove', id, name),
+  /** 团队记忆：改一条（原文整份写回）/ 删一条（进废纸篓） */
+  saveTeamMemory: (id: string, name: string, content: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('workspace:team-memory-save', id, name, content),
+  removeTeamMemory: (id: string, name: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('workspace:team-memory-remove', id, name),
+  /** 项目的代码仓库：pick = 弹系统的文件夹选择框选一个（不是 git 仓库、不能当工作目录就回原因）；clear = 不用了 */
+  setTeamRepo: (id: string, action: 'pick' | 'clear'): Promise<{ ok: true; canceled?: boolean } | { ok: false; error: string }> => ipcRenderer.invoke('workspace:team-repo', id, action),
+  /** 团队搬上云：本机停下 → 开一台云电脑、装好 App、把团队放上去、起起来（几分钟）；返回公开地址和远程口令。modelPresetId = 云上用的模型（只能是自己配了 key 的） */
+  moveTeamToCloud: (id: string, options?: { modelPresetId?: string }): Promise<{ ok: true; url: string; passcode: string } | { ok: false; error: string }> => ipcRenderer.invoke('workspace:team-move-to-cloud', id, options),
+  /** 团队搬回本机：云上的停下、整包取回、放回本机（换下的进废纸篓）、删机器 */
+  moveTeamBack: (id: string): Promise<{ ok: true; conversations: number; tasks: number; addedAgents: string[] } | { ok: false; error: string }> => ipcRenderer.invoke('workspace:team-move-back', id),
+  /** 搬去云端电脑的进度：pack / machine / upload / install / start / ready */
+  onTeamCloudProgress: (callback: (teamId: string, step: string) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, teamId: string, step: string): void => callback(teamId, step)
+    ipcRenderer.on('team:cloud-progress', handler)
+    return () => ipcRenderer.removeListener('team:cloud-progress', handler)
+  },
+  /** 搬到云端电脑上的团队：地址和口令（团队设置里那一段要的时候才拿） */
+  getTeamCloudHost: (id: string): Promise<{ url: string; passcode: string; machineId: string } | null> => ipcRenderer.invoke('workspace:team-cloud-host-info', id),
+  /** 删掉团队在云端电脑上的那台机器（上次没搬完时用；数据不拿回来） */
+  stopTeamCloudHost: (id: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('workspace:team-cloud-host-stop', id),
   /** 列产物目录（workspaceId 空=全局 outputs/，有值=该 agent outputs/） */
   listAgentOutputs: (workspaceId?: string): Promise<Array<{ name: string; path: string; size: number; mtime: number; ext: string }>> =>
     ipcRenderer.invoke('workspace:list-outputs', workspaceId),
   /** 全局作品索引（全局 + 各 Agent 的 outputs）；不会用于会话内摘要。 */
-  listOutputHistory: (): Promise<Array<{ name: string; path: string; size: number; updatedAt: number; ext: string; scope: 'global' | 'agent'; workspaceId?: string; workspaceName?: string }>> =>
+  listOutputHistory: (): Promise<Array<{ name: string; path: string; size: number; updatedAt: number; ext: string; scope: 'global' | 'agent' | 'team'; workspaceId?: string; workspaceName?: string }>> =>
     ipcRenderer.invoke('workspace:list-output-history'),
-  /** 获取 Agent / 全局产物目录的完整 tree（多层，workspaceId 空时 = 全局 outputs/） */
-  getAgentTree: (workspaceId?: string): Promise<any> =>
-    ipcRenderer.invoke('workspace:get-agent-tree', workspaceId),
-  /** 启动/停止工作区目录 fs.watch 推送（dirKey 形如 'outputs:<workspaceId>' / 'tree:<workspaceId>'，workspaceId 空串=全局） */
+  /** 侧边面板「文件」页：列这条对话工作目录的 tree（多层）；太宽 / 系统 / 含凭证的目录返回 { error } */
+  getDirTree: (dir: string): Promise<{ tree?: any; error?: string }> =>
+    ipcRenderer.invoke('workspace:get-dir-tree', dir),
+  /** 启动/停止工作区目录 fs.watch 推送（dirKey 形如 'outputs:<workspaceId>'（workspaceId 空串=全局）/ 'dir:<工作目录>'） */
   watchWorkspaceStart: (dirKey: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('workspace:watch-start', dirKey),
   watchWorkspaceStop: (dirKey: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('workspace:watch-stop', dirKey),
   /** dirKey 对应目录发生变化时推送（callback 收到的是变化的 dirKey，调用方自行比对是否是自己订阅的那个） */
@@ -599,6 +728,12 @@ const api = {
     const handler = (_e: Electron.IpcRendererEvent, conversationId: string, from: string): void => callback(conversationId, from)
     ipcRenderer.on('conv:peer-turn', handler)
     return () => ipcRenderer.removeListener('conv:peer-turn', handler)
+  },
+  // 主进程要界面打开某条对话（主人点了团队发的系统通知）
+  onOpenConversation: (callback: (conversationId: string) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, conversationId: string): void => callback(conversationId)
+    ipcRenderer.on('conv:open', handler)
+    return () => ipcRenderer.removeListener('conv:open', handler)
   },
   // 文件操作
   openFile: (filePath: string): Promise<string> => ipcRenderer.invoke('file:open', filePath),

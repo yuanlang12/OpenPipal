@@ -25,7 +25,7 @@ import {
 export function buildEvolverTools(
   cwd: string,
   taskCandidates: EvolverTaskCandidate[] = []
-): AgentTool[] {
+): AgentTool<any>[] {
   const fileTools = [
     createReadTool(cwd),
     createEditTool(cwd),

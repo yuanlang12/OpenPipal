@@ -92,11 +92,11 @@ export function VoiceCallInline({
 
       {/* 计时 / 状态文字 */}
       {isConnecting ? (
-        <span className="text-[11px] text-brand-600 dark:text-brand-400">{t('chat.voiceInline.connecting')}</span>
+        <span className="text-sw-xs text-brand-600 dark:text-brand-400">{t('chat.voiceInline.connecting')}</span>
       ) : isError ? (
-        <span className="text-[11px] text-rose-600 dark:text-rose-400">{t('chat.voiceInline.error')}</span>
+        <span className="text-sw-xs text-rose-600 dark:text-rose-400">{t('chat.voiceInline.error')}</span>
       ) : (
-        <span className="text-[11px] font-mono tabular-nums text-brand-700 dark:text-brand-300">{fmt(duration)}</span>
+        <span className="text-sw-xs font-mono tabular-nums text-brand-700 dark:text-brand-300">{fmt(duration)}</span>
       )}
 
       {/* AI 说话 / 麦克风音量指示 */}

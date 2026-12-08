@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from 'react'
 import { useAppStore, ThemeMode } from '../stores/appStore'
 import { useTranslation } from 'react-i18next'
 import type { AppSettingsState } from '../../../shared/app-following-contract'
+import { Button, PageHeader } from './ui'
+import { Segmented, SettingGroup, SettingRow, Switch } from './settingsControls'
 
 const THEME_OPTIONS: { value: ThemeMode; labelKey: string }[] = [
   { value: 'system', labelKey: 'settings.apps.theme.system' },
@@ -38,7 +40,7 @@ export function AppSettings() {
         if (settingsEpoch.current !== epoch) return
         setFollowingEnabled(data.enabled)
         setDetected(data.detected)
-        setLabels(data.labels)
+        setLabels(data.labels ?? {})
         setDisabled(data.disabled)
         setBrowsers(data.browsers)
       })
@@ -127,141 +129,118 @@ export function AppSettings() {
   const normalApps = detected.filter(a => !browsers.includes(a))
 
   return (
-    <div className="space-y-5">
-      {/* 主题 */}
-      <div>
-        <h3 className="text-xs font-medium text-surface-400 uppercase tracking-wider mb-2">{t('settings.apps.appearance')}</h3>
-        <div className="flex gap-1.5" data-testid="theme-switcher">
-          {THEME_OPTIONS.map(opt => (
-            <button
-              key={opt.value}
-              onClick={() => setTheme(opt.value)}
-              className={`flex-1 text-[12px] py-1.5 rounded-lg border transition-colors ${
-                theme === opt.value
-                  ? 'bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 border-brand-200 dark:border-brand-700'
-                  : 'bg-surface-50 text-surface-500 border-surface-100 hover:border-surface-200'
-              }`}
-            >
-              {t(opt.labelKey)}
-            </button>
-          ))}
-        </div>
-      </div>
+    <div>
+      <PageHeader title={t('settings.tabs.apps')} />
 
-      {/* 工作目录 */}
-      <div>
-        <h3 className="text-xs font-medium text-surface-400 uppercase tracking-wider mb-2">{t('settings.apps.workingDirectory.title')}</h3>
-        <p className="text-[11px] text-surface-400 mb-2">{t('settings.apps.workingDirectory.description')}</p>
-        <div className="flex items-center gap-2">
-          <div className="flex-1 text-[12px] text-surface-600 bg-surface-50 px-2.5 py-1.5 rounded-lg border border-surface-100 truncate" data-testid="default-working-dir" title={workingDir.configured ?? workingDir.effective}>
-            {workingDir.configured ?? workingDir.effective}
-          </div>
-          <button
-            onClick={handleSelectDir}
-            className="text-[12px] px-3 py-1.5 rounded-lg border border-surface-100 text-surface-500 hover:text-surface-700 hover:border-surface-200 transition-colors"
+      <div className="space-y-6">
+        {/* 主题 */}
+        <SettingGroup title={t('settings.apps.appearance')}>
+          <SettingRow label={t('settings.appearance.theme.title')}>
+            <Segmented
+              data-testid="theme-switcher"
+              value={theme}
+              onChange={setTheme}
+              options={THEME_OPTIONS.map(opt => ({ value: opt.value, label: t(opt.labelKey) }))}
+            />
+          </SettingRow>
+        </SettingGroup>
+
+        {/* 工作目录 */}
+        <SettingGroup title={t('settings.apps.workingDirectory.title')}>
+          <SettingRow stacked description={t('settings.apps.workingDirectory.description')}>
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="op-input flex min-w-0 flex-1 basis-48 items-center truncate bg-surface-secondary text-ink-secondary"
+                data-testid="default-working-dir"
+                title={workingDir.configured ?? workingDir.effective}
+              >
+                <span className="truncate">{workingDir.configured ?? workingDir.effective}</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button onClick={handleSelectDir}>
+                  {t('settings.apps.workingDirectory.choose')}
+                </Button>
+                {workingDir.configured && (
+                  <Button
+                    onClick={handleResetDir}
+                    data-testid="default-working-dir-reset"
+                  >
+                    {t('settings.apps.workingDirectory.reset')}
+                  </Button>
+                )}
+              </div>
+            </div>
+            {!workingDir.configured && (
+              <p className="mt-2 text-sw-sm text-ink-tertiary">{t('settings.apps.workingDirectory.unsetHint')}</p>
+            )}
+            {workingDirError && (
+              <p role="alert" data-testid="working-dir-error" className="mt-2 break-words text-sw-sm text-danger">
+                {workingDirError}
+              </p>
+            )}
+          </SettingRow>
+        </SettingGroup>
+
+        {/* 应用跟随 */}
+        <SettingGroup title={t('settings.apps.following.title')} footer={t('settings.apps.following.description')}>
+          <SettingRow
+            label={t('settings.apps.following.master.title')}
+            description={t(`settings.apps.following.master.${followingEnabled ? 'on' : 'off'}`)}
           >
-            {t('settings.apps.workingDirectory.choose')}
-          </button>
-          {workingDir.configured && (
-            <button
-              onClick={handleResetDir}
-              data-testid="default-working-dir-reset"
-              className="text-[12px] px-3 py-1.5 rounded-lg border border-surface-100 text-surface-500 hover:text-surface-700 hover:border-surface-200 transition-colors"
-            >
-              {t('settings.apps.workingDirectory.reset')}
-            </button>
+            <Switch
+              checked={followingEnabled}
+              onChange={() => { void toggleFollowing() }}
+              disabled={loading || saving}
+              label={t('settings.apps.following.master.toggleAria')}
+              data-testid="app-following-master-toggle"
+            />
+          </SettingRow>
+          {normalApps.length === 0 ? (
+            <SettingRow description={t('settings.apps.following.empty')} />
+          ) : (
+            normalApps.map(app => (
+              <SettingRow
+                key={app}
+                label={<span title={labels[app] ? app : undefined}>{labels[app] ?? app}</span>}
+              >
+                <Switch
+                  checked={!disabled.includes(app)}
+                  onChange={() => { void toggleApp(app) }}
+                  disabled={loading || !followingEnabled || saving}
+                  label={t('settings.apps.following.toggleAria', { app: labels[app] ?? app })}
+                />
+              </SettingRow>
+            ))
           )}
-        </div>
-        {!workingDir.configured && (
-          <p className="mt-1.5 text-[11px] text-surface-300">{t('settings.apps.workingDirectory.unsetHint')}</p>
-        )}
-        {workingDirError && (
-          <p role="alert" data-testid="working-dir-error" className="mt-2 text-[11px] text-red-500 break-words">
+        </SettingGroup>
 
-            {workingDirError}
+        {followingError && (
+          <p role="alert" className="break-words text-sw-sm text-danger">
+            {t(`settings.apps.following.errors.${followingError}`)}
+          </p>
+        )}
+
+        {/* 浏览器 */}
+        {browsers.length > 0 && (
+          <SettingGroup title={t('settings.apps.browsers.title')}>
+            <SettingRow stacked description={t('settings.apps.browsers.description')}>
+              <div className="flex flex-wrap gap-1.5">
+                {browsers.map(b => (
+                  <span key={b} className="rounded-full border border-border bg-surface-secondary px-2 py-0.5 text-sw-xs text-ink-secondary">
+                    {b}
+                  </span>
+                ))}
+              </div>
+            </SettingRow>
+          </SettingGroup>
+        )}
+
+        {(loading || saving) && (
+          <p className="text-sw-sm text-ink-tertiary">
+            {t(loading ? 'settings.apps.loading' : 'settings.apps.saving')}
           </p>
         )}
       </div>
-
-      {/* 应用跟随 */}
-      <div>
-        <h3 className="text-xs font-medium text-surface-400 uppercase tracking-wider mb-2">{t('settings.apps.following.title')}</h3>
-        <p className="text-[11px] text-surface-400 mb-3">{t('settings.apps.following.description')}</p>
-        <div className="flex items-center justify-between gap-3 py-2 px-2 mb-2 rounded-lg bg-surface-50">
-          <div className="min-w-0">
-            <p className="text-[13px] text-surface-700">{t('settings.apps.following.master.title')}</p>
-            <p className="text-[11px] text-surface-400 break-words">{t(`settings.apps.following.master.${followingEnabled ? 'on' : 'off'}`)}</p>
-          </div>
-          <button
-            type="button"
-            onClick={toggleFollowing}
-            disabled={loading || saving}
-            aria-label={t('settings.apps.following.master.toggleAria')}
-            aria-pressed={followingEnabled}
-            data-testid="app-following-master-toggle"
-            className={`w-9 h-5 shrink-0 rounded-full transition-colors relative disabled:cursor-not-allowed disabled:opacity-50 ${
-              followingEnabled ? 'bg-brand-500' : 'bg-surface-200'
-            }`}
-          >
-            <div className={`w-4 h-4 bg-white rounded-full shadow-sm absolute top-0.5 transition-transform ${
-              followingEnabled ? 'left-[18px]' : 'left-0.5'
-            }`} />
-          </button>
-        </div>
-        {normalApps.length === 0 ? (
-          <p className="text-xs text-surface-300 py-2">{t('settings.apps.following.empty')}</p>
-        ) : (
-          <div className="space-y-1">
-            {normalApps.map(app => (
-              <div key={app} className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-surface-50">
-                <span className="text-[13px] text-surface-700 min-w-0 break-words" title={labels[app] ? app : undefined}>
-                  {labels[app] ?? app}
-                </span>
-                <button
-                  onClick={() => toggleApp(app)}
-                  disabled={loading || !followingEnabled || saving}
-                  aria-label={t('settings.apps.following.toggleAria', { app: labels[app] ?? app })}
-                  aria-pressed={!disabled.includes(app)}
-                  className={`w-9 h-5 rounded-full transition-colors relative disabled:cursor-not-allowed disabled:opacity-50 ${
-                    disabled.includes(app) ? 'bg-surface-200' : 'bg-brand-500'
-                  }`}
-                >
-                  <div className={`w-4 h-4 bg-white rounded-full shadow-sm absolute top-0.5 transition-transform ${
-                    disabled.includes(app) ? 'left-0.5' : 'left-[18px]'
-                  }`} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {followingError && (
-        <p role="alert" className="text-[11px] text-red-500 break-words">
-          {t(`settings.apps.following.errors.${followingError}`)}
-        </p>
-      )}
-
-      {/* 浏览器 */}
-      {browsers.length > 0 && (
-        <div>
-          <h3 className="text-xs font-medium text-surface-400 uppercase tracking-wider mb-2">{t('settings.apps.browsers.title')}</h3>
-          <p className="text-[11px] text-surface-400 mb-2">{t('settings.apps.browsers.description')}</p>
-          <div className="flex flex-wrap gap-1.5">
-            {browsers.map(b => (
-              <span key={b} className="text-[11px] px-2 py-0.5 rounded-full bg-surface-50 text-surface-400 border border-surface-100">
-                {b}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {(loading || saving) && (
-        <p className="text-[10px] text-surface-300">
-          {t(loading ? 'settings.apps.loading' : 'settings.apps.saving')}
-        </p>
-      )}
     </div>
   )
 }

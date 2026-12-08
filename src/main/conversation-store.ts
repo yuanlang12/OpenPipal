@@ -4,6 +4,9 @@ import {
   existsSync,
   fchmodSync,
   fstatSync,
+  fsyncSync,
+  renameSync,
+  unlinkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -25,6 +28,7 @@ import { DEFAULT_AGENT_ID, resolveAgentId } from '../shared/agent-identity'
 import { palIdOf } from './pal-id'
 import type { MemoryNotice } from '../shared/memory-notice-contract'
 import type { ConversationGoal } from './goal-checker'
+import type { TeamThreadRecord } from '../shared/team-thread'
 import { dataPath } from './data-root'
 import { publishConversationChange } from './conversation-events'
 
@@ -77,6 +81,10 @@ export interface StoredMessage {
   /** 新版 questions_v2 的轻量持久化协议标记；不包含题目正文。 */
   questionsV2Version?: number
   toolArgs?: string
+  /** 工具是否失败（Agent 循环的判定）；没有这个字段的旧消息仍按文字判断 */
+  toolIsError?: boolean
+  /** edit 的改动对比（`+`/`-`/` ` 开头、带行号的行） */
+  toolDiff?: string
   /** UI 展示参数与真实入参不同时，跨轮模型回放使用此字段。 */
   modelToolArgs?: string
   /** Pi 侧的工具调用 id——工具轨迹回放靠它配对 assistant.toolCall 与 toolResult。 */
@@ -91,7 +99,8 @@ export interface StoredMessage {
   askFields?: { label: string; placeholder?: string; type?: string; options?: string[]; required?: boolean }[]
   permissionRequest?: { requestId: string; tool: string; args: Record<string, any>; risk: string; reason: string }
   permissionStatus?: 'pending' | 'approved' | 'denied'
-  fileAttachments?: { fileName: string; fileType: string; sizeBytes: number }[]
+  /** path：落在 uploads/ 或本机原处的绝对路径（模型据此用工具读取；与渲染层 FileAttachmentData 同形） */
+  fileAttachments?: { fileName: string; fileType: string; sizeBytes: number; path?: string }[]
   /** 消息触发创建的 artifact 的元数据引用（content 存磁盘 sidecar，不进 agent context）*/
   artifactRef?: { id: string; type: string; title: string; path: string; language?: string }
   /** screenshot 已卸载到 attachments/ sidecar 的文件名；有 ref 时内联 base64 会在落盘投影里被剥离 */
@@ -122,6 +131,11 @@ export interface ConversationConfig {
    * v2 的 session/list 都靠它筛）；`client`/`protocolVersion` 旧适配器不带。
    */
   acp?: { adapter?: string; client?: string; protocolVersion?: number }
+  /**
+   * 这条对话是某个应用（插件）自己的 Pal 的：由那个应用的后端经 ACP 建的。只由主进程写（app-principal.ts）。
+   * 有它的对话归在应用名下，不进左栏的对话列表
+   */
+  app?: { plugin: string }
   /** 会话专属模型：modelPresets 里某预设的 id。未设置/预设已删 → 跟随全局默认。
    *  只存引用不拷贝配置——apiKey/baseUrl 等敏感信息只住 config.json，不进会话文件。 */
   modelPresetId?: string
@@ -148,6 +162,11 @@ export interface ConversationConfig {
    */
   permissionTier?: 'readonly' | 'auto' | 'full'
   /**
+   * 云电脑开关（输入框底部那个云朵）。true = AI 的命令和文件在云电脑上；false = 用户开过又关了，
+   * 这一轮起回到本机（告诉 AI 一句）；undefined = 从没开过，行为与没有这个功能时完全一样。
+   */
+  cloudComputer?: boolean
+  /**
    * questions_v2 正在等待用户回答的状态。questions 是 ephemeral 过程物，不写 artifact
    * sidecar；答题前完整正文暂存在这里，切换/重启后据此恢复，提交答案后立即删除。
    */
@@ -172,6 +191,10 @@ export interface ConversationConfig {
    * 跟会话走、写磁盘、跨重启保留。详见 src/main/goal-checker.ts。
    */
   goal?: ConversationGoal
+  /** 这条团队对话是团队（项目）的主对话：主人什么都发到这里，AI 在里面当协调者、把活开成任务（shared/team-thread.ts） */
+  teamMain?: boolean
+  /** 这条团队对话是主对话开出来的一条任务 */
+  teamThread?: TeamThreadRecord
 }
 
 export interface Conversation {
@@ -276,20 +299,36 @@ function writeConversation(conv: Conversation): void {
   ensureDir()
   const fp = filePath(conv.id, false)
   if (!fp) throw new Error('会话文件路径不可用')
+  // 先写临时文件再改名：直接 O_TRUNC 原文件的话，写到一半崩溃/断电就只剩半截 JSON，
+  // readConversation 解析失败返回 null，整个会话从列表里消失且无从修复。
+  const tmp = nextTempPath(fp)
   let fd: number | undefined
   try {
     fd = openSync(
-      fp,
+      tmp,
       fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | NO_FOLLOW,
       0o600
     )
     if (!fstatSync(fd).isFile()) throw new Error('会话文件不是普通文件')
     fchmodSync(fd, 0o600)
     writeFileSync(fd, JSON.stringify(conv, null, 2))
+    fsyncSync(fd)
+    closeSync(fd)
+    fd = undefined
+    renameSync(tmp, fp)
     summaryCache?.set(conv.id, buildSummary(conv))
+  } catch (error) {
+    try { unlinkSync(tmp) } catch { /* 临时文件可能还没建出来 */ }
+    throw error
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
+}
+
+let tempSeq = 0
+/** 每次写用各自的临时名：同步写可能插在一次异步写的两个 await 之间，共用一个名字会互相截断 */
+function nextTempPath(fp: string): string {
+  return `${fp}.${process.pid}.${++tempSeq}.tmp`
 }
 
 /** append/replace 专用的异步落盘——避免大对话文件的同步写阻塞主进程事件循环。 */
@@ -298,18 +337,26 @@ async function writeConversationAsync(conv: Conversation): Promise<void> {
   ensureDir()
   const fp = filePath(conv.id, false)
   if (!fp) throw new Error('会话文件路径不可用')
-  const handle = await fsp.open(
-    fp,
-    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | NO_FOLLOW,
-    0o600
-  )
+  const tmp = nextTempPath(fp)
   try {
-    if (!(await handle.stat()).isFile()) throw new Error('会话文件不是普通文件')
-    await handle.chmod(0o600)
-    await handle.writeFile(JSON.stringify(conv, null, 2))
+    const handle = await fsp.open(
+      tmp,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | NO_FOLLOW,
+      0o600
+    )
+    try {
+      if (!(await handle.stat()).isFile()) throw new Error('会话文件不是普通文件')
+      await handle.chmod(0o600)
+      await handle.writeFile(JSON.stringify(conv, null, 2))
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await fsp.rename(tmp, fp)
     summaryCache?.set(conv.id, buildSummary(conv))
-  } finally {
-    await handle.close()
+  } catch (error) {
+    await fsp.unlink(tmp).catch(() => undefined)
+    throw error
   }
 }
 
@@ -543,11 +590,6 @@ export function rehydrateRecentConversationAttachments(
     }
   }
   return msgs
-}
-
-/** 会话钉住的模型预设（后台 Evolver 路由用）：只读配置，不把整份消息规范化一遍 */
-export function getConversationPinnedPreset(id: string): string | undefined {
-  return readConversation(id)?.config?.modelPresetId
 }
 
 /**

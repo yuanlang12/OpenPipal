@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Context, Model } from '@earendil-works/pi-ai'
-import { stream as streamOpenAICompletions } from '@earendil-works/pi-ai/api/openai-completions'
+// Pi 1.5 provider streams take a transcript context; compat converts the classic Context like production does
+import { stream as streamOpenAICompletions } from '@earendil-works/pi-ai/compat'
 // The QA fixture is an executable ESM script. Its public helpers are exercised
 // here without adding a production TypeScript surface for test-only code.
 // @ts-expect-error test-only executable module has no declaration file

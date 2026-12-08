@@ -28,6 +28,9 @@
  *      故播放条占高 ≤60px，且**自适应缩放封顶为 1**（不放大）。
  *   C9 截图只 clip 画布的边界矩形：播放条、letterbox 底色都是画布的兄弟节点，落在矩形之外。
  *   C10 全局暴露必须是一条原子语句且含 Stage（宿主以 window.Stage 在场作为整条链在场的证据）。
+ *   C11 声明了声音（AudioSprite）时，画布元素带 data-openpipal-audio：一段 JSON，内容是源时长、非恒等时的
+ *       编辑表、每条声音已求值的 src/start/end/volume/fadeIn/fadeOut/offset。导出器照单用 ffmpeg 混进 mp4。
+ *       一条声音都没有时**不出现**这个属性，与没有本能力时逐字节一致。
  *
  * 时间轴编辑（docs/claude/design-rewrite/animations-timeline-addendum.md）：播放条同时是剪辑台。
  * 顶层 Sprite 自注册成「幕」，画成剪辑轨上的 clip，选中即可改倍速 / 删掉该段。编辑表（EDL）是一张
@@ -61,6 +64,7 @@
   var ATTR_DURATION = 'data-openpipal-video-duration-secs'
   var ATTR_FONTS = 'data-openpipal-fonts-ready'
   var EVT_SEEK = 'openpipal:seek-to-time'
+  var ATTR_AUDIO = 'data-openpipal-audio' // C11：声音清单，导出器据此混音
   var PERSIST_SUFFIX = ':t' // 键名后缀是契约，前缀不是
   var DEFAULT_PERSIST_KEY = 'openpipal-stage'
 
@@ -337,7 +341,7 @@
     return norm
   }
 
-  // 编辑表的纯函数挂在**既有的**内部命名空间上，不进 §2.1 那 16 名 ABI 的原子暴露：
+  // 编辑表的纯函数挂在**既有的**内部命名空间上，不进 §2.1 那组 ABI 的原子暴露：
   // 单测直接对它们下断言，宿主也可以拿去校验自己要写回产物的表。
   RT.edl = {
     identity: edlIdentity,
@@ -350,6 +354,141 @@
     toOutput: edlToOutput,
     speedOver: edlSpeedOver,
     minOut: MIN_OUT
+  }
+
+  // ==========================================================================
+  // 1.6 声音（AudioSprite）—— 预览与导出共用的那一份语义
+  // ==========================================================================
+  //
+  //   track = { src, start, end, volume, fadeIn, fadeOut, offset }（全部已求值：秒 / 0–1）
+  //
+  // start/end 是**源时刻**，与 Sprite 同一条轴——剪辑台改倍速、删段时声音与画面一起变。offset 是素材内的秒。
+  // 声音在 [start, end) 里出声，第 t 秒放素材的 offset + (t - start)；淡入淡出是线性的（与 ffmpeg afade 默认曲线相同）。
+
+  var AUDIO_DRIFT = 0.15 // 播放中声音与播放头允许差多少秒；超过才重新定位（每帧都定位会咔哒）
+
+  /** 作者给的属性 → 已求值的声明。src 不是非空字符串时这条声音不存在（null）。 */
+  function audioTrack(props, duration) {
+    var p = props || {}
+    var src = typeof p.src === 'string' ? p.src.trim() : ''
+    if (!src) return null
+    var total = Math.max(0, num(duration, 0))
+    var start = clamp(num(p.start, 0), 0, total)
+    var end = clamp(p.end == null || p.end === '' ? total : num(p.end, total), start, total)
+    var len = end - start
+    return {
+      src: src,
+      start: start,
+      end: end,
+      volume: clamp(num(p.volume, 1), 0, 1),
+      // 淡入淡出不长于这段声音本身：两头都按同一个值算，导出与预览才对得上
+      fadeIn: clamp(num(p.fadeIn, 0), 0, len),
+      fadeOut: clamp(num(p.fadeOut, 0), 0, len),
+      offset: Math.max(0, num(p.offset, 0))
+    }
+  }
+
+  /** t 时刻的增益 = 音量 × 淡入 × 淡出。窗外为 0。 */
+  function audioGainAt(tr, t) {
+    if (!tr || !(t >= tr.start && t < tr.end)) return 0
+    var g = tr.volume
+    var into = t - tr.start
+    var left = tr.end - t
+    if (tr.fadeIn > 0 && into < tr.fadeIn) g *= into / tr.fadeIn
+    if (tr.fadeOut > 0 && left < tr.fadeOut) g *= left / tr.fadeOut
+    return clamp(g, 0, 1)
+  }
+
+  /** t 时刻该放到素材的第几秒 */
+  function audioPosAt(tr, t) {
+    return tr.offset + (t - tr.start)
+  }
+
+  /** 源时刻 t 所在片段的倍速，给声音当 playbackRate。恒等表、被删片段都按 1。 */
+  function edlRateAt(edl, t) {
+    if (edlIsIdentity(edl)) return 1
+    for (var i = 0; i < edl.length; i++) {
+      if (t < edl[i].e) return edl[i].speed > 0 ? edl[i].speed : 1
+    }
+    return 1
+  }
+
+  /** 'uploads/x.mp3' 或 './uploads/x.mp3' → 'x.mp3'；别的形状一律 ''（宿主那头还会再校验一遍） */
+  function uploadName(src) {
+    var s = String(src == null ? '' : src).trim()
+    if (s.indexOf('./') === 0) s = s.slice(2)
+    if (s.indexOf('uploads/') !== 0) return ''
+    var name = s.slice(8)
+    if (!name || name.charAt(0) === '.' || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) return ''
+    return name
+  }
+
+  /** 应用内预览才有的宿主桥：iframe 里没有可解析相对路径的 base，素材只能问宿主要 */
+  function hasUploadBridge() {
+    try {
+      return !!(window.openpipal && typeof window.openpipal.readUpload === 'function')
+    } catch (e) {
+      return false
+    }
+  }
+
+  // 同一页里一个文件只要一次。Blob URL 不回收：页面一重载（改稿时每次都会）就一并释放。
+  var uploadUrls = {}
+
+  /** 有桥时向宿主要素材，兑现成本页的 Blob URL；没有桥返回 null（调用方自己决定用不用 src 原文）。 */
+  function fetchUpload(src) {
+    if (!hasUploadBridge()) return null
+    var name = uploadName(src)
+    if (!name) return null
+    if (!uploadUrls[name]) {
+      var p = Promise.resolve()
+        .then(function () { return window.openpipal.readUpload(name) })
+        .then(function (blob) { return URL.createObjectURL(blob) })
+      // 读失败不留在缓存里：文件可能稍后才放进素材目录
+      p.catch(function () { if (uploadUrls[name] === p) delete uploadUrls[name] })
+      uploadUrls[name] = p
+    }
+    return uploadUrls[name]
+  }
+
+  /**
+   * 把一个 <audio> 对到 t：该出声就定位再播，不该出声就停。它跟着 Stage 的重渲跑——播放时每帧一次，
+   * 暂停后舞台不再重渲，这里也就一行都不跑（空闲时没有任何计时器或每帧回调）。
+   * source 是本页能直接用的地址：有桥时是宿主给的 Blob URL（还没送到就是 ''），没有桥时是 src 原文。
+   */
+  function syncAudio(el, tr, t, playing, rate, source) {
+    var gain = audioGainAt(tr, t)
+    var pos = audioPosAt(tr, t)
+    var len = el.duration
+    var want = playing && t >= tr.start && t < tr.end && !(isFinite(len) && pos >= len)
+    try { if (el.volume !== gain) el.volume = gain } catch (e) { /* 非法值不会出现，防御替身对象 */ }
+    if (!want || !source) {
+      if (!el.paused) el.pause()
+      return
+    }
+    if (el.getAttribute('src') !== source) el.setAttribute('src', source)
+    try {
+      if (el.playbackRate !== rate) el.playbackRate = rate
+      if (el.paused || Math.abs(el.currentTime - pos) > AUDIO_DRIFT) el.currentTime = pos
+    } catch (e) {
+      /* 解码器未就绪时会抛，下一帧再对 */
+    }
+    if (el.paused) {
+      var played = el.play()
+      if (played && typeof played.catch === 'function') played.catch(function () {})
+    }
+  }
+
+  // 同 RT.edl：挂在内部命名空间上供单测与宿主取用，不进原子暴露的 ABI
+  RT.audio = {
+    attr: ATTR_AUDIO,
+    drift: AUDIO_DRIFT,
+    track: audioTrack,
+    gainAt: audioGainAt,
+    posAt: audioPosAt,
+    rateAt: edlRateAt,
+    uploadName: uploadName,
+    sync: syncAudio
   }
 
   // ---- 缓动表：键名是接口的一部分，一个都不能少；曲线常数自选，Back/Elastic 允许过冲 ----
@@ -684,6 +823,29 @@
       }
     }
 
+    var NO_AUDIO = []
+
+    /**
+     * 声音登记表：与幕登记表同一个形状——每个 AudioSprite 实例一个 token，属性变了改自己那条，只增不删。
+     * 出表按登记先后，与导出时 ffmpeg 的输入顺序一致，报错时说的「第几条」对得上。
+     */
+    function makeAudioRegistry(publish) {
+      var entries = []
+      var seq = 0
+      return {
+        next: function () { return ++seq },
+        put: function (token, track) {
+          var hit = null
+          for (var i = 0; i < entries.length; i++) {
+            if (entries[i].token === token) { hit = entries[i]; break }
+          }
+          if (hit) hit.track = track
+          else entries.push({ token: token, track: track })
+          publish(entries.map(function (x) { return x.track }))
+        }
+      }
+    }
+
     // ----------------------------------------------------------------------
     // Sprite —— 时间窗
     // ----------------------------------------------------------------------
@@ -893,6 +1055,72 @@
         preload: 'auto',
         style: mergeStyle({ display: 'block', pointerEvents: 'none' }, props.style)
       }))
+    }
+
+    /**
+     * AudioSprite —— 在时间线上声明一段声音（配音 / 配乐 / 音效），画面上什么都不画。
+     * 跟的是**播放头**，不是悬停预览的时刻：舞台真的在播才出声；暂停、擦洗、悬停都不出声，
+     * 循环回绕、剪辑台删掉的片段这类跳变由 syncAudio 的偏差判定重新对位。改过倍速的片段按该倍速放
+     * （浏览器默认保音高，与导出的 atempo 一致）。
+     * 导出不靠它出声：它把声明登记给 Stage，Stage 汇总到画布的 ATTR_AUDIO 上，宿主照单用 ffmpeg 混音。
+     * 素材：应用内预览挂载时经宿主桥要一次（不内联进页面）；没有桥的页面只有真要出声时才把 src 交给 <audio>，
+     * 所以导出 / 自检的隐藏窗口里它一个请求都不发。
+     */
+    function AudioSprite(props) {
+      var tl = useTimeline()
+      var ctl = useContext(ControlContext)
+      var ref = useRef(null)
+      var tokenRef = useRef(0)
+      var urlState = useState(null)
+      var url = urlState[0]
+      var setUrl = urlState[1]
+      var track = ctl ? audioTrack(props, tl.duration) : null
+      var reg = ctl ? ctl.audioReg : null
+      if (!tokenRef.current && reg) tokenRef.current = reg.next()
+      var sig = track ? JSON.stringify(track) : ''
+      // 只增不删，与幕登记表同理：条件渲染卸载时不注销，导出器读到的是完整清单
+      useEffect(function () {
+        if (reg && track) reg.put(tokenRef.current, track)
+      }, [reg, sig])
+      var src = track ? track.src : ''
+      useEffect(function () {
+        var pending = src ? fetchUpload(src) : null
+        if (!pending) return
+        var alive = true
+        pending.then(function (u) { if (alive) setUrl(u) }, function () { /* 宿主读不到：预览静音，导出时会报清楚 */ })
+        return function () { alive = false }
+      }, [src])
+      // 窗口被切走时 rAF 会停、播放头不动，声音不能自己往前跑；卸载时同样先停
+      useEffect(function () {
+        var el = ref.current
+        function onVisibility() {
+          if (document.hidden && el && !el.paused) el.pause()
+        }
+        document.addEventListener('visibilitychange', onVisibility)
+        return function () {
+          document.removeEventListener('visibilitychange', onVisibility)
+          if (el && !el.paused) el.pause()
+        }
+      }, [])
+      var playing = !!(ctl && tl.playing)
+      var at = ctl ? ctl.playhead : 0
+      var rate = ctl ? ctl.rate : 1
+      var source = url || (track && !hasUploadBridge() ? track.src : '')
+      useLayoutEffect(function () {
+        if (ref.current && track) syncAudio(ref.current, track, at, playing, rate, source)
+      })
+      return h('audio', { ref: ref, preload: 'auto' })
+    }
+
+    /** 舞台的直接子级（含 Fragment 里一层）有没有 AudioSprite：有声音的片子默认不自动播 */
+    function hasAudioChild(children) {
+      var found = false
+      React.Children.forEach(children, function visit(c) {
+        if (found || !c || typeof c !== 'object') return
+        if (c.type === AudioSprite) found = true
+        else if (c.type === React.Fragment && c.props) React.Children.forEach(c.props.children, visit)
+      })
+      return found
     }
 
     // ----------------------------------------------------------------------
@@ -1313,7 +1541,6 @@
       var duration = num(props.duration, DEFAULT_DURATION)
       if (!(duration > 0)) duration = DEFAULT_DURATION
       var loop = bool(props.loop, true)
-      var autoplay = bool(props.autoplay, true)
       var background = props.background == null || props.background === '' ? CANVAS_BG : props.background
       var persistPrefix = props.persistKey == null || props.persistKey === ''
         ? DEFAULT_PERSIST_KEY
@@ -1355,6 +1582,12 @@
       var regRef = useRef(null)
       if (!regRef.current) regRef.current = makeRegistry(setBands)
 
+      // 声音登记表：AudioSprite 自注册（见 makeAudioRegistry）。一条都没有时下面的 C11 效果什么都不写。
+      var audioState = useState(NO_AUDIO)
+      var audioTracks = audioState[0]
+      var audioRegRef = useRef(null)
+      if (!audioRegRef.current) audioRegRef.current = makeAudioRegistry(audioState[1])
+
       // 冷启动定格：初值直接读回持久化的播放头，**首帧就渲在那个时刻**，
       // 不先渲一帧 t=0 再由 effect 跳过去（自检链路整条依赖这一点）。
       // 存的是**输出时刻**，编辑后旧值可能越界，照常钳进 [0, outDuration]。
@@ -1367,7 +1600,9 @@
       var time = timeState[0]
       var setTimeState = timeState[1]
 
-      var playState = useState(function () { return autoplay })
+      // 有声音的片子默认不自动播：预览每次重载（改一次稿就一次）都自己出声、还循环，会一直吵。
+      // 作者显式写了 autoplay 就照他的；没有声音时默认值与以前一样是 true。
+      var playState = useState(function () { return bool(props.autoplay, !hasAudioChild(props.children)) })
       var playing = playState[0]
       var setPlaying = playState[1]
 
@@ -1469,6 +1704,20 @@
         el.setAttribute('height', String(height))
         el.setAttribute(ATTR_DURATION, secsAttr(outDuration))
       }, [width, height, outDuration])
+
+      // C11：声音清单写在画布元素上，导出器照单混音。编辑表一起带上（导出时声音与画面吃同一份剪辑）。
+      // 没有声音时不碰这个属性——与没有本能力时逐字节一致。
+      useLayoutEffect(function () {
+        var el = canvasRef.current
+        if (!el) return
+        if (!audioTracks.length) {
+          if (el.hasAttribute(ATTR_AUDIO)) el.removeAttribute(ATTR_AUDIO)
+          return
+        }
+        var doc = { duration: duration, tracks: audioTracks }
+        if (!edlIsIdentity(edl)) doc.edl = edl
+        el.setAttribute(ATTR_AUDIO, JSON.stringify(doc))
+      }, [audioTracks, edl, duration])
 
       useLayoutEffect(function () {
         var el = canvasRef.current
@@ -1680,6 +1929,8 @@
       // displayTime 是**输出时刻**；下发给场景的是 toSource(displayTime)。恒等表下两者逐位相同。
       var displayTime = clamp(hoverTime == null ? time : hoverTime, 0, outDuration)
       var sourceTime = edlToSource(edl, duration, displayTime)
+      // 声音跟真正的播放头（源时刻），不跟悬停预览：播放中把指针扫过轨道，声音不该跟着跳
+      var playheadSource = hoverTime == null ? sourceTime : edlToSource(edl, duration, clamp(time, 0, outDuration))
 
       // 幕在输出轴上的位置。被删的幕宽度为 0（live=false），不画也点不中。
       var marks = []
@@ -1738,7 +1989,11 @@
         onPointerDown: onPointerDown,
         onPointerMove: onPointerMove,
         onPointerUp: onPointerUp,
-        onPointerLeave: onPointerLeave
+        onPointerLeave: onPointerLeave,
+        // AudioSprite 用：播放头的源时刻、该处倍速、登记通道（内部上下文，不进作者 API）
+        playhead: playheadSource,
+        rate: edlRateAt(edl, playheadSource),
+        audioReg: audioRegRef.current
       }
 
       var rootStyle = mergeStyle({
@@ -1821,6 +2076,7 @@
       ImageSprite: ImageSprite,
       RectSprite: RectSprite,
       VideoSprite: VideoSprite,
+      AudioSprite: AudioSprite,
       Easing: Easing,
       interpolate: interpolate,
       animate: animate,

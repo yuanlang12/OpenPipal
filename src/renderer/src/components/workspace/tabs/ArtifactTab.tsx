@@ -5,17 +5,16 @@ import { HtmlPreview } from '../../artifacts/HtmlPreview'
 import { CodePreview } from '../../artifacts/CodePreview'
 import { McpAppPreview } from '../../artifacts/McpAppPreview'
 import { stripDcSuffix, isReceiptOnlyContent } from '../../../utils/format'
-import { GoalTab } from '../../artifacts/GoalTab'
 import { DesignSystemView } from '../../artifacts/DesignSystemView'
 import { Markdown } from '../../shared/Markdown'
-import { QuestionsV2Panel } from '../../QuestionsV2Panel'
 import { useState, useRef, useEffect, useMemo, lazy, Suspense, type ChangeEvent } from 'react'
-import { Eye, Code2, Loader2, FileText, Download, Share2, Circle, CircleDot, CheckCircle2, ListTodo, Film, Keyboard, MessageSquare } from 'lucide-react'
+import { Eye, Code2, Loader2, FileText, Download, Share2, Film, Keyboard, MessageSquare } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toDisplayError, renderDisplayError } from '../../../utils/mainError'
 import { isDcHtml, looksLikeAnimationDc, looksLikeDeckDc, isSceneSourceArtifact } from '../../artifacts/dcRuntime'
 import { renderInputsFingerprint } from '../../../chat/selfCheck'
 import { getArtifactExportOptions } from './artifactExportOptions'
+import { QuestionsTab } from './QuestionsTab'
 
 // 六种 artifact 类型里只有 canvas 需要画布引擎——懒加载，首次打开 canvas artifact 才拉取该 chunk
 const CanvasArtifact = lazy(() =>
@@ -26,93 +25,6 @@ type ViewMode = 'preview' | 'code'
 
 // looksLikeAnimationDc / looksLikeDeckDc 已收口到 artifacts/dcRuntime.ts（自检预览卡也要用同一组
 // 正则挑设备外框，别再各处抄一份）
-
-/**
- * questions 类型 artifact 的渲染器——读 pendingQuestionsV2 的 artifactId 判断是否已回答。
- * streaming=true 时是流式生成中的临时预览稿:跳过 answered 判断,渐进渲染已成型的问题,提交禁用。
- */
-function QuestionsArtifactView({ artifactId, fallbackTitle, content, streaming, toolbarHost }: { artifactId: string; fallbackTitle?: string; content: string; streaming?: boolean; toolbarHost?: HTMLElement | null }) {
-  const { t } = useTranslation()
-  const pending = useChatStore(s => s.pendingQuestionsV2)
-  const submitQuestionsV2 = useChatStore(s => s.submitQuestionsV2)
-  const currentRole = useAppStore(s => s.currentRole)
-
-  // 定稿态才做「已提交」判断;流式预览稿(pending 尚未设置)直接进入渐进渲染
-  if (!streaming) {
-    const answered = !pending || pending.artifactId !== artifactId
-    if (answered) {
-      return <div className="flex-1 flex items-center justify-center text-xs text-surface-400">{t('artifacts.shell.questionsSubmitted')}</div>
-    }
-  }
-
-  let payload: { title: string; questions: any[] } = { title: fallbackTitle || '', questions: [] }
-  try {
-    const parsed = JSON.parse(content)
-    if (parsed && typeof parsed === 'object') {
-      payload = {
-        title: parsed.title || fallbackTitle || '',
-        questions: Array.isArray(parsed.questions) ? parsed.questions : []
-      }
-    }
-  } catch { /* 异常 content 降级为空问题 */ }
-
-  return (
-    <QuestionsV2Panel
-      title={payload.title}
-      questions={payload.questions}
-      streaming={streaming}
-      toolbarHost={toolbarHost}
-      onSubmit={(answers, images, files) => submitQuestionsV2(answers, currentRole?.name || 'general', images, files)}
-    />
-  )
-}
-
-/**
- * todos 勾选清单渲染 —— update_todos 工具全量替换语义,content=JSON.stringify({todos})。
- * pending ○ / in_progress ◐ / completed ●,复用现有卡片样式 token,inline 渲染不新建组件文件。
- */
-function TodosArtifactView({ content }: { content: string }) {
-  const { t } = useTranslation()
-  let todos: Array<{ content: string; status: string }> = []
-  try {
-    const parsed = JSON.parse(content || '{}')
-    if (Array.isArray(parsed?.todos)) todos = parsed.todos
-  } catch { /* 异常 content 降级为空清单 */ }
-
-  const done = todos.filter(t => t.status === 'completed').length
-  return (
-    <div data-testid="artifact-todos" className="flex-1 overflow-auto p-4">
-      <div className="mb-3 flex items-center gap-1.5 text-[11px] text-surface-400">
-        <ListTodo size={12} /> {t('artifacts.shell.todos.progress', { done, total: todos.length })}
-      </div>
-      {todos.length === 0 ? (
-        <div className="text-xs text-surface-400">{t('artifacts.shell.todos.empty')}</div>
-      ) : (
-        <ul className="flex flex-col gap-1.5">
-          {todos.map((t, i) => {
-            const st = t.status
-            const Icon = st === 'completed' ? CheckCircle2 : st === 'in_progress' ? CircleDot : Circle
-            const iconCls = st === 'completed'
-              ? 'text-emerald-500'
-              : st === 'in_progress' ? 'text-brand-500' : 'text-surface-300'
-            return (
-              <li key={i} className="flex items-start gap-2 rounded-md px-2 py-1.5 bg-surface-50 dark:bg-surface-50/60">
-                <Icon size={15} className={`mt-0.5 shrink-0 ${iconCls}`} />
-                <span className={[
-                  'text-xs leading-relaxed',
-                  st === 'completed' ? 'line-through text-surface-400' : 'text-surface-700',
-                  st === 'in_progress' ? 'font-medium' : ''
-                ].join(' ')}>
-                  {t.content}
-                </span>
-              </li>
-            )
-          })}
-        </ul>
-      )}
-    </div>
-  )
-}
 
 /** markdown/document 源码可编辑器 —— 本地 state + 防抖保存,切 artifact 时按 id 重置 */
 function MarkdownSourceEditor({ artifactId, content, onSave }: { artifactId: string; content: string; onSave: (c: string) => void }) {
@@ -132,7 +44,7 @@ function MarkdownSourceEditor({ artifactId, content, onSave }: { artifactId: str
       onChange={onChange}
       spellCheck={false}
       placeholder={t('artifacts.shell.markdownSourcePlaceholder')}
-      className="flex-1 overflow-auto p-4 text-xs font-mono text-surface-700 bg-surface-50 outline-none resize-none leading-relaxed"
+      className="flex-1 overflow-auto p-4 text-sw-sm font-mono text-surface-700 bg-surface-50 outline-none resize-none leading-relaxed"
     />
   )
 }
@@ -148,21 +60,21 @@ function CodeStreamingCard({ content, language, title }: { content: string; lang
       <div className="max-w-xl mx-auto rounded-lg border border-surface-150 dark:border-surface-100 bg-surface-50 dark:bg-surface-50/60 p-4 flex flex-col gap-3">
         <div className="flex items-center gap-2">
           <FileText size={14} className="text-brand-500 shrink-0" />
-          <span className="text-[13px] font-medium text-surface-700 truncate flex-1">
+          <span className="text-sw-base font-medium text-surface-700 truncate flex-1">
             {title || t('artifacts.shell.generating')}
           </span>
-          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-surface-200 text-surface-500 shrink-0">
+          <span className="text-sw-xs font-medium px-1.5 py-0.5 rounded bg-surface-200 text-surface-500 shrink-0">
             {(language || 'code').toUpperCase()}
           </span>
         </div>
-        <div className="flex items-center gap-1.5 text-[11px] text-surface-400">
+        <div className="flex items-center gap-1.5 text-sw-xs text-surface-400">
           <Loader2 size={11} className="animate-spin text-brand-500" />
           {t('artifacts.shell.codeStreaming.progress', { lines: lines.length, size: kb.toFixed(1) })}
         </div>
-        <pre className="text-[10px] font-mono text-surface-400 overflow-hidden whitespace-pre-wrap break-all leading-relaxed max-h-28">
+        <pre className="text-sw-xs font-mono text-surface-400 overflow-hidden whitespace-pre-wrap break-all leading-relaxed max-h-28">
           {tail}
         </pre>
-        <div className="text-[11px] text-surface-400 leading-relaxed">
+        <div className="text-sw-xs text-surface-400 leading-relaxed">
           {t('artifacts.shell.codeStreaming.description')}
         </div>
       </div>
@@ -188,16 +100,16 @@ function StagePlaceholder({ progress }: { progress?: string }) {
       <div className="w-full max-w-sm flex flex-col gap-4">
         <div className="rounded-lg border border-surface-150 dark:border-surface-100 bg-surface-50 dark:bg-surface-50/60 aspect-video flex flex-col items-center justify-center gap-2">
           <Film size={22} className="text-surface-300" />
-          <span className="text-[12px] text-surface-500">{t('artifacts.shell.stage.title')}</span>
+          <span className="text-sw-sm text-surface-500">{t('artifacts.shell.stage.title')}</span>
           {progress && (
-            <span className="flex items-center gap-1.5 text-[11px] text-surface-400">
+            <span className="flex items-center gap-1.5 text-sw-xs text-surface-400">
               <Loader2 size={11} className="animate-spin text-brand-500" /> {progress}
             </span>
           )}
         </div>
         <ul className="flex flex-col gap-2">
           {tips.map(([Icon, text], i) => (
-            <li key={i} className="flex items-start gap-2 text-[11px] leading-relaxed text-surface-400">
+            <li key={i} className="flex items-start gap-2 text-sw-xs leading-relaxed text-surface-400">
               <Icon size={12} className="mt-0.5 shrink-0 text-surface-300" />
               <span>{text}</span>
             </li>
@@ -289,14 +201,14 @@ function SceneSynthPreview({ artifactId, exportNames, defaultRoot }: { artifactI
     <div className="flex-1 min-h-0 flex flex-col">
       {exportNames.length > 1 && (
         <div className="shrink-0 flex items-center gap-1 px-2 py-1 border-b border-surface-100 bg-surface-50/60">
-          <span className="text-[10px] text-surface-400 mr-0.5">{t('artifacts.shell.scene.rootComponent')}</span>
+          <span className="text-sw-xs text-surface-400 mr-0.5">{t('artifacts.shell.scene.rootComponent')}</span>
           {exportNames.map((name) => (
             <button
               key={name}
               data-testid="scene-root-chip"
               onClick={() => setRoot(name)}
               className={[
-                'h-5 px-2 rounded text-[11px] transition-colors',
+                'h-5 px-2 rounded text-sw-xs transition-colors',
                 name === root
                   ? 'bg-brand-500 text-ink-on-accent'
                   : 'text-surface-500 hover:bg-surface-100'
@@ -306,7 +218,7 @@ function SceneSynthPreview({ artifactId, exportNames, defaultRoot }: { artifactI
             </button>
           ))}
           <div className="flex-1" />
-          <span className="text-[10px] text-surface-400">{t('artifacts.shell.scene.previewHint')}</span>
+          <span className="text-sw-xs text-surface-400">{t('artifacts.shell.scene.previewHint')}</span>
         </div>
       )}
       <HtmlPreview content={shell} />
@@ -388,9 +300,21 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
     // 素材流已结束、真交付物还没到 —— 这个 tab 是等待中的舞台，不是"产物被清除"
     if (artifactId === 'streaming') return <StagePlaceholder />
     return (
-      <div className="flex-1 flex items-center justify-center text-surface-400 text-xs">
+      <div className="flex-1 flex items-center justify-center text-surface-400 text-sw-sm">
         {t('artifacts.shell.cleared')}
       </div>
+    )
+  }
+
+  // 问卷（AI 用 questions_v2 发来的一组题）是整页的表单，不是产物：没有 预览 / 源码 / 分享 那一行
+  if (data.type === 'questions') {
+    return (
+      <QuestionsTab
+        artifactId={data.id}
+        content={data.content || ''}
+        fallbackTitle={data.titleKey ? t(data.titleKey) : data.title}
+        streaming={isStreaming}
+      />
     )
   }
 
@@ -561,7 +485,7 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
       <div className="h-8 shrink-0 flex items-center justify-between px-2.5 border-b border-surface-100 bg-surface-0 dark:bg-surface-50">
         {/* 标题不再重复展示（tab 页签已带同名）——左侧让给 HtmlPreview 的工具组 portal 挂载点，
             Reload/Tweaks/Comment 与右侧 分享/预览/源码 合并成一行，省一行高度 */}
-        <div className="flex items-center gap-1.5 text-xs text-surface-600 min-w-0">
+        <div className="flex items-center gap-1.5 text-sw-sm text-surface-600 min-w-0">
           {isStreaming && <Loader2 size={11} className="animate-spin text-brand-500 shrink-0" />}
           <div ref={setPreviewToolbarHost} className="flex items-center gap-1.5 min-w-0" />
         </div>
@@ -571,7 +495,7 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
               onClick={() => void openExport()}
               data-testid="share-btn"
               title={t('artifacts.shell.shareTitle')}
-              className="h-6 px-1.5 rounded flex items-center gap-1 text-[11px] text-surface-400 hover:bg-surface-50 transition-colors"
+              className="h-6 px-1.5 rounded flex items-center gap-1 text-sw-xs text-surface-400 hover:bg-surface-50 transition-colors"
             >
               <Share2 size={11} /> {t('artifacts.shell.actions.share')}
             </button>
@@ -581,7 +505,7 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
               data-testid="export-popover"
               className="op-menu absolute right-0 top-7 z-30 w-64 p-2"
             >
-              <div className="text-[11px] font-medium text-surface-600 px-1 pb-1.5">{t('artifacts.shell.export.title')}</div>
+              <div className="text-sw-xs font-medium text-surface-600 px-1 pb-1.5">{t('artifacts.shell.export.title')}</div>
               <div className="flex flex-col gap-1">
                 {exportOptions.map(opt => (
                   <button
@@ -595,25 +519,25 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
                         : 'border-surface-150 dark:border-surface-100 hover:bg-surface-50'
                     ].join(' ')}
                   >
-                    <div className="text-[11px] font-medium text-surface-800">{opt.label}</div>
-                    <div className="text-[10px] text-surface-400">{opt.desc}</div>
+                    <div className="text-sw-xs font-medium text-surface-800">{opt.label}</div>
+                    <div className="text-sw-xs text-surface-400">{opt.desc}</div>
                   </button>
                 ))}
               </div>
               {(exportFmt || exportOptions[0]?.key) === 'mp4' && (
-                <div data-testid="export-mp4-duration-note" className="mt-2 px-1 text-[10px] text-surface-400">
+                <div data-testid="export-mp4-duration-note" className="mt-2 px-1 text-sw-xs text-surface-400">
                   {t('artifacts.shell.export.autoDuration')}
                 </div>
               )}
               <div className="flex items-center gap-1 mt-2 px-1">
-                <span className="text-[10px] text-surface-400 shrink-0">{t('artifacts.shell.export.saveTo')}</span>
-                <span className="text-[10px] text-surface-600 truncate flex-1" title={exportDir}>
+                <span className="text-sw-xs text-surface-400 shrink-0">{t('artifacts.shell.export.saveTo')}</span>
+                <span className="text-sw-xs text-surface-600 truncate flex-1" title={exportDir}>
                   {exportDir.replace(/^\/Users\/[^/]+/, '~') || '~/Downloads'}
                 </span>
                 <button
                   onClick={() => void changeExportDir()}
                   data-testid="export-change-dir"
-                  className="text-[10px] text-brand-600 dark:text-brand-400 hover:underline shrink-0"
+                  className="text-sw-xs text-brand-600 dark:text-brand-400 hover:underline shrink-0"
                 >
                   {t('artifacts.shell.actions.change')}
                 </button>
@@ -622,7 +546,7 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
                 onClick={() => void runExport()}
                 disabled={exporting}
                 data-testid="export-download-btn"
-                className="mt-2 w-full h-7 rounded-md bg-surface-900 dark:bg-surface-700 text-white dark:text-surface-700 text-[11px] font-medium flex items-center justify-center gap-1 hover:opacity-90 disabled:opacity-50 transition-opacity"
+                className="mt-2 w-full h-7 rounded-md bg-surface-900 dark:bg-surface-700 text-white dark:text-surface-700 text-sw-xs font-medium flex items-center justify-center gap-1 hover:opacity-90 disabled:opacity-50 transition-opacity"
               >
                 <Download size={11} /> {exporting
                   ? (exportProgress
@@ -637,7 +561,7 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
               <button
                 onClick={() => setViewMode('preview')}
                 className={[
-                  'h-6 px-1.5 rounded flex items-center gap-1 text-[11px] transition-colors',
+                  'h-6 px-1.5 rounded flex items-center gap-1 text-sw-xs transition-colors',
                   viewMode === 'preview'
                     ? 'bg-surface-100 text-surface-800'
                     : 'text-surface-400 hover:bg-surface-50'
@@ -648,7 +572,7 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
               <button
                 onClick={() => setViewMode('code')}
                 className={[
-                  'h-6 px-1.5 rounded flex items-center gap-1 text-[11px] transition-colors',
+                  'h-6 px-1.5 rounded flex items-center gap-1 text-sw-xs transition-colors',
                   viewMode === 'code'
                     ? 'bg-surface-100 text-surface-800'
                     : 'text-surface-400 hover:bg-surface-50'
@@ -661,7 +585,7 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
         </div>
       </div>
       {exportMsg && (
-        <div data-testid="dc-export-msg" className="shrink-0 px-2.5 py-1 text-[10px] text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-900/20 border-b border-brand-100 dark:border-brand-800 truncate">
+        <div data-testid="dc-export-msg" className="shrink-0 px-2.5 py-1 text-sw-xs text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-900/20 border-b border-brand-100 dark:border-brand-800 truncate">
           {exportMsg}
         </div>
       )}
@@ -672,7 +596,7 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
         ) : (
           <pre
             ref={codeRef}
-            className="flex-1 overflow-auto p-4 text-xs font-mono text-surface-700 bg-surface-50 whitespace-pre-wrap break-all leading-relaxed"
+            className="flex-1 overflow-auto p-4 text-sw-sm font-mono text-surface-700 bg-surface-50 whitespace-pre-wrap break-all leading-relaxed"
           >
             {data.content || ''}
             {isStreaming && <span className="inline-block w-1.5 h-4 bg-brand-500 animate-pulse ml-0.5 align-text-bottom" />}
@@ -689,8 +613,8 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
             if (!isStreaming && isReceiptOnlyContent(content)) {
               return (
                 <div className="flex-1 flex flex-col items-center justify-center px-6 text-center gap-2">
-                  <span className="text-[13px] font-medium text-surface-600">{t('artifacts.invalidContent.title')}</span>
-                  <span className="text-[12px] text-surface-400 leading-relaxed">
+                  <span className="text-sw-base font-medium text-surface-600">{t('artifacts.invalidContent.title')}</span>
+                  <span className="text-sw-sm text-surface-400 leading-relaxed">
                     {t('artifacts.invalidContent.description')}
                     <br />{t('artifacts.invalidContent.regenerate', { title: stripDcSuffix(data.title) })}
                   </span>
@@ -752,7 +676,7 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
                 // 降级显示 content 作为 markdown，保证内容不丢
                 return (
                   <div className="flex-1 flex flex-col min-h-0">
-                    <div className="shrink-0 px-4 py-2 text-[11px] text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 border-b border-amber-200 dark:border-amber-800 flex items-center gap-1.5">
+                    <div className="shrink-0 px-4 py-2 text-sw-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 border-b border-amber-200 dark:border-amber-800 flex items-center gap-1.5">
                       <FileText size={12} /> {t('artifacts.shell.documentFallback')}
                     </div>
                     <div className="flex-1 overflow-auto p-4 prose-light">
@@ -760,16 +684,8 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
                     </div>
                   </div>
                 )
-              case 'questions':
-                return <QuestionsArtifactView
-                  artifactId={data.id}
-                  fallbackTitle={data.titleKey ? t(data.titleKey) : data.title}
-                  content={content}
-                  streaming={isStreaming}
-                  toolbarHost={previewToolbarHost}
-                />
-              case 'todos':
-                return <TodosArtifactView content={content} />
+              // questions（问卷）在上面单独一页（QuestionsTab），不走这里
+              // todos（AI 的计划）摆在对话里那一轮的过程最上面（ProcessGroup 的计划块），不开标签页
               case 'mcp-app':
                 return <McpAppPreview content={content} />
               case 'canvas':
@@ -788,8 +704,6 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
                     />
                   </Suspense>
                 )
-              case 'goal':
-                return <GoalTab content={content} />
               case 'design-system': {
                 // content = JSON.stringify({ name })；parse 失败/无 name → 占位错误
                 let dsName = ''
@@ -798,12 +712,12 @@ export function ArtifactTab({ artifactId }: { artifactId: string }) {
                   if (parsed && typeof parsed.name === 'string') dsName = parsed.name
                 } catch { /* 降级为空 name */ }
                 if (!dsName) {
-                  return <div className="flex-1 flex items-center justify-center text-xs text-surface-400">{t('artifacts.shell.designSystemInvalid')}</div>
+                  return <div className="flex-1 flex items-center justify-center text-sw-sm text-surface-400">{t('artifacts.shell.designSystemInvalid')}</div>
                 }
                 return <DesignSystemView name={dsName} />
               }
               default:
-                return <div className="p-4 text-surface-400 text-sm">{t('artifacts.shell.unsupportedType', { type })}</div>
+                return <div className="p-4 text-surface-400 text-sw-base">{t('artifacts.shell.unsupportedType', { type })}</div>
             }
           })()}
         </div>

@@ -2,17 +2,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import {
-  JsonlSessionRepo,
-  type CustomEntry,
-  type JsonlSessionMetadata,
-} from '@earendil-works/pi-agent-core'
 import type { Conversation, StoredMessage } from '../../src/main/conversation-store'
 import {
   OPENPIPAL_MESSAGE_EVENT,
   PiV4JsonlSessionStore,
   SecureSessionFileSystem,
+  V4SessionRepo,
   createPiV4SessionStoreIfEnabled,
+  type SessionEntry,
   readMessageEvent,
   resolveNewSessionStorageKind,
 } from '../../src/main/session'
@@ -106,17 +103,26 @@ function findJsonlForConversation(root: string, conversationId: string): string 
   throw new Error(`JSONL session not found for ${conversationId}`)
 }
 
-async function openRawSession(root: string): Promise<{
-  metadata: JsonlSessionMetadata
-  session: Awaited<ReturnType<JsonlSessionRepo['open']>>
-}> {
-  const adapter = new SecureSessionFileSystem(root)
-  const repo = new JsonlSessionRepo({ fs: adapter, sessionsRoot: path.join(root, 'logs') })
-  const [metadata] = await repo.list({ cwd: path.join(root, 'openpipal') })
-  return { metadata, session: await repo.open(metadata) }
+/** The log as written: every entry in file order, any branch walkable, and the replayed log. */
+async function openRawSession(root: string) {
+  const repo = new V4SessionRepo(new SecureSessionFileSystem(root), path.join(root, 'logs'))
+  const [metadata] = await repo.list(path.join(root, 'openpipal'))
+  const entries = fs.readFileSync(metadata.path, 'utf8').trimEnd().split('\n').slice(1)
+    .map((line) => JSON.parse(line) as SessionEntry & { kind: string })
+    .filter((mutation) => mutation.kind === 'entry')
+  const byId = new Map(entries.map((entry) => [entry.id, entry]))
+  return {
+    log: await repo.open(metadata),
+    customEntries: (customType: string) => entries.filter((entry) => entry.type === 'custom' && entry.customType === customType),
+    branchFrom: (leafId: string) => {
+      const chain: SessionEntry[] = []
+      for (let entry = byId.get(leafId); entry; entry = entry.parentId ? byId.get(entry.parentId) : undefined) chain.unshift(entry)
+      return chain
+    },
+  }
 }
 
-function messageEntries(entries: CustomEntry[]): Array<{ entry: CustomEntry; id: string }> {
+function messageEntries(entries: SessionEntry[]): Array<{ entry: SessionEntry; id: string }> {
   return entries.flatMap((entry) => {
     const event = readMessageEvent(entry.data)
     return event ? [{ entry, id: event.message.id }] : []
@@ -129,13 +135,12 @@ afterEach(() => {
 })
 
 describe('PiV4JsonlSessionStore', () => {
-  it('uses only pi-agent-core public exports and never activates AgentHarness or the CLI package', () => {
+  it('owns the session format: no Pi package is imported by the session layer', () => {
     const sessionDir = path.resolve('src/main/session')
     for (const name of fs.readdirSync(sessionDir).filter((file) => file.endsWith('.ts'))) {
       const source = fs.readFileSync(path.join(sessionDir, name), 'utf8')
-      expect(source, name).not.toContain('@earendil-works/pi-agent-core/dist/')
+      expect(source, name).not.toContain('@earendil-works/pi-agent-core')
       expect(source, name).not.toContain('@earendil-works/pi-coding-agent')
-      expect(source, name).not.toMatch(/new AgentHarness\s*\(/)
     }
   })
 
@@ -303,17 +308,12 @@ describe('PiV4JsonlSessionStore', () => {
 
     expect((await store.project('branch'))?.messages.map((item) => item.id))
       .toEqual(['user-1', 'assistant-new'])
-    const { session } = await openRawSession(root)
-    const entries = await session.findEntries({
-      type: 'custom',
-      customType: OPENPIPAL_MESSAGE_EVENT,
-      order: 'oldestFirst',
-    }) as CustomEntry[]
-    const indexed = messageEntries(entries)
+    const raw = await openRawSession(root)
+    const indexed = messageEntries(raw.customEntries(OPENPIPAL_MESSAGE_EVENT))
     expect(indexed.map((item) => item.id)).toEqual(['user-1', 'assistant-old', 'assistant-new'])
 
     const oldLeaf = indexed.find((item) => item.id === 'assistant-old')!.entry.id
-    const oldBranch = await session.findEntriesOnBranch({ start: oldLeaf, order: 'oldestFirst' }) as CustomEntry[]
+    const oldBranch = raw.branchFrom(oldLeaf)
     expect(messageEntries(oldBranch).map((item) => item.id)).toEqual(['user-1', 'assistant-old'])
   })
 
@@ -329,8 +329,7 @@ describe('PiV4JsonlSessionStore', () => {
 
     expect((await store.project('tail-update'))?.messages.map((item) => item.content))
       .toEqual(['开始', '完整回答'])
-    const { session } = await openRawSession(root)
-    const entries = await session.findEntries({ customType: OPENPIPAL_MESSAGE_EVENT }) as CustomEntry[]
+    const entries = (await openRawSession(root)).customEntries(OPENPIPAL_MESSAGE_EVENT)
     expect(entries).toHaveLength(3)
     expect(entries.map((entry) => readMessageEvent(entry.data)?.operation))
       .toContain('update')
@@ -346,10 +345,10 @@ describe('PiV4JsonlSessionStore', () => {
       .rejects.toThrow(/unfinished operation/i)
 
     const opened = await openRawSession(root)
-    expect((await opened.session.findOpenOperations('main')).map((item) => item.id))
+    expect(opened.log.findOpenOperations('main').map((item) => item.id))
       .toEqual([runId])
     expect(await store.finishOperation('operation', runId!, 'completed')).toBe(true)
-    expect(await (await openRawSession(root)).session.findOpenOperations('main')).toEqual([])
+    expect((await openRawSession(root)).log.findOpenOperations('main')).toEqual([])
     expect(await store.finishOperation('operation', runId!, 'completed')).toBe(false)
   })
 
@@ -376,7 +375,7 @@ describe('PiV4JsonlSessionStore', () => {
       messageSubtype: 'runtime-interrupted',
     })
     const opened = await openRawSession(root)
-    expect(await opened.session.findOpenOperations('main')).toEqual([])
+    expect(opened.log.findOpenOperations('main')).toEqual([])
   })
 
   it('repairs only a torn final line and preserves every acknowledged event', async () => {
@@ -484,6 +483,92 @@ describe('PiV4JsonlSessionStore', () => {
     expect(await new PiV4JsonlSessionStore({ root }).list())
       .toMatchObject([{ id: 'indexed', messageCount: 1 }])
     expect(fs.existsSync(indexPath)).toBe(true)
+  })
+
+  it('records open-operation state in the index so startup recovery opens only the sessions that need it', async () => {
+    const root = makeRoot()
+    const store = new PiV4JsonlSessionStore({ root })
+    for (const id of ['clean-a', 'clean-b', 'interrupted']) {
+      await store.create({ conversation: conversation(id, [message(`${id}-m`, 'user', '内容', 1)]), createdBy: 'test' })
+    }
+    const done = await store.beginOperation('clean-a', 'desktop')
+    await store.finishOperation('clean-a', done!, 'completed')
+    const runId = await store.beginOperation('interrupted', 'desktop')
+    const indexPath = path.join(root, 'session-index.json')
+    const flags = (): Record<string, boolean | undefined> => Object.fromEntries(
+      JSON.parse(fs.readFileSync(indexPath, 'utf8')).entries.map((entry: any) => [entry.summary.id, entry.openOperation])
+    )
+    // 开头 / 收口都会刷新索引里的标记；从没跑过操作的会话在建会话时就标成「没有」
+    expect(flags()).toEqual({ 'clean-a': false, 'clean-b': false, interrupted: true })
+
+    // 重启：只有标着「有」的那条被打开检查并补上中断提示
+    const restarted = new PiV4JsonlSessionStore({ root })
+    const opened: string[] = []
+    const repo = (restarted as any).repo
+    const open = repo.open.bind(repo)
+    repo.open = async (metadata: { id: string }) => { opened.push(metadata.id); return open(metadata) }
+    expect(await restarted.recoverInterruptedOperations()).toEqual({ recovered: 1, checked: 1, total: 3 })
+    expect(opened).toEqual(['interrupted'])
+    expect((await restarted.project('interrupted'))?.messages.map((item) => item.id))
+      .toEqual(['interrupted-m', `runtime-interrupted-${runId}`])
+    expect(flags()).toEqual({ 'clean-a': false, 'clean-b': false, interrupted: false })
+
+    // 再重启一次：没有任何一条需要打开
+    const again = new PiV4JsonlSessionStore({ root })
+    const againRepo = (again as any).repo
+    let reopened = 0
+    const againOpen = againRepo.open.bind(againRepo)
+    againRepo.open = async (metadata: unknown) => { reopened += 1; return againOpen(metadata) }
+    expect(await again.recoverInterruptedOperations()).toEqual({ recovered: 0, checked: 0, total: 3 })
+    expect(reopened).toBe(0)
+  })
+
+  it('checks every session once when the index predates the open-operation flag, then remembers the answer', async () => {
+    const root = makeRoot()
+    const store = new PiV4JsonlSessionStore({ root })
+    await store.create({ conversation: conversation('legacy-a', [message('a', 'user', '内容', 1)]), createdBy: 'test' })
+    await store.create({ conversation: conversation('legacy-b', [message('b', 'user', '内容', 1)]), createdBy: 'test' })
+    const indexPath = path.join(root, 'session-index.json')
+    // 升级前写下的索引：没有这个字段
+    const legacy = JSON.parse(fs.readFileSync(indexPath, 'utf8'))
+    for (const entry of legacy.entries) delete entry.openOperation
+    fs.writeFileSync(indexPath, JSON.stringify(legacy), 'utf8')
+
+    expect(await new PiV4JsonlSessionStore({ root }).recoverInterruptedOperations())
+      .toEqual({ recovered: 0, checked: 2, total: 2 })
+    expect(JSON.parse(fs.readFileSync(indexPath, 'utf8')).entries.map((entry: any) => entry.openOperation))
+      .toEqual([false, false])
+    expect(await new PiV4JsonlSessionStore({ root }).recoverInterruptedOperations())
+      .toEqual({ recovered: 0, checked: 0, total: 2 })
+  })
+
+  it('lists from a fresh index without opening any session file, and reads each header at most once', async () => {
+    const root = makeRoot()
+    const store = new PiV4JsonlSessionStore({ root })
+    for (const id of ['one', 'two', 'three']) {
+      await store.create({ conversation: conversation(id, [message(`${id}-m`, 'user', '内容', 1)]), createdBy: 'test' })
+    }
+
+    const restarted = new PiV4JsonlSessionStore({ root })
+    const fileSystem = (restarted as any).repo.fs as SecureSessionFileSystem
+    let headerReads = 0
+    const readTextLines = fileSystem.readTextLines.bind(fileSystem)
+    fileSystem.readTextLines = (async (...args: Parameters<SecureSessionFileSystem['readTextLines']>) => {
+      headerReads += 1
+      return readTextLines(...args)
+    }) as SecureSessionFileSystem['readTextLines']
+
+    // 索引新鲜：列会话只列目录比对 mtime，一个文件都不打开
+    expect((await restarted.list()).map((item) => item.id).sort()).toEqual(['one', 'three', 'two'])
+    expect(headerReads).toBe(0)
+
+    // 索引没了才走完整的路：每个文件的头读一次；再走一遍完整的路也不重读（头是不变的）
+    fs.rmSync(path.join(root, 'session-index.json'))
+    expect(await restarted.list()).toHaveLength(3)
+    expect(headerReads).toBe(3)
+    fs.rmSync(path.join(root, 'session-index.json'))
+    expect(await restarted.list()).toHaveLength(3)
+    expect(headerReads).toBe(3)
   })
 
   it('does not damage an existing session when duplicate create is rejected', async () => {

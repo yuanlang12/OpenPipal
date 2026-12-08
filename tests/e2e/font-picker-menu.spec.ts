@@ -147,10 +147,13 @@ window.api = {
 async function openAppearanceSettings(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.waitForSelector('textarea', { timeout: 10000 })
   await page.getByRole('button', { name: '设置' }).first().click()
   await page.getByRole('button', { name: '外观', exact: true }).click()
+  // 字体和配色种子收在默认折起的「自定义配色」里
+  await page.getByTestId('appearance-custom-colors-toggle').click()
+  await expect(page.getByTestId('font-input').first()).toBeVisible()
 }
 
 test.use({ viewport: { width: 1100, height: 780 } })

@@ -1,0 +1,113 @@
+[
+  {
+    "id": "team-pause-archive",
+    "commit": "8535cd907ec0e691df4be8359f7e94927b7bb9dc",
+    "base": "bfab24bbdddb7039758c9ca7f4e8246e7abf7356",
+    "title": "团队可以暂停和归档",
+    "prompt": "团队现在一旦跑起来就停不下来：任务在跑、自动化到点就发、组长还在接着派活，我想先放一放都做不到。帮我给团队加「暂停」和「归档」，都是整个团队一级的开关。\n\n暂停\n- 按下去的那一刻，这个团队里正在跑的任务和排着队的跟进全部停下；停下的任务落到「等你处理」，并记一句是团队暂停时停下的。不要因为这些任务停了去叫组长起来汇报。主对话里组长正在跑的那一轮也停掉。\n- 暂停期间：不开新任务，不给任务发跟进；团队的自动化到点不跑，也别记成一次出错，下一次照常排；主对话和团队里的对话都不接新消息，别的对话通过跨会话发过来的也不跑。\n- 万一有任务正好在暂停的同时做完、交回了汇报：只把汇报记进主对话，并注明是暂停期间到的，不叫组长起来处理，等我让团队继续之后再说。\n- 界面上：团队暂停时，输入框的位置换成一句说明和一个「继续」按钮。\n\n归档\n- 跟暂停一样什么都不跑；另外从左栏收起来。左栏留一行「已归档 N」，点了去「我的 Pal」，在那里打开这个团队可以点「恢复」。\n\n继续 / 恢复\n- 只是把团队改回正常，不要替我把停掉的任务重新跑起来。\n\n其他\n- 状态存在团队的 team.md 里（跟别的团队设置一样，人能看懂、能手改）；手改成认不出的值就当正常。改团队名字之类别的设置时，这个状态不能丢。\n- 入口放在团队设置最底下，叫「暂停与归档」。",
+    "interface": "接口约定（验收按这些名字和行为来查，其余怎么做随你）：\n\nsrc/main/team-store.ts\n- 新导出 `setTeamStatus(teamId: string, status: 'paused' | 'archived' | null)`：只改 team.md 的声明——frontmatter 里写一行 `status: paused` 或 `status: archived`；null 表示恢复，把这一行整个删掉（之后 teamMd 里不再出现 `status:`）。它**只改声明，不负责停正在跑的东西**（停由下面的 stopTeamWork 做）。改名等别的 team.md 修改不能把这一行弄丢。\n- 新导出 `teamHaltReason(teamId: string | undefined): string | null`：团队停着就返回给人看的一句话，否则返回 null（teamId 为空、团队不存在、status 是认不出的值，都是 null）。文案必须一字不差：\n  - 暂停：`团队「<团队当前名字>」已暂停，点「继续」后才能接着做。`\n  - 归档：`团队「<团队当前名字>」已归档，恢复后才能继续。`\n- `readTeam()` 返回的团队、`listTeams()` 的每一项，多一个可选字段 `status?: 'paused' | 'archived'`；正常时不带（undefined）。\n\nsrc/main/team-threads.ts\n- 新导出 `stopTeamWork(teamId: string): number`：把这个团队里所有对话（主对话和各个任务）正在跑的那一轮、排着队的都停下。返回实际停下了东西的对话条数——同一条对话里正在跑的加排队的合起来算 1；什么都没在跑返回 0。\n- 因团队暂停被停下的任务：任务记录（对话 config 里的 teamThread）是 `outcome: 'failed'`、`note: '团队暂停时停下了'`，在 `listTeamThreads()` 里归到 `group: 'waiting'`；不给组长发汇报，主对话里也不落消息；排着队的那条跟进不再开跑。\n- 团队停着时：`startThread()` 返回 `{ ok: false, error: <teamHaltReason 的那句话> }`；`sendToThread()` 返回 `{ ok: false, error: <同一句话> }`。恢复后两者照常工作。\n- 团队停着时到的任务汇报：不跑组长那一轮，直接作为一条 `messageKind: 'thread-report'` 的消息记进主对话，正文里有任务交回的原话，并且含这几个字：`团队暂停期间到的任务结果`；任务记录照常标成 `outcome: 'reported'` 并记上 `deliveredAt`。\n\nsrc/main/conversation-peer.ts\n- `runHeadlessTurn(...)`：对话所属团队停着时不跑，直接返回 `{ ok: false, error: <teamHaltReason 的那句话>, aborted: false }`。\n- 正在跑的这一轮被 `stopTeamWork` 停下：返回 `{ ok: false, aborted: true, ... }`，执行权照常放开（`getConversationExecution(该对话)` 变回 undefined），对话里不落这一轮的消息。\n\nsrc/main/scheduler.ts\n- `executeTask(taskId)`：所属团队停着（暂停或归档）的自动化不跑，不写 `lastResult`；定时的照常排下一次（`nextRun` 在将来）。恢复后照常跑。",
+    "hidden": [
+      "tests/unit/team-threads.test.ts"
+    ],
+    "dropped": [
+      {
+        "test": "tests/e2e/team-threads-realapp.spec.ts",
+        "reason": "E2E（真窗口 + 假模型，点按钮、认界面文案），按规则只用单测"
+      }
+    ],
+    "notes": [
+      "hidden 是对已有测试文件的修改：提交版本 = base 的 30 条老用例 + 新增 describe「团队暂停 / 归档」5 条。F2P = 那 5 条，P2P = 30 条老用例。",
+      "提交里另一半（自动化提示词在主对话里只露两行）跟暂停无关、没有单测，题面没写。界面部分（继续按钮、左栏「已归档 N」、设置入口、IPC）没有单测，不判分，只靠双 tsc 兜编译。",
+      "文案类断言（两句停着的说明、「团队暂停时停下了」、「团队暂停期间到的任务结果」）都已写进 interface；「setTeamStatus 只改声明、停由 stopTeamWork 做」这条缝是测试第 2、3 条用例的前提，也已写明。",
+      "判分：hidden 里的文件按 commit 版本整份覆盖进作答副本（有的是改已有测试文件，不能只追加），`npx vitest run <hidden...>` 全过才算解决；另跑全量 `npx vitest run`，按「文件 :: 用例全名」比 base 的通过集不能少（临时目录随机后缀要抹平，见 ~/openpipal-bench/code/_tools/passdiff.mjs）；双 tsc 0 错。",
+      "自检（2026-12-05，本机，~/openpipal-bench/code/team-pause-archive/，Electron 43.3.0 二进制从主仓库 cp -c 补齐）：",
+      "  base 全量：Test Files  332 passed | 5 skipped (337) / Tests  3050 passed | 7 skipped (3057)",
+      "  base 上跑隐藏测试：Test Files  1 failed (1) / Tests  5 failed | 30 passed (35)——挂的正好是新增 5 条",
+      "  参考答案（git diff <c>^ <c> -- src/，18 个文件）上跑隐藏测试：Test Files  1 passed (1) / Tests  35 passed (35)；连跑 3 次都是 35 passed",
+      "  参考答案双 tsc：node 0 错、web 0 错",
+      "  参考答案全量：Test Files  332 passed | 5 skipped (337) / Tests  3055 passed | 7 skipped (3062)；base 通过的用例一条没少"
+    ]
+  },
+  {
+    "id": "team-library-memory",
+    "commit": "f32f6f3ab9b02ff67dfe9cb5f00357fb6221adcb",
+    "base": "8535cd907ec0e691df4be8359f7e94927b7bb9dc",
+    "title": "资料库里能自己放资料；团队记忆能在设置里改和删",
+    "prompt": "团队的资料库现在只列任务做出来的东西，我自己手上的参考资料（课标、往年的教案之类）没地方放；团队记忆在设置里也只能看、不能改。帮我补上这两样。\n\n资料库\n- 资料库页分两段：「你放的资料」和「任务做的」。可以点「添加文件」「添加文件夹」，也可以直接把文件拖进这一栏；鼠标停在一行上能把它移出（先问我一句，移出的进系统废纸篓，别直接删掉）。\n- 放进来的是副本，原件不动。单独放一处，别混进团队的共享文件夹——不然会被当成团队做出来的成果。成员只能读、不能改。\n- 重名的时候问我：替换（原来那份进废纸篓）/ 两份都留（照访达的叫法排成「x 2.pdf」）/ 跳过。\n- 隐藏文件、node_modules、符号链接都不收；一次最多 1000 个文件、2 GB，超出的那一项不收。没收进来的要告诉我是哪个、为什么。\n- 组长和做任务的成员得知道资料库里有什么：团队提示词里「工作目录」那段下面多一行，说资料在哪、第一层都叫什么、只读、用得上再去读，不用通读。东西多了只点名前 30 项，后面报个总数。资料库是空的就不要这一行。\n\n团队记忆\n- 团队设置里的「团队记忆」点开一条，能改（整份原文直接改）、能删（先问一句，进废纸篓）；改完、删完记忆索引跟着更新。这里只管已有的条目，不在这里新建。\n- 我手上正在改、还没保存的时候，磁盘上的记忆变了也不要把我写到一半的字冲掉。",
+    "interface": "接口约定（验收按这些名字和行为来查，其余怎么做随你）：\n\n- 资料放在团队目录下的 `library/`（`createTeam()` 返回的 `team.dir` 下面）；没放过资料就不建这个文件夹。成员对它只读——仓库里现有的团队目录权限规则已经是这样，别放宽。\n\nsrc/main/team-store.ts 新导出：\n- `listTeamLibrary(teamId: string): Array<{ name: string; dir: boolean; size: number; files: number }>`：资料库第一层的每一项（可以多带 path、mtime 之类的字段）。按名字升序。文件夹的 size 是里面收下的文件字节数合计、files 是文件个数；单个文件 files 为 1。团队不存在返回 []。\n- `addToTeamLibrary(teamId: string, sources: string[], hooks: { onConflict: (name: string) => Promise<'replace' | 'keep' | 'skip'>; trash: (path: string) => Promise<void>; limits?: { files: number; bytes: number } }): Promise<{ added: string[]; skipped: string[]; failed: Array<{ name: string; reason: 'too-big' | 'unsupported' | 'failed' }> }>`\n  - 返回值只有这三个字段；failed 的每一项只有 name、reason 两个字段。按 sources 的顺序逐个处理、逐个记录；name 用源的文件名（basename）。\n  - added 记落进资料库之后的名字。资料库第一层已有同名的才调 `onConflict(name)`：'replace' 先 `trash(<资料库里原来那份的完整路径>)` 再放新的；'keep' 换个名字放——文件在扩展名前加「 2」（`课标 2.pdf`，被占了就 3、4…），文件夹直接加（`往年教案 2`）；'skip' 记进 skipped。\n  - reason：源不存在 → 'failed'；源本身是隐藏文件（. 开头）、node_modules、符号链接，或者本来就在这个资料库里 → 'unsupported'；超上限 → 'too-big'。\n  - limits 不给时是 1000 个文件 / 2 GiB。按这一次调用里**实际会收下**的文件累计（文件夹里不收的隐藏文件、node_modules、符号链接不计），哪一项加进来会超，就那一项记 'too-big'，后面的照常继续。\n  - 复制文件夹时，里面的隐藏文件、node_modules、符号链接都不复制。\n  - 团队不存在：什么都不做，返回三个空数组。\n  - 有东西加进来就通过 `onTeamChanged` 通知一次（一次调用只通知一次）。\n- `removeFromTeamLibrary(teamId: string, name: string, trash: (path: string) => Promise<void>): Promise<boolean>`：只认资料库第一层、存在、不是隐藏的名字（空串、`..`、带 `/` 的一律返回 false，且不调 trash）；成功时 `trash(<完整路径>)`、通知一次、返回 true。\n- `saveTeamMemoryEntry(teamId: string, name: string, content: string): boolean`：name 是条目名（不带 .md，跟 `getTeamDetail().memories[].name` 一样）；只认团队 memory/ 里已有的条目（MEMORY.md 索引本身不算条目）；整份原文写回、重建 MEMORY.md 索引（`readTeam().memoryIndex` 跟着变）、通知一次，返回 true。不认识的名字返回 false：不建文件、不通知。\n- `removeTeamMemoryEntry(teamId: string, name: string, trash: (path: string) => Promise<void>): Promise<boolean>`：同样只认已有条目；`trash(<memory 目录>/<name>.md)` 之后重建索引、通知一次，返回 true；否则返回 false。\n- `TeamScope`（`resolveTeamScope()` 的返回）加可选字段 `library?: { dir: string; names: string[] }`（就这两个字段）：dir 是资料库目录（不带结尾的 /），names 是第一层的名字（文件夹名后面带 `/`），按名字升序；资料库是空的就不带这个字段。\n\n团队提示词 `buildTeamPromptLayer()`（lead / member / coordinator / owner 四种角色都要）：\n- 资料库不空时加一行，开头必须一字不差是：`主人放进资料库的参考资料在 <资料库目录>/（只读）：<names 用「、」连接>。`\n- 超过 30 项时只列前 30 项，句号前接 ` 等 <总项数> 项`，例如 `…、讲义-28.md 等 42 项。`。句号后面可以再接别的说明。\n- 资料库是空的时，整个团队提示词里不出现「资料库」三个字。\n\n排序说明：验收环境的 locale 是 C.UTF-8，默认字符串比较和 localeCompare 在这里排出来一样。",
+    "hidden": [
+      "tests/unit/team-store.test.ts",
+      "tests/unit/team-scope-security.test.ts"
+    ],
+    "dropped": [
+      {
+        "test": "tests/unit/renderer-agents-i18n.test.ts",
+        "reason": "提交里只改了一行注释（按钮文字「开个话题」→「进主对话」的说明），断言没变，跟本功能无关；base 版照样在全量里当回归"
+      },
+      {
+        "test": "tests/e2e/team-sidebar.spec.ts",
+        "reason": "E2E（界面上加文件 / 重名对话框 / 记忆编辑），按规则只用单测"
+      },
+      {
+        "test": "tests/e2e/team-threads-realapp.spec.ts",
+        "reason": "E2E（真窗口整条链路），按规则只用单测"
+      }
+    ],
+    "notes": [
+      "hidden 都是对已有测试文件的修改。team-store.test.ts：提交版本 18 条 = base 已有 11 条 + 新增「资料库」5 条 + 「团队记忆改删」2 条，F2P = 这 7 条。team-scope-security.test.ts（13 条）新增的「library/ 成员能读不能写」在 base 上就过（权限规则本来就只放 memory/ 与 shared/），整份当 P2P 守门：作答若为了资料库放宽团队目录写权限会挂。",
+      "**绑环境，判分必须在 LANG=C.UTF-8（或 en_US.UTF-8）下跑**：参考答案用 localeCompare 排名字，实测 LANG=zh_CN.UTF-8 时参考答案自己挂 3 条（按拼音排，「讲义 / 课标」跑到「往年教案」前面）。interface 已写明 locale，所以按码位排和按 localeCompare 排在判分环境里都能过。",
+      "提示词那一行的开头句式和「 等 N 项。」是 toContain 断言的原文，已写进 interface（绑措辞，但写明了就不算猜）。trash / onConflict / limits 以参数注入，测试靠它们造假废纸篓和小上限，签名已写明。",
+      "界面部分（资料库两段、拖放、重名系统对话框、记忆编辑不被磁盘变化冲掉）和 IPC 都没有单测，不判分，只靠双 tsc 兜编译。",
+      "判分：hidden 里的文件按 commit 版本整份覆盖进作答副本（有的是改已有测试文件，不能只追加），`npx vitest run <hidden...>` 全过才算解决；另跑全量 `npx vitest run`，按「文件 :: 用例全名」比 base 的通过集不能少（临时目录随机后缀要抹平，见 ~/openpipal-bench/code/_tools/passdiff.mjs）；双 tsc 0 错。",
+      "自检（2026-12-05，本机，~/openpipal-bench/code/team-library-memory/，node_modules 与 8535cd90^ 同一份锁文件、cp -c 克隆）：",
+      "  base 全量：Test Files  332 passed | 5 skipped (337) / Tests  3055 passed | 7 skipped (3062)",
+      "  base 上跑隐藏测试：Test Files  1 failed | 1 passed (2) / Tests  7 failed | 24 passed (31)——挂的正好是新增 7 条",
+      "  参考答案（git diff <c>^ <c> -- src/，8 个文件）上跑隐藏测试：Test Files  2 passed (2) / Tests  31 passed (31)；连跑 3 次都是 31 passed",
+      "  参考答案双 tsc：node 0 错、web 0 错",
+      "  参考答案全量：Test Files  332 passed | 5 skipped (337) / Tests  3063 passed | 7 skipped (3070)；base 通过的用例一条没少"
+    ]
+  },
+  {
+    "id": "hook-agent-end-store",
+    "commit": "b67086f343e9a46d3572ceec0ae59c96ce71a74b",
+    "base": "c776ce54a5986bcd62a6d90d03c88c4c381566a9",
+    "title": "规则的第四个时机「每轮收工」+ 规则自己的小仓库 ctx.store",
+    "prompt": "规则（hooks）现在能在三个时机插手：调工具之前、工具结果回来之后、每轮开工之前。我想再加两样东西。\n\n1. 第四个时机：每轮收工（agent_end）。助手这一轮说完之后跑——正常说完、我点了停止、模型或服务出错，都要跑。尤其是我点了停止的时候，规则自己的收尾不能因为这一轮被停了就跟着被取消（但仍然受单条规则的超时限制）。规则在这里能拿到：我这一轮说的话、助手最后的回复（纯文本；被停止或出错时可以是空的）、这一轮是怎么结束的、这一轮按顺序调过哪些工具（工具名、真正执行时的参数、有没有出错；规则自己借助手的工具调的不算）。它没有返回值，也改不了已经给我看到的回复。主助手和子助手都要接上。某条规则在收工时抛错或超时，跟其他时机一样跳过并记下来，不影响别的规则，也不影响对话。\n\n2. 规则自己的小仓库 ctx.store。规则经常要记跨轮的东西（累计跑了几轮、上一轮改过哪些文件、上次提醒是什么时候），现在只能靠模块里的变量（重启就没了），或者自己写文件（要过安全审核）。给每条规则一个能 get / set / delete 的小仓库：每条规则一个 JSON 文件，重启以后还在；几条对话同时跑同一条规则，看到的是同一份数据。插件里的规则存到那个插件的数据目录下（插件更新不丢、卸载一起删）；Pal 或团队自己目录里的规则，存在规则文件旁边的 .store/ 里（跟着目录走）。每条规则最多存 256KB，超了 set 直接报错、原来的值不动；写盘不能写一半坏掉；文件坏了就改名留个底，从空的开始。所有时机的 ctx 里都有 store。\n\n3. 教 AI 写规则的那份技能（hook-creator）、给规则作者看的类型声明和范例，也要跟上新时机和 ctx.store；最好加一个两样都用上的范例，比如「改了代码却没跑测试，下一轮开工时提醒一句」。",
+    "interface": "接口约定（验收按这些名字和行为来查，其余怎么做随你）：\n\nsrc/main/hooks/hook-types.ts\n- `HookEventName` 加上 `'agent_end'`，`HOOK_EVENT_NAMES` 里也加上；`LoadedHook` 的 `handlers` 多一个 `agent_end` 数组。\n- 新导出类型：\n  - `HookToolCallRecord { toolName: string; input: Record<string, unknown>; isError: boolean }`\n  - `AgentEndHookEvent { type: 'agent_end'; prompt: string; reply: string; outcome: 'completed' | 'aborted' | 'error'; toolCalls: HookToolCallRecord[] }`\n  - `HookStore { get<T = unknown>(key: string): Promise<T | undefined>; set(key: string, value: unknown): Promise<void>; delete(key: string): Promise<void> }`\n- `HookContext` 多一个字段 `store: HookStore`。\n\nsrc/main/hooks/hook-loader.ts\n- 规则里 `hook.on('agent_end', handler)` 能注册，加载后在 `handlers.agent_end` 里。\n\nsrc/main/hooks/hook-chain.ts\n- 新导出 `runAgentEndHooks(chain: HookChain, event: AgentEndHookEvent): Promise<void>`：按规则顺序跑每个 agent_end handler。`chain.ctx.signal` 已经 abort 了也照跑，而且 handler 拿到的 `ctx.signal` 不能是那个已 abort 的。抛错 / 超时照现有三个时机的规矩跳过并经 `chain.onError` 上报（`event` 记 `'agent_end'`），后面的照跑；handler 的返回值忽略。\n- 每个 handler（四个时机都一样）拿到的 `ctx.store` 由 hook-chain 按这条规则的文件路径（`LoadedHook.file`）绑定；调用方传进来的 `chain.ctx` 里不带 store。\n\n新文件 src/main/hooks/hook-store.ts，导出：\n- `HOOK_STORE_MAX_BYTES`（= 256 × 1024）\n- `hookStorePathFor(hookFile: string): string`：规则文件在数据目录的 `plugins/<插件名>/` 下 → `<数据目录>/plugin-data/<插件名>/hooks/<规则文件名去掉扩展名>.json`；其他位置 → `<规则文件所在目录>/.store/<规则文件名去掉扩展名>.json`。数据目录就是现有代码里 data-root 给的那个（测试用 `OPENPIPAL_ISOLATED_HOME` 把它隔离到临时目录）。\n- `openHookStore(hookFile: string): HookStore`\n- `resetHookStores(): void`：测试用，丢掉进程里的缓存（如果有），之后重新从文件读。\n- 语义：\n  - 仓库文件内容是一个 JSON 对象（键 → 值）。set / delete 写进磁盘之后才 resolve；写完目录里不留临时文件。\n  - 值按 JSON 往返归一：函数、值为 undefined 的字段丢掉；`set(key, undefined)` 等于删；转不成 JSON 的值（如 BigInt）set 时 reject，报错信息里带 `BigInt`，仓库不变。\n  - get 返回副本，改它不影响仓库；同一条规则开两个句柄看到的是同一份数据。\n  - 键必须是非空字符串（全是空白也不行），get / set / delete 遇到都 reject，信息里带 `非空字符串`；键超过 200 个字符 reject，信息里带 `太长`。\n  - 整个仓库序列化后超过 HOOK_STORE_MAX_BYTES 时 set reject，信息里带 `256KB`；原来的值不变、不落盘。\n  - 文件读不出来（不是合法 JSON，或者不是对象，比如是数组）：改名成 `<原文件名>.corrupt-<任意后缀>` 留底，从空仓库开始，之后照常写。\n\n技能文档\n- resources/skills/hook-creator/references/hook-types.d.ts（给规则作者看的类型声明）要和运行时的事件名、上面这些导出类型保持一致；SKILL.md 要讲到每个事件。仓库里已有测试在查这两点。",
+    "hidden": [
+      "tests/unit/hook-store.test.ts",
+      "tests/unit/hook-chain.test.ts",
+      "tests/unit/hook-loader.test.ts",
+      "tests/unit/pi-core-hook-composition.test.ts",
+      "tests/unit/subagent-team-handoff.test.ts"
+    ],
+    "dropped": [
+      {
+        "test": "tests/unit/pi-core-hooks-seam.test.ts",
+        "reason": "新增那条按源码原文断言：pi-core-runtime.ts 里要有一字不差的 `await closeAndDrainAcceptedInputs()\\n      } finally {\\n        await settleAgentEndHooks()`（连缩进换行），且两个文件里要有 `runAgentEndHooks(hookChain, { type: 'agent_end'` 这种调用写法——绑缝 + 绑形状，接口说明里写不进去又不泄实现。base 版照样在全量里当回归"
+      },
+      {
+        "test": "tests/unit/hook-creator-skill.test.ts",
+        "reason": "新增的「范例行为」那条取 examples.md 的第 6 个 ts 代码块（blocks[5]）当规则加载，并断言提醒里含「没有跑测试」——绑文档结构和措辞。同文件另两处改动（事件名一致、作者类型名列表）本身合理，但隐藏集按文件取，只能整份剔掉；base 版照样在全量里跑，仍会查运行时与作者类型声明的事件名一致、SKILL.md 讲到每个事件"
+      },
+      {
+        "test": "tests/e2e/hook-turn-store-live.spec.ts",
+        "reason": "E2E + 真模型（OPENPIPAL_HOOKS_LIVE=1），按规则只用单测"
+      }
+    ],
+    "notes": [
+      "F2P：hook-store.test.ts 全部 9 条（base 上整个文件加载失败：模块不存在）+ hook-chain.test.ts「agent_end 链」里 2 条 + hook-loader.test.ts 改名后的「四类事件」1 条，共 12 条。P2P：5 个文件里其余 45 条（含「hasHandlers 认 agent_end」，base 的 hasHandlers 本来就按事件名通用查，所以 base 上也过）。",
+      "pi-core-hook-composition.test.ts、subagent-team-handoff.test.ts 提交里只是给假规则补了 `agent_end: []`，base 上就过；放进 hidden 是为了宽松：作答若直接遍历 `handlers.agent_end`，base 版夹具（没有这个键）会报 TypeError，那是夹具旧、不是作答错。",
+      "参考答案取 `-- src/ resources/`（10 个文件），不是只取 src/：实测只打 src/ 时，base 版 hook-creator-skill.test.ts 的「事件名与运行时一致」会挂（作者类型声明 resources/.../hook-types.d.ts 没跟上）。题面第 3 条和 interface 末段因此要求同步技能文档，这条由全量回归判。",
+      "**判分上限偏松**：主助手 / 子助手真的在每轮收工时调用 agent_end、带对 prompt / reply / outcome / toolCalls（pi-core-runtime.ts、subagent-runner.ts 的接线）没有任何能用的单测——唯一的单测是被剔掉的源码原文断言，另一个是真模型 E2E。所以只做了 hook-store / hook-chain / hook-loader 这一层、没接线，也能拿满分。要判接线得另写一条不绑写法的行为测试（假运行时跑一轮，看规则的 store 里记没记到），这次没写。",
+      "全量比对里「少过」的 1 条是 hook-loader.test.ts 的用例改名（「三类事件」→「四类事件」），不是回归。",
+      "判分：hidden 里的文件按 commit 版本整份覆盖进作答副本（有的是改已有测试文件，不能只追加），`npx vitest run <hidden...>` 全过才算解决；另跑全量 `npx vitest run`，按「文件 :: 用例全名」比 base 的通过集不能少（临时目录随机后缀要抹平，见 ~/openpipal-bench/code/_tools/passdiff.mjs）；双 tsc 0 错。",
+      "自检（2026-12-05，本机，~/openpipal-bench/code/hook-agent-end-store/，独立 npm ci，Electron 43.3.0 二进制从主仓库 cp -c 补齐）：",
+      "  base 全量：Test Files  298 passed | 1 skipped (299) / Tests  2634 passed | 2 skipped (2636)",
+      "  base 上跑隐藏测试：Test Files  3 failed | 2 passed (5) / Tests  3 failed | 45 passed (48)（hook-store.test.ts 加载失败，它的 9 条不计在 48 里）",
+      "  参考答案（git diff <c>^ <c> -- src/ resources/）上跑隐藏测试：Test Files  5 passed (5) / Tests  57 passed (57)；连跑 3 次都是 57 passed",
+      "  参考答案双 tsc：node 0 错、web 0 错",
+      "  参考答案全量：Test Files  299 passed | 1 skipped (300) / Tests  2646 passed | 2 skipped (2648)；base 通过的用例只有上面那条改名的对不上"
+    ]
+  }
+]

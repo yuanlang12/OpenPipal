@@ -51,6 +51,21 @@ export function parseSelfCheckVerdict(text: string): SelfCheckVerdict {
 }
 
 /**
+ * 自检结果里列出来的问题，一条一行（工具结果的形状：首行结论，下面每条 `- …`，列完之后才是截图等附注）。
+ * 卡上只摆这些原话，不转述——AI 看到的是什么，用户看到的就是什么。
+ */
+export function parseSelfCheckProblems(text: string): string[] {
+  const lines = (text || '').split('\n')
+  if (!/^\s*渲染发现\s*\d+\s*个问题/.test(lines[0] || '')) return []
+  const out: string[] = []
+  for (const line of lines.slice(1)) {
+    if (!line.startsWith('- ')) break
+    out.push(line.slice(2).trim())
+  }
+  return out
+}
+
+/**
  * 轻量内容指纹（长度 + djb2）。自检结论必须与"被检的那一版内容"绑定：结论落下后产物又被
  * AI 改过 → 徽标降级为"已过时"，而不是继续宣称旧结论。不求抗碰撞，只求变更可感知。
  */
@@ -107,13 +122,24 @@ const RENDERABLE_PAGE_TYPES = new Set(['html', 'svg', 'canvas'])
  *   · 命中 create_artifact / edit_artifact 但没 ref（落盘失败/ref 还没回填）→ 本轮已见的
  *     源码类候选优先，否则退到最近一个可视产物
  *   · todos/questions 这类非画面产物 → 跳过继续往前找，别把 JSON 塞进电脑屏幕
+ *   · 本轮只改了场景 jsx（薄壳是前几轮建的，改动画最常见的形态）→ 画引用它的那张薄壳，
+ *     不把 jsx 原文当画面（所有者 2026-11-27：「有时候看到的就是代码」）
  *   · 都没有 → null，调用方据此不弹卡
  */
 export function resolveSelfCheckTarget(
   messages: ChatMessage[],
-  artifacts: Array<{ id: string; type?: string }>
+  artifacts: Array<{ id: string; type?: string; content?: string }>
 ): string | null {
   const typeById = new Map(artifacts.map(a => [a.id, a.type]))
+  /** 源码类候选若是某张薄壳引用的场景，就换成那张薄壳（最近的一张） */
+  const shellOf = (id: string | null): string | null => {
+    if (!id) return null
+    for (let i = artifacts.length - 1; i >= 0; i--) {
+      const a = artifacts[i]
+      if (RENDERABLE_PAGE_TYPES.has(a.type || 'html') && collectDcSiblingArtifactIds(a.content || '').includes(id)) return a.id
+    }
+    return id
+  }
   const lastVisual = (): string | null => {
     for (let i = artifacts.length - 1; i >= 0; i--) {
       if (isVisualArtifactType(artifacts[i].type)) return artifacts[i].id
@@ -134,10 +160,10 @@ export function resolveSelfCheckTarget(
       continue
     }
     if (getMessageKind(m) === 'tool' && m.toolName && ARTIFACT_TOOLS.has(m.toolName)) {
-      return textualHit ?? lastVisual()
+      return shellOf(textualHit) ?? lastVisual()
     }
   }
-  return textualHit
+  return shellOf(textualHit)
 }
 
 /** 最近一条 render_artifact 的已完成工具消息。对象身份用于识别“新一次复检”。 */

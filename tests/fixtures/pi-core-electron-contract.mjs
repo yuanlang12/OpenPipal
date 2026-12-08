@@ -1,8 +1,4 @@
-import {
-  Agent,
-  AgentHarness,
-  InMemorySessionRepo
-} from '@earendil-works/pi-agent-core'
+import { Agent } from '@earendil-works/pi-agent-core'
 import {
   createModels,
   fauxAssistantMessage,
@@ -72,22 +68,6 @@ try {
     .map((block) => block.text)
     .join('')
 
-  const harness = new AgentHarness({
-    session: await new InMemorySessionRepo().create({ id: 'openpipal-electron-harness-guard' }),
-    model: faux.getModel(),
-    tools: []
-  })
-  let harnessPromptError
-  try {
-    await harness.prompt('must fail closed')
-  } catch (error) {
-    harnessPromptError = {
-      name: error?.name,
-      operation: error?.operation,
-      message: error?.message
-    }
-  }
-
   process.stdout.write(JSON.stringify({
     nodeVersion: process.versions.node,
     electronVersion: process.versions.electron,
@@ -95,8 +75,7 @@ try {
     text,
     messageCount: agent.state.messages.length,
     events,
-    listenerSettlement,
-    harnessPromptError
+    listenerSettlement
   }))
 } finally {
   unsubscribe()

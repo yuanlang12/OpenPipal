@@ -1,4 +1,3 @@
-import type { Artifact } from '../../stores/artifactStore'
 import type { ChatMessage } from '../../types'
 import type { TFunction } from 'i18next'
 
@@ -20,26 +19,6 @@ export type ConversationSourceEntry = LocalizedWorkspaceLabel & {
   imageData?: string
 }
 
-export type ConversationOutputEntry =
-  | (LocalizedWorkspaceLabel & {
-      id: string
-      kind: 'artifact'
-      title: string
-      type: string
-      timestamp: number
-      artifactId: string
-    })
-  | (LocalizedWorkspaceLabel & {
-      id: string
-      kind: 'file'
-      title: string
-      type: string
-      timestamp: number
-      filePath: string
-    })
-
-const EPHEMERAL_ARTIFACT_TYPES = new Set(['todos', 'questions', 'goal', 'mcp-app'])
-
 type AttachmentLike = {
   path?: unknown
   url?: unknown
@@ -49,23 +28,6 @@ type AttachmentLike = {
 
 function basename(value: string): string {
   return value.split(/[\\/]/).filter(Boolean).pop() || value
-}
-
-function parseArgs(raw: string | undefined): Record<string, unknown> | null {
-  try {
-    const parsed = JSON.parse(raw || '{}')
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
-  } catch {
-    return null
-  }
-}
-
-function outputKey(title: string): string {
-  return basename(title)
-    .replace(/^\d{4}-\d{2}-\d{2}[_-]/, '')
-    .replace(/\.[a-z0-9]{1,8}$/i, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '')
 }
 
 /**
@@ -129,65 +91,6 @@ export function collectConversationSources(messages: ChatMessage[]): Conversatio
   }
 
   return entries
-}
-
-/**
- * 会话输出统一入口：
- * - 优先展示可回看/迭代的持久 artifact；
- * - 补上 generate_document / export_artifact 记录的交付文件；
- * - 过程型 artifact（问卷、待办等）不进入输出。
- */
-export function collectConversationOutputs(
-  artifacts: Artifact[],
-  messages: ChatMessage[]
-): ConversationOutputEntry[] {
-  const entries: ConversationOutputEntry[] = []
-  const representedTitles = new Set<string>()
-  const representedPaths = new Set<string>()
-
-  for (const artifact of artifacts) {
-    if (EPHEMERAL_ARTIFACT_TYPES.has(artifact.type)) continue
-    const title = artifact.title || ''
-    representedTitles.add(outputKey(title))
-    entries.push({
-      id: `artifact:${artifact.id}`,
-      kind: 'artifact',
-      title,
-      ...(!title ? { labelKey: 'shell.workspace.fallback.untitledArtifact' } : {}),
-      type: artifact.type,
-      timestamp: artifact.createdAt || 0,
-      artifactId: artifact.id
-    })
-  }
-
-  for (const message of messages) {
-    if (message.role !== 'tool') continue
-    if (message.toolName !== 'generate_document' && message.toolName !== 'export_artifact') continue
-    const args = parseArgs(message.toolArgs)
-    const filePath = typeof args?.filePath === 'string' ? args.filePath : undefined
-    if (!filePath || representedPaths.has(filePath)) continue
-    const title = typeof args?.fileName === 'string'
-      ? args.fileName
-      : typeof args?.title === 'string'
-        ? args.title
-        : basename(filePath)
-    // generate_document 的 markdown 文件已经有同名 artifact 时，只保留可编辑的 artifact。
-    // 导出的 PDF/PPTX/zip 即使源 artifact 同名，也是另一份用户可带走的交付物，必须保留。
-    if (message.toolName === 'generate_document' && representedTitles.has(outputKey(title))) continue
-    representedPaths.add(filePath)
-    entries.push({
-      id: `file:${filePath}`,
-      kind: 'file',
-      title,
-      type: typeof args?.fileType === 'string'
-        ? args.fileType
-        : (filePath.split('.').pop() || 'file'),
-      timestamp: message.timestamp || 0,
-      filePath
-    })
-  }
-
-  return entries.sort((a, b) => b.timestamp - a.timestamp)
 }
 
 /** Resolve only OpenPipal-owned fallbacks; user, Agent, file, and artifact titles remain byte-for-byte unchanged. */

@@ -19,8 +19,10 @@ import {
   listConversations,
   listSkills,
   getConversationGoal,
+  getConversationThinking,
   openDesktopEventStream,
   setConversationGoal,
+  setConversationThinking,
   clearConversationGoal,
   probeDesktop,
   registerSessionMcpServers,
@@ -28,8 +30,10 @@ import {
   streamChat,
   unregisterSessionMcpServers,
   updateConversationPersona,
+  type ConversationThinking,
 } from './http-client.js'
 import { parseSSE } from './sse-parser.js'
+import { toDesktopUserMessage, type DesktopUserMessage } from './prompt-content.js'
 import {
   EventTranslator,
   type AcpProtocolVersion,
@@ -38,8 +42,17 @@ import {
   type SessionUpdateEmitter,
 } from './translator.js'
 
-const ADAPTER_VERSION = '0.2.0'
+const ADAPTER_VERSION = '0.3.0'
 const ROLE_CONFIG_ID = 'openpipal.role'
+/**
+ * 思考深度。按 ACP 的会话配置项暴露（category: thought_level），客户端用
+ * `session/set_config_option` 改；也可以在 session/new 的 `_meta` 里直接带初始值。
+ * 能选哪几档由桌面端按这条会话实际用的模型给，适配器不自己猜。
+ */
+const THINKING_CONFIG_ID = 'openpipal.thinking'
+const THINKING_META_KEY = 'openpipal.io/thinkingLevel'
+// off / on 与桌面输入框滑杆一致：关得掉思考的模型多一格 off，只能开关的模型是 off / on 两格
+const THINKING_LEVEL_NAMES: Record<string, string> = { off: '不思考', on: '思考', low: '低', medium: '中', high: '高', max: '最高' }
 /**
  * 人格选项值的命名空间：内置角色用裸名（learner/design/…），用户保存的 Agent 用
  * `agent:<uuid>`。一个下拉同时列两类，和桌面端 AgentSwitcher 的呈现一致——
@@ -116,11 +129,27 @@ interface SessionState {
   workspaceId?: string
   /** 本会话可用的技能名，用来把 `/技能名` 还原成产品自己的强调格式 */
   skills?: string[]
+  /** 思考深度的当前档位与可选档位；读不到（老版本桌面端）时为 undefined，不报这个配置项 */
+  thinking?: ConversationThinking
   active: boolean
   currentAbort?: AbortController
   currentTurn?: Promise<void>
   roleChangeInProgress?: boolean
   hasInjectedMcp?: boolean
+}
+
+/**
+ * session/new 带了 `_meta["openpipal.io/thinkingLevel"]` 时，回给调用方的落实情况（放在响应的同名
+ * `_meta` 里）。没带就不回。设不上不拦会话，但要让调用方看得见：
+ *   applied —— 实际生效的档位；模型调不了档位、或桌面端太旧时为 null
+ *   levels  —— 这条会话的模型能选的档位；空表 = 调不了
+ *   reason  —— 没按要求设上的原因（桌面端给的原文）
+ */
+interface ThinkingRequestReport {
+  requested: string
+  applied: string | null
+  levels: string[]
+  reason?: string
 }
 
 class PromptStreamFailure extends Error {
@@ -209,6 +238,9 @@ export class OpenPipalAgentRuntime {
         }
       } catch (error) {
         if (signal.aborted) return
+        // 这把钥匙不让开推送通道（应用后端用的那种，只碰得到它自己的对话）：不是掉线，重试也没用。
+        // 每轮开跑前的对账照旧在，少的只是「桌面端改了立刻知道」
+        if ((error as { status?: number })?.status === 403) return
         if (!loggedFailure) {
           // 只在状态翻转时说一次，别把编辑器的 stderr 刷满
           console.error(`[openpipal-acp] 桌面端推送通道断开，退避重连: ${errorMessage(error)}`)
@@ -226,7 +258,8 @@ export class OpenPipalAgentRuntime {
   }
 
   private async onConversationChanged(conversationId: string, kind: unknown): Promise<void> {
-    if (kind !== 'persona') return
+    // config：思考深度存在会话配置里，桌面端改了档位也要立刻推给编辑器
+    if (kind !== 'persona' && kind !== 'config') return
     const session = this.sessions.get(conversationId)
     const notify = this.notifyClient
     if (!session || !session.active || !notify || !this.negotiatedVersion) return
@@ -266,7 +299,7 @@ export class OpenPipalAgentRuntime {
     params: v1.NewSessionRequest,
     notify?: SessionNotifier,
   ): Promise<v1.NewSessionResponse> {
-    const session = await this.createSession(params.cwd, params.mcpServers, params._meta)
+    const { session, responseMeta } = await this.createSession(params.cwd, params.mcpServers, params._meta)
     if (notify) this.schedulePublishCommands(session, notify)
     await this.ensurePersonaKnown(personaValue(session))
     const availableModes = this.personaOptionsIncluding(personaValue(session)).map((option) => ({
@@ -275,6 +308,7 @@ export class OpenPipalAgentRuntime {
       description: `${option.description || ''} ${option.name}`.trim(),
     }))
 
+    const configOptions = this.v1ConfigOptions(session)
     return {
       sessionId: session.conversationId,
       ...(availableModes.length > 0 && {
@@ -283,6 +317,10 @@ export class OpenPipalAgentRuntime {
           currentModeId: personaValue(session),
         },
       }),
+      // 配置项是 ACP 现在推荐的入口（modes 会被淘汰）：认它的客户端只看这一份，
+      // 所以人格也要在里面，和 modes 保持同一个值
+      ...(configOptions.length > 0 && { configOptions }),
+      ...(responseMeta && { _meta: responseMeta }),
     }
   }
 
@@ -293,12 +331,13 @@ export class OpenPipalAgentRuntime {
     if (params.additionalDirectories?.length) {
       throw new v2.RequestError(-32602, 'OpenPipal ACP 暂不支持 additionalDirectories。')
     }
-    const session = await this.createSession(params.cwd, params.mcpServers, params._meta)
+    const { session, responseMeta } = await this.createSession(params.cwd, params.mcpServers, params._meta)
     if (notify) this.schedulePublishCommands(session, notify)
     await this.ensurePersonaKnown(personaValue(session))
     return {
       sessionId: session.conversationId,
-      configOptions: this.getPersonaConfigOptions(personaValue(session)),
+      configOptions: this.configOptions(session),
+      ...(responseMeta && { _meta: responseMeta }),
     }
   }
 
@@ -389,7 +428,8 @@ export class OpenPipalAgentRuntime {
     this.schedulePublishCommands(session, (_sessionId, update) => emitUpdate(update))
     // 恢复的是一条早就存在的会话，它绑的 Agent 可能是本次连接建立之后才存的
     await this.ensurePersonaKnown(personaValue(session))
-    return { configOptions: this.getPersonaConfigOptions(personaValue(session)) }
+    await this.loadThinking(session)
+    return { configOptions: this.configOptions(session) }
   }
 
   async closeV2Session(sessionId: string): Promise<void> {
@@ -420,16 +460,48 @@ export class OpenPipalAgentRuntime {
     if (notify) this.schedulePublishCommands(session, notify)
   }
 
+  async setV1ConfigOption(
+    params: v1.SetSessionConfigOptionRequest,
+    notify?: SessionNotifier,
+  ): Promise<v1.SetSessionConfigOptionResponse> {
+    const session = await this.setConfigOption(params.sessionId, params.configId, params.value, notify)
+    return { configOptions: this.v1ConfigOptions(session) }
+  }
+
   async setV2ConfigOption(
     params: v2.SetSessionConfigOptionRequest,
     notify?: SessionNotifier,
   ): Promise<v2.SetSessionConfigOptionResponse> {
-    if (params.configId !== ROLE_CONFIG_ID || params.type !== 'id' || typeof params.value !== 'string') {
+    if (params.type !== 'id') {
       throw new v2.RequestError(-32602, `Unsupported config option: ${params.configId}`)
     }
-    const session = await this.setPersona(params.sessionId, params.value)
-    if (notify) this.schedulePublishCommands(session, notify)
-    return { configOptions: this.getPersonaConfigOptions(personaValue(session)) }
+    const session = await this.setConfigOption(params.sessionId, params.configId, params.value, notify)
+    return { configOptions: this.configOptions(session) }
+  }
+
+  /** 改一个配置项（人格 / 思考深度），v1 与 v2 共用；回给客户端的永远是整份配置 */
+  private async setConfigOption(
+    sessionId: string,
+    configId: string,
+    value: unknown,
+    notify?: SessionNotifier,
+  ): Promise<SessionState> {
+    if (configId === ROLE_CONFIG_ID && typeof value === 'string') {
+      const session = await this.setPersona(sessionId, value)
+      if (notify) this.schedulePublishCommands(session, notify)
+      return session
+    }
+    if (configId === THINKING_CONFIG_ID && typeof value === 'string') {
+      // 不像人格那样开聊后锁死：思考深度每轮开跑时现读，改完下一轮生效
+      const session = this.requireActiveSession(sessionId)
+      try {
+        session.thinking = await setConversationThinking(session.conversationId, value, this.baseUrl)
+      } catch (error) {
+        throw new v1.RequestError(-32602, errorMessage(error))
+      }
+      return session
+    }
+    throw new v1.RequestError(-32602, `Unsupported config option: ${configId}`)
   }
 
   async promptV1(params: v1.PromptRequest, client: v1.AgentContext): Promise<v1.PromptResponse> {
@@ -440,6 +512,8 @@ export class OpenPipalAgentRuntime {
     if (session.currentTurn) {
       throw new v1.RequestError(-32600, `Session ${params.sessionId} is already processing a prompt`)
     }
+    // 不支持的内容类型在这里就回 -32602，不开跑
+    const userMessage = toDesktopUserMessage(params.prompt)
 
     const controller = new AbortController()
     session.currentAbort = controller
@@ -450,7 +524,7 @@ export class OpenPipalAgentRuntime {
     await this.syncPersonaFromDisk(session, 1, emitUpdate)
     const turn = this.executePrompt(
       session,
-      params.prompt,
+      userMessage,
       1,
       emitUpdate,
       controller.signal,
@@ -482,6 +556,7 @@ export class OpenPipalAgentRuntime {
     if (session.currentTurn) {
       throw new v2.RequestError(-32600, `Session ${params.sessionId} is already processing a prompt`)
     }
+    const userMessage = toDesktopUserMessage(params.prompt)
 
     const controller = new AbortController()
     session.currentAbort = controller
@@ -499,7 +574,7 @@ export class OpenPipalAgentRuntime {
 
     const responseQueued = new Promise<void>((resolve) => setTimeout(resolve, 0))
     const turn = responseQueued
-      .then(() => this.runV2Turn(session, params.prompt, emitUpdate, controller.signal, permissionBridge))
+      .then(() => this.runV2Turn(session, params.prompt, userMessage, emitUpdate, controller.signal, permissionBridge))
       .catch((error) => console.error(`[openpipal-acp/v2] turn failed: ${(error as Error).message}`))
       .finally(() => {
         if (session.currentTurn === turn) {
@@ -519,6 +594,7 @@ export class OpenPipalAgentRuntime {
   private async runV2Turn(
     session: SessionState,
     prompt: v2.ContentBlock[],
+    userMessage: DesktopUserMessage,
     emitUpdate: SessionUpdateEmitter,
     signal: AbortSignal,
     permissionBridge: PermissionBridge,
@@ -535,7 +611,7 @@ export class OpenPipalAgentRuntime {
 
     let stopReason: v2.StopReason
     try {
-      stopReason = await this.executePrompt(session, prompt, 2, emitUpdate, signal, permissionBridge)
+      stopReason = await this.executePrompt(session, userMessage, 2, emitUpdate, signal, permissionBridge)
     } catch (error) {
       if (signal.aborted) {
         stopReason = 'cancelled'
@@ -577,6 +653,7 @@ export class OpenPipalAgentRuntime {
     emitUpdate: SessionUpdateEmitter,
   ): Promise<void> {
     const before = personaValue(session)
+    const optionsBefore = JSON.stringify(this.configOptions(session))
     let conversation: Awaited<ReturnType<typeof getConversation>>
     try {
       conversation = await getConversation(session.conversationId, this.baseUrl)
@@ -588,14 +665,25 @@ export class OpenPipalAgentRuntime {
 
     if (conversation.role) session.role = conversation.role
     session.workspaceId = conversation.workspaceId
+    // 思考深度不锁：桌面端随时能改档位、换模型（可选档位跟着变），同一次对账里一起对
+    await this.loadThinking(session)
     const after = personaValue(session)
-    if (after === before) return
+    const personaChanged = after !== before
+    if (personaChanged) {
+      console.error(`[openpipal-acp] 人格已被外部改动: ${before} → ${after}`)
+      await this.ensurePersonaKnown(after)
+    }
 
-    console.error(`[openpipal-acp] 人格已被外部改动: ${before} → ${after}`)
-    await this.ensurePersonaKnown(after)
-    await emitUpdate(protocolVersion === 2
-      ? { sessionUpdate: 'config_option_update', configOptions: this.getPersonaConfigOptions(after) }
-      : { sessionUpdate: 'current_mode_update', currentModeId: after })
+    if (personaChanged && protocolVersion === 1) {
+      await emitUpdate({ sessionUpdate: 'current_mode_update', currentModeId: after })
+    }
+    if (JSON.stringify(this.configOptions(session)) !== optionsBefore) {
+      await emitUpdate({
+        sessionUpdate: 'config_option_update',
+        configOptions: protocolVersion === 2 ? this.configOptions(session) : this.v1ConfigOptions(session),
+      })
+    }
+    if (!personaChanged) return
     // 换人格就是换技能：不重报命令列表，编辑器的斜杠菜单还停在上一个人格。
     // 这里直接 await 而不是 schedulePublishCommands——对账发生在开跑之前，报完再跑，
     // 这一轮的 `/技能名` 就已经按新人格展开（排在响应之后的顾虑只对 session/new 成立）。
@@ -687,13 +775,14 @@ export class OpenPipalAgentRuntime {
 
   private async executePrompt(
     session: SessionState,
-    prompt: Array<v1.ContentBlock | v2.ContentBlock>,
+    userMessage: DesktopUserMessage,
     protocolVersion: AcpProtocolVersion,
     emitUpdate: SessionUpdateEmitter,
     signal: AbortSignal,
     permissionBridge?: PermissionBridge,
   ): Promise<v1.StopReason> {
-    const rawText = this.promptToText(prompt)
+    const rawText = userMessage.text
+    const { images, files, fileAttachments } = userMessage
     const translator = new EventTranslator(emitUpdate, protocolVersion, permissionBridge)
 
     // /goal 改的是会话状态，不该进模型，也不该消耗一轮对话
@@ -704,7 +793,7 @@ export class OpenPipalAgentRuntime {
     }
 
     const userText = this.applySkillCommand(session, rawText)
-    if (!userText.trim()) {
+    if (!userText.trim() && !images.length && !files.length && !fileAttachments.length) {
       await translator.handle({ type: 'error', content: 'OpenPipal 当前无法处理这个空提示或内容类型。' })
       return 'end_turn'
     }
@@ -712,7 +801,13 @@ export class OpenPipalAgentRuntime {
     try {
       const body = await streamChat(
         {
-          messages: [{ role: 'user', content: userText }],
+          messages: [{
+            role: 'user',
+            content: userText,
+            ...(images.length ? { images } : {}),
+            ...(files.length ? { files } : {}),
+            ...(fileAttachments.length ? { fileAttachments } : {}),
+          }],
           conversationId: session.conversationId,
         },
         signal,
@@ -747,29 +842,25 @@ export class OpenPipalAgentRuntime {
     }
   }
 
-  private promptToText(blocks: Array<v1.ContentBlock | v2.ContentBlock>): string {
-    return blocks
-      .map((block: any) => {
-        if (block.type === 'text') return block.text || ''
-        if (block.type === 'resource_link') {
-          return `[Resource: ${block.name || block.uri}](${block.uri})`
-        }
-        if (block.type === 'resource' && block.resource?.text) {
-          return `\n\n[Embedded resource: ${block.resource.uri}]\n${block.resource.text}`
-        }
-        return ''
-      })
-      .filter(Boolean)
-      .join('\n')
-  }
 
   private async createSession(
     cwd: string,
     mcpServers: unknown[] | undefined,
     meta: Record<string, unknown> | null | undefined,
-  ): Promise<SessionState> {
+  ): Promise<{ session: SessionState; responseMeta?: Record<string, unknown> }> {
     const cwdName = cwd.split('/').filter(Boolean).pop() || 'ACP session'
     const requestedAgent = (meta as any)?.['openpipal.io/agentId'] as string | undefined
+    // 会话一开始就要的思考深度。值不认识是调用方写错了，建会话之前就拒掉，不留半截会话
+    const requestedThinking = meta?.[THINKING_META_KEY]
+    if (
+      requestedThinking !== undefined
+      && (typeof requestedThinking !== 'string' || !(requestedThinking in THINKING_LEVEL_NAMES))
+    ) {
+      throw new v1.RequestError(
+        -32602,
+        `_meta["${THINKING_META_KEY}"] 只能是 ${Object.keys(THINKING_LEVEL_NAMES).join(' / ')}，收到 ${JSON.stringify(requestedThinking)}`,
+      )
+    }
     const createOptions: {
       role?: string
       workspaceId?: string
@@ -810,8 +901,12 @@ export class OpenPipalAgentRuntime {
         active: true,
       }
       this.sessions.set(conversation.id, session)
+      const thinkingReport = await this.loadThinking(session, requestedThinking)
       await this.injectMcpServers(session, mcpServers)
-      return session
+      return {
+        session,
+        ...(thinkingReport && { responseMeta: { [THINKING_META_KEY]: thinkingReport } }),
+      }
     } catch (error) {
       if (error instanceof v1.RequestError) throw error
       throw new v1.RequestError(-32000, `创建会话失败: ${(error as Error).message}`)
@@ -1010,18 +1105,83 @@ export class OpenPipalAgentRuntime {
     ]
   }
 
-  private getPersonaConfigOptions(currentValue: string): v2.SessionConfigOption[] {
-    const options = this.personaOptionsIncluding(currentValue)
-    if (options.length === 0) return []
-    return [{
-      type: 'select',
-      configId: ROLE_CONFIG_ID,
-      name: 'OpenPipal Agent',
-      description: '选择本会话使用的内置角色或你保存的 Agent',
-      category: 'mode',
-      currentValue,
-      options,
-    }]
+  /**
+   * 读这条会话的思考深度；`requested` 有值就先把它设上（session/new 的 `_meta`）。
+   *
+   * 设不上、读不到都不拦会话：思考深度是调优项，模型没有这一档（或干脆调不了）时照默认档位跑。
+   * 但不能悄悄吞掉——带了 `requested` 就返回一份落实情况，session/new 原样回给调用方。
+   */
+  private async loadThinking(session: SessionState, requested?: string): Promise<ThinkingRequestReport | undefined> {
+    let reason: string | undefined
+    if (requested) {
+      try {
+        session.thinking = await setConversationThinking(session.conversationId, requested, this.baseUrl)
+        console.error(`[openpipal-acp] session=${session.conversationId} 思考深度: ${requested}`)
+        return { requested, applied: session.thinking.level, levels: session.thinking.levels }
+      } catch (error) {
+        reason = errorMessage(error)
+        console.error(`[openpipal-acp] 思考深度 ${requested} 没设上，按默认档位跑: ${reason}`)
+      }
+    }
+    try {
+      session.thinking = await getConversationThinking(session.conversationId, this.baseUrl)
+    } catch {
+      // 老版本桌面端没有这条路由：不报这个配置项，其余照常
+      session.thinking = undefined
+      if (requested) reason = `OpenPipal 桌面端版本太旧，不支持设置思考深度（${reason || '读不到档位'}）`
+    }
+    if (!requested) return undefined
+    const levels = session.thinking?.levels ?? []
+    return {
+      requested,
+      applied: levels.length > 0 ? session.thinking!.level : null,
+      levels,
+      reason,
+    }
+  }
+
+  /** 这条会话的全部配置项（v2 的字段名）：人格 + 思考深度 */
+  private configOptions(session: SessionState): v2.SessionConfigOption[] {
+    const currentPersona = personaValue(session)
+    const personas = this.personaOptionsIncluding(currentPersona)
+    const options: v2.SessionConfigOption[] = []
+    if (personas.length > 0) {
+      options.push({
+        type: 'select',
+        configId: ROLE_CONFIG_ID,
+        name: 'OpenPipal Agent',
+        description: '选择本会话使用的内置角色或你保存的 Agent',
+        category: 'mode',
+        currentValue: currentPersona,
+        options: personas,
+      })
+    }
+    const thinking = session.thinking
+    // 模型既调不了档位也关不了思考（levels 为空）就不报：给一个选了不生效的选项，比不给更糟
+    if (thinking && thinking.levels.length > 0) {
+      // 当前值保证在列表里：换过模型后，存着的档位可能不在新模型的表里
+      const levels = thinking.levels.includes(thinking.level)
+        ? thinking.levels
+        : [...thinking.levels, thinking.level]
+      options.push({
+        type: 'select',
+        configId: THINKING_CONFIG_ID,
+        name: '思考深度',
+        description: '回答前想多深：不思考最快；档位越高越仔细，也越慢',
+        category: 'thought_level',
+        currentValue: thinking.level,
+        options: levels.map((level) => ({ value: level, name: THINKING_LEVEL_NAMES[level] || level })),
+      })
+    }
+    return options
+  }
+
+  /** 同一份配置项，换成 v1 的字段名（`id`；v2 叫 `configId`） */
+  private v1ConfigOptions(session: SessionState): v1.SessionConfigOption[] {
+    return this.configOptions(session).map(({ configId, ...rest }) => ({
+      id: configId,
+      ...rest,
+    })) as v1.SessionConfigOption[]
   }
 
   /**
@@ -1131,6 +1291,8 @@ export function createV1Agent(runtime: OpenPipalAgentRuntime): v1.AgentApp {
         protocolVersion: v1.PROTOCOL_VERSION,
         agentCapabilities: {
           loadSession: false,
+          // 图片交给模型看，内嵌文件存进本会话附件目录；音频不声明（模型听不了，客户端就不会发）
+          promptCapabilities: { image: true, embeddedContext: true },
           mcpCapabilities: { http: true, sse: true },
         },
         agentInfo: { name: 'openpipal-acp', title: 'OpenPipal', version: ADAPTER_VERSION },
@@ -1146,6 +1308,13 @@ export function createV1Agent(runtime: OpenPipalAgentRuntime): v1.AgentApp {
       }),
     ))
     .onRequest(v1.methods.agent.session.setMode, async ({ params, client }) => runtime.setV1Mode(
+      params,
+      (sessionId, update) => client.notify(v1.methods.client.session.update, {
+        sessionId,
+        update: update as v1.SessionUpdate,
+      }),
+    ))
+    .onRequest(v1.methods.agent.session.setConfigOption, ({ params, client }) => runtime.setV1ConfigOption(
       params,
       (sessionId, update) => client.notify(v1.methods.client.session.update, {
         sessionId,
@@ -1170,6 +1339,7 @@ export function createV2Agent(runtime: OpenPipalAgentRuntime): v2.AgentApp {
         info: { name: 'openpipal-acp', title: 'OpenPipal', version: ADAPTER_VERSION },
         capabilities: {
           session: {
+            prompt: { image: {}, embeddedContext: {} },
             mcp: { stdio: {}, http: {} },
             delete: {},
           },

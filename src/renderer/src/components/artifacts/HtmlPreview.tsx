@@ -151,6 +151,18 @@ const BRIDGE_SCRIPT_TEMPLATE = `<script>(function(){
       if (d.ok) sp.resolve(true); else sp.reject(new Error('sidecar write rejected'));
       return;
     }
+    // 素材读取回执——ok 才有 base64，转成 Blob 交给要它的那一方（动画运行时拿去建 Blob URL）
+    if (d.type === 'upload:data') {
+      var up = _upPending[d.requestId]; if (!up) return;
+      delete _upPending[d.requestId];
+      if (!d.ok || typeof d.base64 !== 'string') { up.reject(new Error('upload read rejected')); return; }
+      try {
+        var bin = atob(d.base64), bytes = new Uint8Array(bin.length);
+        for (var bi = 0; bi < bin.length; bi++) bytes[bi] = bin.charCodeAt(bi);
+        up.resolve(new Blob([bytes], { type: d.mime || '' }));
+      } catch (err) { up.reject(err); }
+      return;
+    }
     // comment activate/deactivate
     if (d.type === 'comment:activate') { _enableCommentMode(); return; }
     if (d.type === 'comment:deactivate') { _disableCommentMode(); return; }
@@ -247,6 +259,18 @@ const BRIDGE_SCRIPT_TEMPLATE = `<script>(function(){
         delete _scPending[id]; reject(new Error('sidecar write timed out'));
       }, 15000) };
       parent.postMessage({ __openpipal: true, type: 'sidecar:write', requestId: id, name: String(name || ''), content: String(content == null ? '' : content) }, '*');
+    });
+  }
+
+  // ---- 会话素材按需读取（目前只供动画声音 AudioSprite）----
+  // srcdoc(null origin) 下相对路径取不到 uploads/；音频又大，不内联进页面——要的时候问宿主，
+  // 宿主经 IPC 读本会话 uploads/ 里的音频（basename + 不跟软链的守卫在主进程），回 base64，这里转成 Blob。
+  var _upPending = Object.create(null);
+  function uploadRead(name){
+    return new Promise(function(resolve, reject){
+      var id = rid();
+      _upPending[id] = { resolve: resolve, reject: reject };
+      parent.postMessage({ __openpipal: true, type: 'upload:read', requestId: id, name: String(name || '') }, '*');
     });
   }
 
@@ -618,11 +642,13 @@ const BRIDGE_SCRIPT_TEMPLATE = `<script>(function(){
   });
 
   // iframe 内产物能用的全部宿主能力，就这一个命名空间、一处赋值。
-  // writeFile 供可编辑预制件（image-slot 等）持久化 sidecar，实现在上面的 sidecar 通道段。
+  // writeFile 供可编辑预制件（image-slot 等）持久化 sidecar，实现在上面的 sidecar 通道段；
+  // readUpload 供动画声音按需取本会话的音频素材，实现在素材读取段。
   window.openpipal = {
     complete: complete,
     tweaks: { register: registerTweaks, setKeys: setTweakKeys },
-    writeFile: sidecarWriteFile
+    writeFile: sidecarWriteFile,
+    readUpload: uploadRead
   };
 })();</script>`
 
@@ -667,7 +693,8 @@ async function assembleDoc(src: string, bridgeScript: string, conversationId?: s
  * 状态文件,注入 __openpipalSidecarData 供 BRIDGE_SCRIPT 的 fetch 垫片供给(srcdoc 相对 fetch 必败)。
  * 只在终态整页装配时做——流式期组件读到 404 按空槽渲染,终稿接管后自然水合。
  */
-const SIDECAR_REF_RE = /[A-Za-z0-9._-]+\.state\.json/g
+// 开头的「前面不是名字字符」不能省，原因见 main/dc-headless.ts 同名正则（几 MB 的内联图会让扫描变成平方级）
+const SIDECAR_REF_RE = /(?<![A-Za-z0-9._-])[A-Za-z0-9._-]+\.state\.json/g
 async function injectSidecarData(html: string, conversationId?: string | null): Promise<string> {
   if (!conversationId) return html
   const names = Array.from(new Set(html.match(SIDECAR_REF_RE) || [])).slice(0, 4)
@@ -1307,6 +1334,23 @@ export function HtmlPreview({ content, streaming, onContentEdit, toolbarHost, si
         return
       }
 
+      // upload:read —— 动画声音（AudioSprite）按需要本会话 uploads/ 里的音频；只读音频，守卫在主进程模块内，
+      // 这里只转发。读不到回 ok:false，预览静音（导出时那一侧会把原因报清楚）
+      if (d.type === 'upload:read') {
+        const requestId = d.requestId
+        void (async () => {
+          let asset: { base64: string; mime: string } | null = null
+          try {
+            asset = (await (window as any).api?.readUploadAsset?.(conversationIdRef.current, String(d.name || ''), 'audio')) || null
+          } catch { /* 按 ok:false 回执 */ }
+          iframe.contentWindow?.postMessage(
+            { __openpipal: true, type: 'upload:data', requestId, ok: !!asset, base64: asset?.base64, mime: asset?.mime },
+            '*'
+          )
+        })()
+        return
+      }
+
       // complete:request —— 已有逻辑
       if (d.type === 'complete:request') {
         const api = (window as any).api
@@ -1803,7 +1847,7 @@ export function HtmlPreview({ content, streaming, onContentEdit, toolbarHost, si
   const nudgeZoom = (factor: number): void => {
     setManualZoom(Math.min(3, Math.max(0.1, (canvasZoom ?? 1) * factor)))
   }
-  const zoomBtnCls = 'h-5 min-w-5 px-1.5 rounded flex items-center justify-center text-[11px] transition-colors text-surface-600 hover:bg-surface-100'
+  const zoomBtnCls = 'h-5 min-w-5 px-1.5 rounded flex items-center justify-center text-sw-xs transition-colors text-surface-600 hover:bg-surface-100'
 
   // 工具组内容（Reload/Tweaks/Comment/画板缩放）——有宿主插槽（ArtifactTab 头行）就 portal
   // 上去与 分享/预览/源码 合并成一行（省一行高度）；无插槽（场景合成等其它挂载点）退回自带行
@@ -1834,7 +1878,7 @@ export function HtmlPreview({ content, streaming, onContentEdit, toolbarHost, si
             disabled={!tweakBtnEnabled}
             title={tweakBtnEnabled ? t('artifacts.canvas.toolbar.tweaksTitle') : t('artifacts.canvas.toolbar.tweaksUnavailable')}
             className={[
-              'h-5 px-2 rounded flex items-center gap-1 text-[11px] transition-colors',
+              'h-5 px-2 rounded flex items-center gap-1 text-sw-xs transition-colors',
               tweakBtnActive
                 ? 'bg-brand-500 text-ink-on-accent'
                 : tweakBtnEnabled
@@ -1848,7 +1892,7 @@ export function HtmlPreview({ content, streaming, onContentEdit, toolbarHost, si
             onClick={toggleComment}
             title={commentActive ? t('artifacts.canvas.toolbar.commentOnTitle') : t('artifacts.canvas.toolbar.commentOffTitle')}
             className={[
-              'h-5 px-2 rounded flex items-center gap-1 text-[11px] transition-colors',
+              'h-5 px-2 rounded flex items-center gap-1 text-sw-xs transition-colors',
               commentActive
                 ? 'bg-brand-500 text-ink-on-accent'
                 : 'text-surface-600 hover:bg-surface-100'
@@ -1874,7 +1918,7 @@ export function HtmlPreview({ content, streaming, onContentEdit, toolbarHost, si
             </>
           )}
           {commentActive && (
-            <span className="min-w-0 text-[10px] text-brand-500 dark:text-brand-400 truncate">{t('artifacts.canvas.toolbar.drawingHint')}</span>
+            <span className="min-w-0 text-sw-xs text-brand-500 dark:text-brand-400 truncate">{t('artifacts.canvas.toolbar.drawingHint')}</span>
           )}
     </>
   )
@@ -1921,11 +1965,11 @@ export function HtmlPreview({ content, streaming, onContentEdit, toolbarHost, si
             <span key={i} className="w-2 h-2 rounded-full bg-[#A8BB87] animate-bounce" style={{ animationDelay: `${i * 0.15}s` }} />
           ))}
         </div>
-        <span className="px-4 text-center text-[12px] text-ink-tertiary dark:text-surface-400">{t('artifacts.canvas.draft')}</span>
+        <span className="px-4 text-center text-sw-sm text-ink-tertiary dark:text-surface-400">{t('artifacts.canvas.draft')}</span>
       </div>
       {/* P0 直改文字：轻量提示条，角落 2s 自动淡出，不引入 toast 依赖 */}
       {editToast && (
-        <div className="absolute bottom-2 right-2 z-10 px-2.5 py-1 rounded text-[11px] text-white bg-surface-800/90 dark:bg-surface-200/90 shadow-lg pointer-events-none transition-opacity duration-300">
+        <div className="absolute bottom-2 right-2 z-10 px-2.5 py-1 rounded text-sw-xs text-white bg-surface-800/90 dark:bg-surface-200/90 shadow-lg pointer-events-none transition-opacity duration-300">
           {editToast}
         </div>
       )}
@@ -1963,7 +2007,7 @@ export function HtmlPreview({ content, streaming, onContentEdit, toolbarHost, si
               else if (e.key === 'Escape') { e.preventDefault(); closeCommentAnchor() }
             }}
             placeholder={commentAnchor.kind === 'stroke' ? t('artifacts.canvas.feedback.strokePlaceholder') : t('artifacts.canvas.feedback.commentPlaceholder')}
-            className="flex-1 min-w-0 h-5 px-1.5 text-[11px] bg-transparent outline-none text-surface-700 placeholder:text-surface-300"
+            className="flex-1 min-w-0 h-5 px-1.5 text-sw-xs bg-transparent outline-none text-surface-700 placeholder:text-surface-300"
           />
           <button
             type="button"
@@ -1986,7 +2030,7 @@ export function HtmlPreview({ content, streaming, onContentEdit, toolbarHost, si
                 data-testid="stroke-undo"
                 onClick={undoStroke}
                 title={t('artifacts.canvas.feedback.undoStroke')}
-                className="h-5 px-1.5 shrink-0 rounded-full text-[11px] text-surface-500 hover:bg-surface-100 transition-colors"
+                className="h-5 px-1.5 shrink-0 rounded-full text-sw-xs text-surface-500 hover:bg-surface-100 transition-colors"
               >
                 {t('artifacts.canvas.feedback.undo')}
               </button>
@@ -1995,7 +2039,7 @@ export function HtmlPreview({ content, streaming, onContentEdit, toolbarHost, si
                 data-testid="stroke-cancel"
                 onClick={closeCommentAnchor}
                 title={t('artifacts.canvas.feedback.cancelDrawing')}
-                className="h-5 px-1.5 shrink-0 rounded-full text-[11px] text-surface-500 hover:bg-surface-100 transition-colors"
+                className="h-5 px-1.5 shrink-0 rounded-full text-sw-xs text-surface-500 hover:bg-surface-100 transition-colors"
               >
                 {t('artifacts.canvas.feedback.cancel')}
               </button>
@@ -2004,7 +2048,7 @@ export function HtmlPreview({ content, streaming, onContentEdit, toolbarHost, si
                 data-testid="stroke-send"
                 onClick={handleBubbleCommentSubmit}
                 title={t('artifacts.canvas.feedback.sendWithScreenshot')}
-                className="h-5 px-2 shrink-0 rounded-full text-[11px] bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors"
+                className="h-5 px-2 shrink-0 rounded-full text-sw-xs bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors"
               >
                 {t('artifacts.canvas.feedback.send')}
               </button>

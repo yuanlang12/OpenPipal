@@ -22,7 +22,7 @@ import { createHash } from 'crypto'
 import { estimateTokens } from './token-estimate'
 import type { ChatMessage } from './agent-runtime/contracts'
 import { getEffectiveModelConfig, type ModelConfig } from './config-manager'
-import { peekConversation, updateConversationConfig } from './conversation-service'
+import { peekConversation, mutateConversationConfig } from './conversation-service'
 import { simpleComplete } from './simple-completion'
 
 const DEFAULT_CONTEXT_WINDOW = 131072
@@ -300,14 +300,14 @@ export async function compactHistoryForModel(
     }
     if (summary && conv && conversationId) {
       try {
-        await updateConversationConfig(conversationId, {
-          ...(conv.config || {}),
-          historyCompaction: {
-            summary,
-            coveredCount: olderCount,
-            coveredDigest: digestHistoryPrefix(history, olderCount)
-          }
-        } as any)
+        // 只改这一个键：conv 是摘要调用（最长几十秒）之前读的快照，整份写回会把这期间
+        // 用户换的模型、开关的思考、清掉的目标一起退回去
+        const historyCompaction = {
+          summary,
+          coveredCount: olderCount,
+          coveredDigest: digestHistoryPrefix(history, olderCount)
+        }
+        await mutateConversationConfig(conversationId, (config) => ({ ...config, historyCompaction } as any))
       } catch { /* 缓存写失败不影响本轮 */ }
     }
   }

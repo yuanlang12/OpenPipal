@@ -225,7 +225,8 @@ function listPalMetas(): WorkspaceMeta[] {
   return readdirSync(root, { withFileTypes: true })
     .filter((e) => e.isDirectory())
     .map((e) => readWorkspaceMeta(e.name))
-    .filter((meta): meta is WorkspaceMeta => !!meta)
+    // 插件带来的 Pal（应用自己的）不进选择器和「我的 Pal」；按 id 取（getAgent）照样取得到
+    .filter((meta): meta is WorkspaceMeta => !!meta && !meta.plugin)
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 

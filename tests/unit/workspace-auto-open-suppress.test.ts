@@ -80,13 +80,12 @@ describe('workspaceStore — 产物自动弹开的"本轮别再弹"抑制', () =
     expect(useWorkspaceStore.getState().autoOpenSuppressedConvId).toBeNull()
   })
 
-  it('重灌窗口内的程序性 focusSummary/focusTab 不清抑制位(切会话往返不豁免"刚关别弹")', () => {
+  it('重灌窗口内的程序性 focusTab 不清抑制位(切会话往返不豁免"刚关别弹")', () => {
     const ws = useWorkspaceStore.getState()
     ws.setOpen(false) // conv-1 抑制
 
     // 模拟 switchConversation 的 reset:rehydrating 窗口内程序性 focus(评审实锤的抹除路径)
     ws.setRehydrating(true)
-    ws.focusSummary()
     ws.focusTab('tab-x')
     ws.setRehydrating(false)
     expect(useWorkspaceStore.getState().autoOpenSuppressedConvId).toBe('conv-1')

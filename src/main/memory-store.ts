@@ -760,7 +760,7 @@ export async function findRelevantMemories(
     const { getPiModel, ensurePiApiKey, getEffectiveModelConfig, createModelPayloadAdapter, auxCompletionTuning } = require('./config-manager')
     const model = getPiModel()
     ensurePiApiKey(model.provider)
-    const tune = auxCompletionTuning(getEffectiveModelConfig(), model, 128)
+    const tune = auxCompletionTuning(getEffectiveModelConfig(), model, 128, 0)
 
     const completion = await completeSimple(model, {
       systemPrompt: `你正在为 AI 助手选择与用户查询最相关的记忆。返回一个 JSON 数组，包含最相关记忆的索引号（0-based），最多 ${limit} 个。只选择明确相关的，不确定就不选。只输出 JSON，不要任何其他文字或代码栅栏。格式：{"selected": [0, 3, 7]}`,
@@ -771,7 +771,7 @@ export async function findRelevantMemories(
       maxTokens: tune.maxTokens,
       reasoning: tune.reasoning,
       apiKey: getEffectiveModelConfig().apiKey || undefined, // 显式 key 防并发 env 互踩
-      temperature: 0,
+      temperature: tune.temperature,
       timeoutMs: 60_000,
       maxRetries: 2,
       onPayload: createModelPayloadAdapter()

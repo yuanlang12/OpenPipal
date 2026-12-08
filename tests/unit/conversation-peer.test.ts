@@ -17,10 +17,23 @@ vi.mock('electron', () => ({ app: { isPackaged: false, getAppPath: () => process
 // 假 Runtime：记录每次跑的是哪条对话、收到什么历史；按 forward 表模拟"对方在回复里又 send 给第三条"
 const runs: Array<{ conversationId?: string; source?: string; last?: { content: string; messageKind?: string } }> = []
 const forward = new Map<string, string>()
+/** 按对话写死这一轮吐什么事件；__untilAborted = 停在这里直到这一轮被中止（然后安静结束，和有的运行时一样） */
+const scripted = new Map<string, Array<Record<string, unknown>>>()
 const fakeRuntime = {
-    async *agentChat(history: Array<{ content: string; messageKind?: string }>, _signal: AbortSignal, source: string, overrides?: { conversationId?: string }) {
+    async *agentChat(history: Array<{ content: string; messageKind?: string }>, signal: AbortSignal, source: string, overrides?: { conversationId?: string }) {
       const cid = overrides?.conversationId
       runs.push({ conversationId: cid, source, last: history[history.length - 1] })
+      const script = cid ? scripted.get(cid) : undefined
+      if (script) {
+        for (const event of script) {
+          if (event.type === '__untilAborted') {
+            await new Promise<void>(resolve => { if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true }) })
+            return
+          }
+          yield event
+        }
+        return
+      }
       const next = cid ? forward.get(cid) : undefined
       if (cid && next) {
         const peer = await import('../../src/main/conversation-peer')
@@ -87,7 +100,7 @@ describe('conversations 工具', () => {
     expect(read).toContain('[用户] 你在做什么')
     expect(read).toContain('[工具 web_search] ' + 'x'.repeat(160) + '…')
     expect(read).toContain('[OpenPipal] 在查资料')
-    expect(await text(tool, { action: 'read', conversation_id: TEAM_THREAD })).toContain('团队话题不在跨会话范围')
+    expect(await text(tool, { action: 'read', conversation_id: TEAM_THREAD })).toContain('项目里的对话不在跨会话范围')
     expect(await text(tool, { action: 'read', conversation_id: 'nope' })).toContain('不存在')
     expect(await text(tool, { action: 'send', conversation_id: a.id, message: '自言自语' })).toContain('不能发给当前对话自己')
   })
@@ -140,6 +153,59 @@ describe('conversations 工具', () => {
     expect(wu[1].content).toContain(`转发:error:对话之间已经来回 ${peer.PEER_MAX_HOPS} 跳`)
     expect(await conv.getConversationMessages(ids[5])).toEqual([])
     forward.clear()
+  })
+
+  it('对方那一轮做了几步后断线：做过的部分照样落进它的对话，说到一半的话带上和桌面同款的出错标记；一开始就断的什么都不落（和以前一样）', async () => {
+    const a = await conv.createConversation('general', '发送方 3')
+    const b = await conv.createConversation('general', '断线的接收方')
+    scripted.set(b.id, [
+      { type: 'text', content: '我查一下。' }, { type: 'text_flush' },
+      { type: 'tool_start', name: 'web_search', toolCallId: 's1' },
+      { type: 'tool_end', name: 'web_search', toolCallId: 's1', mcpResult: '找到 3 条' },
+      { type: 'tool_start', name: 'read', toolCallId: 'r1' },
+      { type: 'text', content: '第一条说' },
+      { type: 'error', content: 'Connection error.' }
+    ])
+    expect(await peer.sendPeerMessage({ fromConversationId: a.id, toConversationId: b.id, text: '帮我查查' })).toEqual({ status: 'error', error: 'Connection error.' })
+    const stored = await conv.getConversationMessages(b.id)
+    expect(stored.map(m => m.messageKind ?? m.role)).toEqual([peer.PEER_MESSAGE_KIND, 'assistant', 'tool', 'incomplete'])
+    expect(stored[0].content).toContain('帮我查查')
+    expect(stored[2]).toMatchObject({ toolName: 'web_search', toolCallId: 's1', content: '找到 3 条' })
+    expect(stored[3]).toMatchObject({ role: 'assistant', messageSubtype: 'stream-error', content: '第一条说\n\n[Error] Connection error.', syntheticErrorOffset: 6 })
+    expect((await conv.getConversationMessagesSerialized(b.id)).filter(conv.shouldReplayStoredMessage).map(m => m.role)).toEqual(['user', 'assistant', 'tool'])
+
+    const c = await conv.createConversation('general', '一开始就断的接收方')
+    scripted.set(c.id, [{ type: 'error', content: 'Connection error.' }])
+    expect((await peer.sendPeerMessage({ fromConversationId: a.id, toConversationId: c.id, text: '在吗' })).status).toBe('error')
+    expect(await conv.getConversationMessages(c.id)).toEqual([])
+    scripted.clear()
+  })
+
+  it('触发方停下：做过的落盘，说到一半的话标成被停下（和桌面点停一样，不加出错字样）；等回复超时：做过的落盘、标成出错', async () => {
+    const stopped = await conv.createConversation('general', '被停下的接收方')
+    scripted.set(stopped.id, [
+      { type: 'tool_end', name: 'bash', toolCallId: 'b1', mcpResult: 'ok' },
+      { type: 'text', content: '正在整理' },
+      { type: '__untilAborted' }
+    ])
+    const stop = new AbortController()
+    const turn = peer.runHeadlessTurn({ conversationId: stopped.id, content: '整理一下', messageKind: peer.PEER_MESSAGE_KIND, ownerId: 'peer:x', timeoutMs: 5000, timeoutMessage: '超时', failureCode: 'X', signal: stop.signal })
+    await waitFor(async () => runs.some(r => r.conversationId === stopped.id))
+    stop.abort(new Error('发送方已中止'))
+    expect(await turn).toEqual({ ok: false, error: '发送方已中止', aborted: true, persisted: true })
+    const kept = await conv.getConversationMessages(stopped.id)
+    expect(kept.map(m => m.messageKind ?? m.role)).toEqual([peer.PEER_MESSAGE_KIND, 'tool', 'incomplete'])
+    expect(kept[2]).toMatchObject({ messageSubtype: 'aborted', content: '正在整理' })
+    expect(kept[2].syntheticErrorOffset).toBeUndefined()
+
+    const slow = await conv.createConversation('general', '超时的接收方')
+    scripted.set(slow.id, [{ type: 'tool_end', name: 'bash', toolCallId: 'b2', mcpResult: 'ok' }, { type: '__untilAborted' }])
+    expect(await peer.runHeadlessTurn({ conversationId: slow.id, content: '慢慢来', messageKind: peer.PEER_MESSAGE_KIND, ownerId: 'peer:x', timeoutMs: 80, timeoutMessage: '等太久了', failureCode: 'X' }))
+      .toEqual({ ok: false, error: '等太久了', aborted: true, persisted: true })
+    const timedOut = await conv.getConversationMessages(slow.id)
+    expect(timedOut.map(m => m.messageKind ?? m.role)).toEqual([peer.PEER_MESSAGE_KIND, 'tool', 'incomplete'])
+    expect(timedOut[2]).toMatchObject({ messageSubtype: 'stream-error', content: '[Error] 等太久了', syntheticErrorOffset: 0 })
+    scripted.clear()
   })
 })
 

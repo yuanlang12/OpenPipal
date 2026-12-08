@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback, KeyboardEvent, ClipboardEvent
 import { useTranslation } from 'react-i18next'
 import { ArrowUp, FileText, X } from 'lucide-react'
 import { ModelControl, type ThinkingLevel } from './shared/ModelControl'
+import { CloudComputerControl } from './shared/CloudComputerControl'
 import { VoiceCallInline } from './VoiceCallInline'
 import type { VoiceSessionState } from '../types'
 import { useAppStore } from '../stores/appStore'
@@ -105,11 +106,10 @@ export function WelcomePage({
     value: input,
     onChange: setInput,
     textareaRef,
-    mirrorClassName: 'px-4 pt-3 pb-2 text-[14px] text-surface-700'
+    mirrorClassName: 'px-4 pt-3 pb-2 text-sw-base text-surface-700'
   })
   // 粘贴的剪贴板图片（base64，无 data: 前缀）——与聊天 InputBar 同一管道
   const [images, setImages] = useState<string[]>([])
-  const setActiveView = useAppStore(s => s.setActiveView)
 
   // 上传：进料规则（图片内联 / study 进知识库 / 其余挂附件）与对话页共用一份
   const pendingFileAttachments = useChatStore(s => s.pendingFileAttachments)
@@ -212,6 +212,15 @@ export function WelcomePage({
         manifest={preflowManifest}
         onSkip={() => setDismissedForRole(roleName)}
         onOpenConversation={switchConversation}
+        attachments={{
+          images,
+          addImage: (b64) => setImages(prev => [...prev, b64]),
+          removeImage: (i) => setImages(prev => prev.filter((_, j) => j !== i)),
+          files: pendingFileAttachments,
+          removeFile: removePendingFileAttachment,
+          pickFiles: handleFileUpload,
+          addFilePath: (p) => { void handleFile(p) }
+        }}
         onSubmit={(data) => {
           setConversationBrief({
             roleName,
@@ -223,8 +232,14 @@ export function WelcomePage({
           // 当前 config 合并；无 activeConversationId 时先落内存态，随首条消息建会话时一并持久化）
           if (data.modelPresetId) setConversationModelPreset(data.modelPresetId)
           setDismissedForRole(roleName)
-          // 前置页输入框里直接写了需求（文字或粘贴的图）→ 提交简报后立刻开聊（简报已同步进 conversationConfig）
-          if (data.initialMessage || data.initialImages?.length) sendMessage(data.initialMessage || '', roleName, data.initialImages)
+          // 前置页输入框里有东西（文字、图片或文件，只挂附件不打字也算）→ 提交简报后立刻开聊（简报已同步进 conversationConfig）
+          if (data.initialMessage || images.length || pendingFileAttachments.length) {
+            const filesMeta = pendingFileAttachments.map(f => ({
+              fileName: f.fileName, fileType: f.fileType, sizeBytes: f.sizeBytes, path: f.path
+            }))
+            sendMessage(data.initialMessage || '', roleName, images.length ? images : undefined, filesMeta.length ? filesMeta : undefined)
+            setImages([]); clearPendingFileAttachments()
+          }
         }}
       />
     )
@@ -247,10 +262,10 @@ export function WelcomePage({
         {/* 会话简报：preflow 提交后显示，和 ChatPanel 的 banner 视觉一致 */}
         {briefForCurrent && (
           <div className="mb-6 rounded-lg border border-brand-100 dark:border-brand-900/30 bg-brand-50/40 dark:bg-brand-900/10 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-brand-600 dark:text-brand-400 mb-1.5 font-medium">
+            <div className="text-sw-xs uppercase tracking-wider text-brand-600 dark:text-brand-400 mb-1.5 font-medium">
               {t('welcome.briefSaved')}
             </div>
-            <div className="flex flex-wrap gap-1.5 text-[11px]">
+            <div className="flex flex-wrap gap-1.5 text-sw-xs">
               {briefForCurrent.projectName && (
                 <span className="px-2 py-0.5 rounded bg-surface-0 dark:bg-surface-50 border border-surface-200 text-surface-600">
                   📁 {briefForCurrent.projectName}
@@ -273,11 +288,11 @@ export function WelcomePage({
         {/* 品牌 / 角色名 —— 放在头像行上方。和下面的头像+输入框之间留一大段留白:
             品牌是标题,头像和输入框是一组操作,两者贴太近会读成同一块。 */}
         <div className="text-center mb-12">
-          <h1 className="text-xl font-bold text-surface-700 tracking-tight mb-2">
+          <h1 className="text-sw-xl font-bold text-surface-700 tracking-tight mb-2">
             {roleDisplay ? roleDisplayName(roleDisplay) : 'OpenPipal'}
           </h1>
           {taglineKey && (
-            <p className="text-[15px] font-medium text-brand-600 dark:text-brand-300 mb-2">
+            <p className="text-sw-base font-medium text-brand-600 dark:text-brand-300 mb-2">
               {t(taglineKey)}
             </p>
           )}
@@ -376,7 +391,7 @@ export function WelcomePage({
         {/* 同传:目标语言选择(源语言自动识别)*/}
         {selectedRole === 'interpreter' && interpretLangs && (
           <div className="flex items-center justify-center gap-2 mb-3">
-            <span className="text-[12px] text-surface-400">
+            <span className="text-sw-sm text-surface-400">
               🎧 {t('welcome.interpretation.translateTo')}
             </span>
             <div className="inline-flex rounded-lg bg-surface-100 p-0.5">
@@ -384,7 +399,7 @@ export function WelcomePage({
                 <button
                   key={l}
                   onClick={() => handleSetInterpretTarget(l)}
-                  className={`px-3 py-1 rounded-md text-[12px] transition-colors ${
+                  className={`px-3 py-1 rounded-md text-sw-sm transition-colors ${
                     interpretLangs.current === l
                       ? 'bg-surface-0 dark:bg-surface-50 text-brand-600 dark:text-brand-300 shadow-sm font-medium'
                       : 'text-surface-400 hover:text-surface-600'
@@ -394,7 +409,7 @@ export function WelcomePage({
                 </button>
               ))}
             </div>
-            <span className="text-[11px] text-surface-300">
+            <span className="text-sw-xs text-surface-300">
               · {t(interpretLangs.current === 'zh'
                 ? 'welcome.interpretation.speakEnglish'
                 : 'welcome.interpretation.speakChinese')}
@@ -410,7 +425,7 @@ export function WelcomePage({
           {pendingFileAttachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-4 pt-3">
               {pendingFileAttachments.map((file, i) => (
-                <span key={`f${i}`} data-testid="welcome-file-chip" className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-surface-50 text-[11px] text-surface-500">
+                <span key={`f${i}`} data-testid="welcome-file-chip" className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-surface-50 text-sw-xs text-surface-500">
                   <FileText className="w-3 h-3 shrink-0" />
                   <span className="truncate max-w-[160px]">{file.fileName}</span>
                   <span className="text-surface-300">({fmtSize(file.sizeBytes)})</span>
@@ -461,7 +476,7 @@ export function WelcomePage({
               onCompositionEnd={mentions.handleCompositionEnd}
               placeholder={t('welcome.input.placeholder')}
               rows={2}
-              className={`relative w-full px-4 pt-3 pb-2 text-[14px] text-surface-700 placeholder:text-surface-300 bg-transparent resize-none outline-none ${mentions.textareaClass}`}
+              className={`relative w-full px-4 pt-3 pb-2 text-sw-base text-surface-700 placeholder:text-surface-300 bg-transparent resize-none outline-none ${mentions.textareaClass}`}
               style={mentions.textareaStyle}
             />
             {mentions.popup}
@@ -477,7 +492,7 @@ export function WelcomePage({
                 aria-label={t('chat.input.uploadFileOrImage')}
                 className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-surface-400 hover:text-surface-600 hover:bg-surface-100 transition-colors"
               >
-                <span className="text-[16px] leading-none font-light">+</span>
+                <span className="text-sw-lg leading-none font-light">+</span>
               </button>
               <VoiceCallInline
                 sessionState={voiceSessionState}
@@ -488,6 +503,8 @@ export function WelcomePage({
                 onStart={onStartVoice}
                 onHangup={() => onHangupVoice?.()}
               />
+              {/* 云电脑开关：还没落成对话时只记下选择，第一条消息发出时再开机 */}
+              <CloudComputerControl />
               {/* 模型+思考深度合一控件；选择写入当前/待物化会话，不改全局默认 */}
               {effectiveModelName && (
                 <ModelControl

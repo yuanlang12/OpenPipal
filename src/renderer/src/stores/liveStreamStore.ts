@@ -24,6 +24,8 @@ interface LiveStreamState {
   toolStreamingTitle: string
   /** 文件类工具(edit/write/read)运行期的目标文件路径——参数流里一提取到就随 progress 携带 */
   toolStreamingPath: string | null
+  /** 交接 / 子代理正在干的活：谁、最近几步（工具 + 文件）、从什么时候开始。成员在里面一干几分钟，外面得看得见过程 */
+  handoff: { who: string; steps: Array<{ tool: string; file?: string }>; startedAt: number } | null
 }
 
 interface LiveStreamActions {
@@ -31,8 +33,12 @@ interface LiveStreamActions {
   setToolStatus: (toolStatus: string | null) => void
   setToolProgress: (toolProgressChars: number, path?: string) => void
   setToolStreamingTitle: (toolStreamingTitle: string) => void
+  /** 交接中途的一步；同一步的重复进度不重复记，只留最近 HANDOFF_STEPS_SHOWN 步 */
+  pushHandoffStep: (who: string, tool?: string, file?: string) => void
   reset: () => void
 }
+
+const HANDOFF_STEPS_SHOWN = 3
 
 export const useLiveStreamStore = create<LiveStreamState & LiveStreamActions>((set) => ({
   text: '',
@@ -40,13 +46,20 @@ export const useLiveStreamStore = create<LiveStreamState & LiveStreamActions>((s
   toolProgressChars: 0,
   toolStreamingTitle: '',
   toolStreamingPath: null,
+  handoff: null,
   setText: (text) => set({ text }),
   // 新工具开始 → 上一个调用的文件名不再适用,随状态一起清
-  setToolStatus: (toolStatus) => set({ toolStatus, toolStreamingPath: null }),
+  setToolStatus: (toolStatus) => set({ toolStatus, toolStreamingPath: null, handoff: null }),
   setToolProgress: (toolProgressChars, path) =>
     set(path !== undefined ? { toolProgressChars, toolStreamingPath: path } : { toolProgressChars }),
   setToolStreamingTitle: (toolStreamingTitle) => set({ toolStreamingTitle }),
-  reset: () => set({ text: '', toolStatus: null, toolProgressChars: 0, toolStreamingTitle: '', toolStreamingPath: null }),
+  pushHandoffStep: (who, tool, file) => set(state => {
+    const current = state.handoff?.who === who ? state.handoff : { who, steps: [], startedAt: Date.now() }
+    const last = current.steps[current.steps.length - 1]
+    if (!tool || (last?.tool === tool && last.file === file)) return { handoff: current }
+    return { handoff: { ...current, steps: [...current.steps, { tool, file }].slice(-HANDOFF_STEPS_SHOWN) } }
+  }),
+  reset: () => set({ text: '', toolStatus: null, toolProgressChars: 0, toolStreamingTitle: '', toolStreamingPath: null, handoff: null }),
 }))
 
 /**
@@ -96,6 +109,7 @@ export const liveStream = {
   setToolStatus: (s: string | null) => useLiveStreamStore.getState().setToolStatus(s),
   setToolProgress: (n: number, path?: string) => useLiveStreamStore.getState().setToolProgress(n, path),
   setToolStreamingTitle: (t: string) => useLiveStreamStore.getState().setToolStreamingTitle(t),
+  pushHandoffStep: (who: string, tool?: string, file?: string) => useLiveStreamStore.getState().pushHandoffStep(who, tool, file),
   reset: () => {
     cancelPendingFlush()
     useLiveStreamStore.getState().reset()

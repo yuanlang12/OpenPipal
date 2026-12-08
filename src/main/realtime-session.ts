@@ -15,6 +15,7 @@ import { getEffectiveVoiceConfig, getDoubaoVoiceConfig, VoiceConfig } from './co
 // 的模块级 protobuf.parse() 拖进 boot 路径。
 import type { DoubaoInterpretSession as DoubaoInterpretSessionType } from './doubao-interpret-session'
 import type { DoubaoDuplexSession as DoubaoDuplexSessionType } from './doubao-duplex-session'
+import { optionalVoiceChannel } from './optional-voice'
 import { reduceVoiceTurn, TOOL_EXECUTED } from './voice-turn-policy'
 import type { AgentOverrides } from './agent-runtime/contracts'
 import { DEFAULT_AGENT_ID } from '../shared/agent-identity'
@@ -84,6 +85,36 @@ let activeDoubao: DoubaoInterpretSessionType | null = null
 // 讲豆包全双工 JSON, 对外发同构 IPC 事件; 原生支持客户端 function calling。
 let activeDuplex: DoubaoDuplexSessionType | null = null
 
+/** 默认之外的实时语音通道开出来的会话(自带协议, 不走下面 OpenAI 形的 WebSocket)。 */
+export interface OptionalVoiceSession {
+  connect(): Promise<{ success: boolean; error?: string }>
+  close(): void
+  handleClientEvent(event: any): void
+}
+
+/** 默认之外、能单独取舍的实时语音通道。哪些通道随本发行版走由 optional-voice.ts 决定, 这里一行不用改。 */
+export interface OptionalVoiceChannel {
+  provider: string
+  /** 采集采样率 */
+  sampleRate: number
+  /** 播放采样率(可以和采集不对称) */
+  outputSampleRate: number
+  /** 接在语音礼仪后面的通道专属说明(例如"这条线路没有工具") */
+  promptNote: string
+  /** 把会话实现加载进来; create 之前必须 await 过 */
+  load(): Promise<void>
+  create(options: {
+    config: VoiceConfig
+    instructions: string
+    sendEvent: (event: any) => void
+    sendState: (state: string) => void
+  }): OptionalVoiceSession
+  testConnection(config: VoiceConfig): Promise<{ ok: true } | ({ ok: false } & MainFailure)>
+}
+
+// 默认之外的通道的会话(全局 voiceConfig.provider 命中 optional-voice.ts 里的通道时启用)。与其余会话互斥。
+let activeOptional: OptionalVoiceSession | null = null
+
 /** 当前是否走豆包同传:角色 = interpreter 且配了豆包凭证。返回豆包配置或 null。 */
 function interpretDoubaoConfig(roleName?: string): VoiceConfig | null {
   try {
@@ -144,9 +175,9 @@ export function getRealtimeConfig(roleName?: string): {
   apiVersion: string
   voice: string
   hasKey: boolean
-  /** 采集采样率:OpenAI=24000;豆包同传=16000;豆包全双工=16000(渲染端 AudioEngine 据此采集) */
+  /** 采集采样率:OpenAI=24000;豆包同传=16000;豆包全双工=16000;其余通道见 optional-voice.ts(渲染端 AudioEngine 据此采集) */
   sampleRate: number
-  /** 播放采样率:多数 = sampleRate;豆包全双工出 24000(入 16k 出 24k 不对称) */
+  /** 播放采样率:多数 = sampleRate;豆包全双工出 24000, 入出可以不对称 */
   outputSampleRate: number
 } {
   // 同传的豆包通道按会话角色判：没有全局"当前角色"了，调用方（渲染层）把这条会话的角色传进来
@@ -176,6 +207,20 @@ export function getRealtimeConfig(roleName?: string): {
       hasKey: !!vc.apiKey,
       sampleRate: 16000,
       outputSampleRate: 24000
+    }
+  }
+  const optional = optionalVoiceChannel(vc)
+  if (optional) {
+    return {
+      provider: optional.provider,
+      url: vc.baseUrl,
+      model: vc.model || '',
+      deployment: '',
+      apiVersion: '',
+      voice: '',
+      hasKey: !!vc.apiKey,
+      sampleRate: optional.sampleRate,
+      outputSampleRate: optional.outputSampleRate
     }
   }
   return {
@@ -221,6 +266,8 @@ async function ensureRealtimeDependencies(): Promise<void> {
   if (!DoubaoDuplexSession) {
     DoubaoDuplexSession = (await import('./doubao-duplex-session')).DoubaoDuplexSession
   }
+  // 默认之外的通道: 只在设置里选中它时才加载它的会话实现
+  await optionalVoiceChannel(getEffectiveVoiceConfig())?.load()
 }
 
 export async function startRealtimeSession(ctx?: VoiceSessionContext | string): Promise<{ success: boolean; error?: string; sampleRate?: number; outputSampleRate?: number }> {
@@ -238,6 +285,10 @@ export async function startRealtimeSession(ctx?: VoiceSessionContext | string): 
     if (activeDuplex) {
       try { activeDuplex.close() } catch {}
       activeDuplex = null
+    }
+    if (activeOptional) {
+      try { activeOptional.close() } catch { /* 已经断开就不用再关 */ }
+      activeOptional = null
     }
 
     sessionConfigSent = false
@@ -318,6 +369,27 @@ export async function startRealtimeSession(ctx?: VoiceSessionContext | string): 
       })
       activeDuplex = session
       session.connect().then((r) => resolve({ ...r, sampleRate: 16000, outputSampleRate: 24000 }))
+      return
+    }
+
+    // ── 默认之外的通道分流(全局 voiceConfig.provider 命中 optional-voice.ts)── 采样率与专属说明由通道自己给
+    const optional = optionalVoiceChannel(vc)
+    if (optional) {
+      let instructions = ''
+      try {
+        instructions = buildSystemPrompt('desktop', activeVoiceOverrides) + VOICE_ETIQUETTE + optional.promptNote
+      } catch (err: any) {
+        console.error('[RealtimeSession] buildSystemPrompt failed, using default:', err?.message)
+      }
+      console.log(`[RealtimeSession] ${optional.provider} 分流 (instructions ${instructions.length} chars)`)
+      const session = optional.create({
+        config: vc,
+        instructions,
+        sendEvent: sendEventToRenderer,
+        sendState: sendStateToRenderer
+      })
+      activeOptional = session
+      session.connect().then((r) => resolve({ ...r, sampleRate: optional.sampleRate, outputSampleRate: optional.outputSampleRate }))
       return
     }
 
@@ -517,6 +589,8 @@ export function testRealtimeConnection(
   if ((voiceConfig.provider || '').toLowerCase() === 'doubao') {
     return import('./doubao-duplex-session').then((m) => m.testDoubaoDuplexConnection(voiceConfig))
   }
+  const optional = optionalVoiceChannel(voiceConfig)
+  if (optional) return optional.testConnection(voiceConfig)
   return new Promise((resolve) => {
     if (!voiceConfig.apiKey) {
       resolve({ ok: false, ...mainError('settings.voice.errors.missingApiKey') })
@@ -722,6 +796,14 @@ export function stopRealtimeSession(): void {
     activeVoiceCtx = {}
     activeVoiceOverrides = undefined
   }
+  if (activeOptional) {
+    console.log('[RealtimeSession] Stopping (optional voice channel)')
+    try { activeOptional.close() } catch { /* 已经断开就不用再关 */ }
+    activeOptional = null
+    clearExecutionContext()
+    sendStateToRenderer('idle')
+    return
+  }
   if (activeDuplex) {
     console.log('[RealtimeSession] Stopping (豆包全双工)')
     try { activeDuplex.close() } catch {}
@@ -757,6 +839,10 @@ export function stopRealtimeSession(): void {
  * 从 Renderer 转发事件到 WebSocket
  */
 export function sendRealtimeEvent(event: any): void {
+  if (activeOptional) {
+    activeOptional.handleClientEvent(event)
+    return
+  }
   // 豆包全双工:append 直接转发(同名同形), response.cancel 转发, 其余忽略
   if (activeDuplex) {
     activeDuplex.handleClientEvent(event)

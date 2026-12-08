@@ -91,7 +91,18 @@ vi.mock('../../src/main/config-manager', () => ({
   testConnection: vi.fn(),
   hasApiKey: vi.fn(() => false),
   isUserCustomConfig: vi.fn(() => false),
-  clearModelConfig: vi.fn()
+  clearModelConfig: vi.fn(),
+  // 思考深度路由：会话专属预设 'preset-no-dial' 当作不支持思考的模型，'preset-toggle' 只能开关，
+  // 'preset-always-on' 有档位但关不掉，其余给 低/中/高 且关得掉
+  resolveConversationModelConfig: vi.fn((presetId?: string) => ({
+    config: presetId === 'preset-no-dial' ? { model: 'plain' }
+      : presetId === 'preset-toggle' ? { model: 'plain', supportsThinking: true }
+        : { model: presetId === 'preset-always-on' ? 'always-on' : 'dial', supportsThinking: true },
+    source: presetId ? 'conversation' : 'global'
+  })),
+  supportsEffortDial: vi.fn((mc: { model: string }) => mc.model === 'dial' || mc.model === 'always-on'),
+  thinkingCannotBeDisabled: vi.fn((mc: { model: string }) => mc.model === 'always-on'),
+  resolveThinkingLevels: vi.fn(() => ['low', 'medium', 'high'])
 }))
 
 vi.mock('../../src/main/locale-manager', () => ({
@@ -128,6 +139,12 @@ vi.mock('../../src/main/skill-manager', () => ({
 vi.mock('../../src/main/agent-workspace-store', () => ({
   listWorkspaces: vi.fn(() => [{ id: 'agent-1', name: '我的法务助手' }]),
   getWorkspace: vi.fn((id: string) => (id === 'agent-1' ? { id, agentMd: '', memories: [] } : null))
+}))
+// 插件 todo-board 带了一个 Pal；别的插件没有
+vi.mock('../../src/main/plugin-pals', () => ({
+  listPluginPals: vi.fn((plugin?: string) => plugin === 'todo-board'
+    ? [{ id: 'plugin-todo-board-planner', plugin: 'todo-board', name: '看板管家', description: '排先后' }]
+    : [])
 }))
 vi.mock('../../src/main/app-detector', () => ({ BROWSER_APPS: new Set<string>() }))
 vi.mock('../../src/main/extension-page', () => ({
@@ -428,9 +445,9 @@ describe('/chat/stream HTTP and ACP safety', () => {
 
     expect(response.status).toBe(200)
     expect(events.map(event => event.type)).toEqual(['text', 'done'])
-    expect(state.updateConversationConfig).toHaveBeenCalledWith(conversationId, conversationConfig)
+    expect(state.mutateConversationConfig).toHaveBeenCalledWith(conversationId, expect.any(Function))
     expect(state.conversations.get(conversationId)?.config).toEqual(conversationConfig)
-    expect(state.updateConversationConfig.mock.invocationCallOrder[0])
+    expect(state.mutateConversationConfig.mock.invocationCallOrder[0])
       .toBeLessThan(state.agentChat.mock.invocationCallOrder[0])
   })
 
@@ -605,6 +622,79 @@ describe('/chat/stream HTTP and ACP safety', () => {
     expect(ok.status).toBe(200)
     expect(state.conversations.get(conversationId).role).toBe('design')
     expect(state.conversations.get(conversationId).workspaceId).toBe('agent-1')
+  })
+
+  it('reads and sets a conversation thinking level, accepting only levels its model offers', async () => {
+    const conversationId = 'thinking-level'
+    state.conversations.set(conversationId, {
+      id: conversationId, role: 'general', config: { workingDir: '/tmp/class', goal: { text: 'keep' } }, messages: []
+    })
+    state.conversations.set('thinking-no-dial', {
+      id: 'thinking-no-dial', role: 'general', config: { modelPresetId: 'preset-no-dial' }, messages: []
+    })
+    for (const [id, presetId] of [['thinking-toggle', 'preset-toggle'], ['thinking-always-on', 'preset-always-on']]) {
+      state.conversations.set(id, { id, role: 'general', config: { modelPresetId: presetId }, messages: [] })
+    }
+    const base = await listen()
+    const url = `${base}/api/conversations/${conversationId}/thinking`
+    const post = (target: string, level: unknown) =>
+      fetch(target, { method: 'POST', headers: chatHeaders('acp'), body: JSON.stringify({ level }) })
+    const dialLevels = ['off', 'low', 'medium', 'high']
+
+    // 没设过：当前值是默认的 low；关得掉思考的模型最前面多一格 off（与输入框滑杆同一套）
+    expect(await (await fetch(url, { headers: chatHeaders('acp') })).json())
+      .toEqual({ level: 'low', levels: dialLevels })
+
+    const set = await post(url, 'high')
+    expect(set.status).toBe(200)
+    expect(await set.json()).toEqual({ level: 'high', levels: dialLevels })
+    // 只改思考的两个字段：工作目录、目标都还在
+    expect(state.conversations.get(conversationId).config)
+      .toEqual({ workingDir: '/tmp/class', goal: { text: 'keep' }, thinkingLevel: 'high', thinkingEnabled: true })
+    expect((await (await fetch(url, { headers: chatHeaders('acp') })).json()).level).toBe('high')
+
+    // 关掉：只翻 thinkingEnabled，档位留着；再选档位就重新打开
+    expect((await post(url, 'off')).status).toBe(200)
+    expect(state.conversations.get(conversationId).config).toMatchObject({ thinkingEnabled: false, thinkingLevel: 'high' })
+    expect((await (await fetch(url, { headers: chatHeaders('acp') })).json()).level).toBe('off')
+    expect((await post(url, 'medium')).status).toBe(200)
+    expect(state.conversations.get(conversationId).config).toMatchObject({ thinkingEnabled: true, thinkingLevel: 'medium' })
+
+    // 模型没有的档位、乱写的值（有档位的模型不收 on）：拒绝，盘上不变
+    for (const level of ['max', 'on', 'ultra', 5, undefined]) {
+      const rejected = await post(url, level)
+      expect(rejected.status).toBe(400)
+      expect((await rejected.json()).levels).toEqual(dialLevels)
+    }
+    expect(state.conversations.get(conversationId).config).toMatchObject({ thinkingEnabled: true, thinkingLevel: 'medium' })
+
+    // 只能开关的模型：off / on 两格，不收档位
+    const toggle = `${base}/api/conversations/thinking-toggle/thinking`
+    expect(await (await fetch(toggle, { headers: chatHeaders('acp') })).json()).toEqual({ level: 'on', levels: ['off', 'on'] })
+    expect((await post(toggle, 'off')).status).toBe(200)
+    expect(await (await fetch(toggle, { headers: chatHeaders('acp') })).json()).toEqual({ level: 'off', levels: ['off', 'on'] })
+    expect((await post(toggle, 'high')).status).toBe(400)
+    expect((await post(toggle, 'on')).status).toBe(200)
+    expect(state.conversations.get('thinking-toggle').config.thinkingEnabled).toBe(true)
+
+    // 关不掉思考的模型：没有 off 那一格；盘上存着的"关"不算数，照档位报
+    const alwaysOn = `${base}/api/conversations/thinking-always-on/thinking`
+    state.conversations.get('thinking-always-on').config.thinkingEnabled = false
+    expect(await (await fetch(alwaysOn, { headers: chatHeaders('acp') })).json())
+      .toEqual({ level: 'low', levels: ['low', 'medium', 'high'] })
+    expect((await post(alwaysOn, 'off')).status).toBe(400)
+
+    // 不支持思考的模型：可选表是空的，什么都设不上
+    const noDial = `${base}/api/conversations/thinking-no-dial/thinking`
+    expect(await (await fetch(noDial, { headers: chatHeaders('acp') })).json()).toEqual({ level: 'low', levels: [] })
+    for (const level of ['high', 'off']) expect((await post(noDial, level)).status).toBe(400)
+    expect(state.conversations.get('thinking-no-dial').config).toEqual({ modelPresetId: 'preset-no-dial' })
+
+    // 不存在的会话 404；浏览器插件够不着这条路由（新动态路由默认不对它开放）
+    expect((await fetch(`${base}/api/conversations/missing/thinking`, { headers: chatHeaders('acp') })).status).toBe(404)
+    const browser = await fetch(url, { method: 'POST', headers: chatHeaders('extension'), body: JSON.stringify({ level: 'low' }) })
+    expect(browser.status).toBe(403)
+    expect(state.conversations.get(conversationId).config.thinkingLevel).toBe('medium')
   })
 
   it('rejects an arbitrary non-existent conversation id before Runtime or durable effects', async () => {
@@ -1213,3 +1303,137 @@ describe('/chat/stream HTTP and ACP safety', () => {
       ]))
   })
 })
+
+describe('应用后端的那把钥匙（app-principal）', () => {
+  const PAL = 'plugin-todo-board-planner'
+
+  async function appHeaders(plugin = 'todo-board'): Promise<Record<string, string>> {
+    const { appTokenFor } = await import('../../src/main/app-principal')
+    return { 'Content-Type': 'application/json', 'X-OpenPipal-ACP-Token': appTokenFor(plugin) }
+  }
+
+  /** 让假的对话存储真的能建、能列：建出来的落进 state.conversations */
+  async function useWritableStore(): Promise<void> {
+    const store = await import('../../src/main/conversation-store')
+    let seq = 0
+    vi.mocked(store.createConversation).mockImplementation(((role: string, title?: string, _agentId?: string, workspaceId?: string) => {
+      const conversation = { id: `conv-app-${++seq}`, title: title || '', role, workspaceId, config: {}, messages: [], createdAt: 1, updatedAt: 1 }
+      state.conversations.set(conversation.id, conversation)
+      return conversation
+    }) as any)
+    vi.mocked(store.listConversations).mockImplementation((() => Array.from(state.conversations.values())) as any)
+  }
+
+  it('名单外的路由一律不通：回答授权、事件流、往会话里挂 MCP、目标、团队、别的配置接口', async () => {
+    const base = await listen()
+    const headers = await appHeaders()
+    const denied: Array<[string, string]> = [
+      ['POST', '/api/permission'],
+      ['GET', '/api/acp/events'],
+      ['POST', '/api/acp/sessions/conv-x/mcp'],
+      ['GET', '/api/conversations/conv-x/goal'],
+      ['GET', '/api/agents'],
+      ['GET', '/role/all'],
+      ['GET', '/api/config/model'],
+      ['GET', '/api/memory/archived']
+    ]
+    for (const [method, path] of denied) {
+      const res = await fetch(`${base}${path}`, { method, headers, ...(method === 'POST' ? { body: '{}' } : {}) })
+      expect(res.status, `${method} ${path}`).toBe(403)
+    }
+  })
+
+  it('只看得到自己的 Pal；建对话只能挂自己的 Pal，建完就记上是哪个应用的', async () => {
+    await useWritableStore()
+    const base = await listen()
+    const headers = await appHeaders()
+
+    const agents = await (await fetch(`${base}/api/agents/list`, { headers })).json() as { builtins: unknown[]; agents: Array<{ id: string }> }
+    expect(agents.builtins).toEqual([])
+    expect(agents.agents.map(a => a.id)).toEqual([PAL])
+
+    // 想挂别的 Pal / 内置角色：不行
+    for (const body of [{ workspaceId: 'agent-1' }, { agent: 'general' }]) {
+      const res = await fetch(`${base}/api/conversations`, { method: 'POST', headers, body: JSON.stringify(body) })
+      expect(res.status).toBe(403)
+    }
+    // 只有一个 Pal 时不写也行
+    const created = await (await fetch(`${base}/api/conversations`, { method: 'POST', headers, body: JSON.stringify({ title: '[ACP] board' }) })).json() as any
+    expect(created.workspaceId).toBe(PAL)
+    expect(created.config.app).toEqual({ plugin: 'todo-board' })
+
+    // 技能也只能看自己 Pal 的
+    expect((await fetch(`${base}/api/skills?workspaceId=agent-1`, { headers })).status).toBe(403)
+    expect((await fetch(`${base}/api/skills?role=general`, { headers })).status).toBe(403)
+    expect((await fetch(`${base}/api/skills?workspaceId=${PAL}`, { headers })).status).not.toBe(403)
+  })
+
+  it('别人的对话当它不存在；自己的对话换不了 Pal、指定不了工作目录、归属标记改不掉', async () => {
+    await useWritableStore()
+    state.conversations.set('conv-user', { id: 'conv-user', title: '用户自己的对话', role: 'general', config: {}, messages: [] })
+    const base = await listen()
+    const headers = await appHeaders()
+    const mine = await (await fetch(`${base}/api/conversations`, { method: 'POST', headers, body: '{}' })).json() as any
+
+    // 列表里只有自己的；用户的那条读不到、改不了、删不了、消息拿不到
+    const listed = await (await fetch(`${base}/api/conversations`, { headers })).json() as Array<{ id: string }>
+    expect(listed.map(c => c.id)).toEqual([mine.id])
+    for (const [method, path] of [['GET', ''], ['PATCH', ''], ['DELETE', ''], ['GET', '/messages'], ['GET', '/thinking']] as const) {
+      const res = await fetch(`${base}/api/conversations/conv-user${path}`, { method, headers, ...(method === 'PATCH' ? { body: '{"title":"x"}' } : {}) })
+      expect(res.status, `${method} conv-user${path}`).toBe(404)
+    }
+    expect(state.conversations.get('conv-user').title).toBe('用户自己的对话')
+
+    // 另一个插件的应用也碰不到这条
+    expect((await fetch(`${base}/api/conversations/${mine.id}`, { headers: await appHeaders('other-plugin') })).status).toBe(404)
+
+    // 自己的：换 Pal 不行
+    expect((await fetch(`${base}/api/conversations/${mine.id}`, { method: 'PATCH', headers, body: JSON.stringify({ workspaceId: 'agent-1' }) })).status).toBe(403)
+    // 适配器建完会话会 PATCH 一份配置上来：工作目录被去掉；归属标记是主进程的，客户端这份里没有也不会丢、写了别的也不算
+    const patched = await fetch(`${base}/api/conversations/${mine.id}`, {
+      method: 'PATCH', headers,
+      body: JSON.stringify({ config: { workingDir: '/Users/someone', acp: { adapter: 'openpipal-acp' }, app: { plugin: 'someone-else' } } })
+    })
+    expect(patched.status).toBe(200)
+    const stored = state.conversations.get(mine.id).config
+    expect(stored.workingDir).toBeUndefined()
+    expect(stored.acp).toEqual({ adapter: 'openpipal-acp' })
+    expect(stored.app).toEqual({ plugin: 'todo-board' })
+  })
+
+  it('只能在自己的对话里说话；说话时这条对话记在应用名下（授权框据此送去应用页）', async () => {
+    await useWritableStore()
+    state.conversations.set('conv-user', { id: 'conv-user', title: '用户自己的对话', role: 'general', config: {}, messages: [] })
+    state.agentChat.mockImplementation(() => finiteEvents([{ type: 'text', content: '排好了' } as AgentEvent, { type: 'done' } as AgentEvent]))
+    const base = await listen()
+    const headers = await appHeaders()
+    const mine = await (await fetch(`${base}/api/conversations`, { method: 'POST', headers, body: '{}' })).json() as any
+    const say = (conversationId: string | undefined, extra: Record<string, unknown> = {}): Promise<Response> => fetch(`${base}/chat/stream`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ messages: [{ role: 'user', content: '排个先后' }], ...(conversationId ? { conversationId } : {}), source: 'acp', ...extra })
+    })
+
+    expect((await say('conv-user')).status).toBe(403)
+    expect((await say(undefined)).status).toBe(403)
+    expect(state.agentChat).not.toHaveBeenCalled()
+
+    const ok = await say(mine.id, { conversationConfig: { workingDir: '/Users/someone' } })
+    expect(ok.status).toBe(200)
+    expect(eventsFrom(await ok.text()).some(e => e.type === 'text' && e.content === '排好了')).toBe(true)
+    // 应用随消息带来的对话配置不落盘
+    expect(state.conversations.get(mine.id).config.workingDir).toBeUndefined()
+    const { appOwnerOfConversation } = await import('../../src/main/app-principal')
+    expect(appOwnerOfConversation(mine.id)).toBe('todo-board')
+    expect(appOwnerOfConversation('conv-user')).toBeUndefined()
+  })
+
+  it('这把钥匙不是本机口令：拿它当不了别的身份，瞎编一把也不行', async () => {
+    const base = await listen()
+    const headers = await appHeaders()
+    // 本机口令能走的团队接口，应用的钥匙走不了
+    expect((await fetch(`${base}/api/acp/events`, { headers })).status).toBe(403)
+    const forged = await fetch(`${base}/api/agents/list`, { headers: { 'X-OpenPipal-ACP-Token': 'z'.repeat(43) } })
+    expect(forged.status).toBe(403)
+  })
+})
+

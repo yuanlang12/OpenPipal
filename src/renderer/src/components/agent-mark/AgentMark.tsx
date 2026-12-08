@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useRef } from 'react'
 import { ACCESSORY_BY_ID, accentFor, hueVar, type AccessoryId, type MarkHue } from './accessories'
-import { sample, staticFrame, type MarkClock, type MarkFrame, type MarkState } from './engine'
+import { nextMotionAt, sample, staticFrame, type MarkClock, type MarkFrame, type MarkState } from './engine'
 import { eyePath, eyeTransform, r2, type MarkShape } from './geometry'
 import type { ExpressionId } from './expressions'
 import { RINGS, ringPaths } from './rings'
@@ -15,6 +15,9 @@ import { now, prefersReducedMotion, subscribe } from './driver'
  *
  * `animated=false` 时不订阅 rAF，直接画一帧 —— 列表里的后台 Agent 走这条路。
  */
+
+/** 这个尺寸以上待机时才呼吸；以下只眨眼（±1.4% 的呼吸在 40px 上是半个像素，再小就看不出来了） */
+const BREATHE_MIN_SIZE = 40
 
 export interface AgentMarkProps {
   state?: MarkState
@@ -52,18 +55,23 @@ export const AgentMark = memo(function AgentMark({
   })
   const lastBody = useRef<string | null>(null)
   const color = hueVar(accent ?? accentFor(hue))
+  // 状态一变就叫醒动画（它可能正停在两次眨眼之间，见下面的 tick）
+  const wake = useRef<(() => void) | null>(null)
 
   // 切状态 = 记一次 since，morph 由 sample 按时间算，组件不持有中间态
   useEffect(() => {
     const c = clock.current
     c.shape = shape
+    // 小头像待机不呼吸、只眨眼（看不出来的动作不值得每帧重画，见 MarkClock.calm）
+    c.calm = size < BREATHE_MIN_SIZE
     if (c.state === state && c.expression === expression) return
     c.prevState = c.state
     c.prevExpression = c.expression ?? null
     c.state = state
     c.expression = expression
     c.since = now()
-  }, [state, expression, shape])
+    wake.current?.()
+  }, [state, expression, shape, size])
 
   useEffect(() => {
     const draw = (f: MarkFrame): void => {
@@ -120,19 +128,40 @@ export const AgentMark = memo(function AgentMark({
     }
 
     let unsubscribe: (() => void) | null = null
-    const tick = (t: number): void => draw(sample(t, clock.current))
-    const attach = (): void => { if (!unsubscribe) unsubscribe = subscribe(tick) }
-    const detach = (): void => { unsubscribe?.(); unsubscribe = null }
+    let alarm: ReturnType<typeof setTimeout> | null = null
+    let inView = true
+    const detach = (): void => {
+      unsubscribe?.(); unsubscribe = null
+      if (alarm) { clearTimeout(alarm); alarm = null }
+    }
+    const attach = (): void => {
+      if (alarm) { clearTimeout(alarm); alarm = null }
+      if (!unsubscribe && inView) unsubscribe = subscribe(tick)
+    }
+    // 每帧画一次；画完问一句「下次什么时候才动」——不是马上，就退订每帧回调、定个闹钟到点再订。
+    // 待机的小头像因此只在眨眼的 0.17 秒里占着帧回调，其余五秒多页面是真的静止的。
+    function tick(t: number): void {
+      draw(sample(t, clock.current))
+      const next = nextMotionAt(t, clock.current)
+      if (next <= t) return
+      unsubscribe?.(); unsubscribe = null
+      if (next !== Infinity) alarm = setTimeout(attach, Math.max(0, (next - t) * 1000))
+    }
+    wake.current = attach
 
     // 滚出视口就退订：长会话列表里这是最省的一刀
     const el = svgRef.current
     let observer: IntersectionObserver | null = null
     if (el && typeof IntersectionObserver !== 'undefined') {
-      observer = new IntersectionObserver(([entry]) => (entry.isIntersecting ? attach() : detach()))
+      observer = new IntersectionObserver(([entry]) => {
+        inView = entry.isIntersecting
+        if (inView) attach()
+        else detach()
+      })
       observer.observe(el)
     } else attach()
 
-    return () => { observer?.disconnect(); detach() }
+    return () => { wake.current = null; observer?.disconnect(); detach() }
   }, [animated, expression, color, shape])
 
   // ref 回调按 key 只建一次：每次 render 新建闭包会让 React 先 null 再重挂每个 ref——

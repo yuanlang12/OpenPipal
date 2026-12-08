@@ -45,7 +45,8 @@ async function setupFreshPage(page: Page) {
   // 清主题 storage,确保从默认开始
   await page.evaluate(() => localStorage.removeItem('openpipal-theme-v3'))
   await page.reload()
-  await page.waitForTimeout(500) // 给 initThemeOnLoad + React mount 时间
+  // 等启动脚本跑过：bootstrap.tsx 先给 <html> 挂平台类名、紧接着同步应用主题。不靠固定睡 500ms——并行跑时机器忙，500ms 会不够
+  await page.waitForFunction(() => /(^|\s)platform-/.test(document.documentElement.className))
 }
 
 const BLUE_THEME_STRING = 'openpipal-theme-v1:' + JSON.stringify({
@@ -89,7 +90,8 @@ test('localStorage 注入主题字符串 + reload → applyTheme 端到端', asy
   // 写入蓝色主题字符串到 localStorage,然后 reload
   await page.evaluate((str) => localStorage.setItem('openpipal-theme-v3', str), BLUE_THEME_STRING)
   await page.reload()
-  await page.waitForTimeout(500) // initThemeOnLoad 跑完
+  // 等启动脚本跑过：bootstrap.tsx 先给 <html> 挂平台类名、紧接着同步应用主题。不靠固定睡 500ms——并行跑时机器忙，500ms 会不够
+  await page.waitForFunction(() => /(^|\s)platform-/.test(document.documentElement.className))
 
   // 验证 :root 已经应用蓝色主题
   const result = await page.evaluate(() => {
@@ -113,7 +115,8 @@ test('无效主题字符串注入 localStorage → fallback 到默认主题', as
   // 注入垃圾字符串
   await page.evaluate(() => localStorage.setItem('openpipal-theme-v3', 'not-a-valid-theme'))
   await page.reload()
-  await page.waitForTimeout(500)
+  // 等启动脚本跑过：bootstrap.tsx 先给 <html> 挂平台类名、紧接着同步应用主题。不靠固定睡 500ms——并行跑时机器忙，500ms 会不够
+  await page.waitForFunction(() => /(^|\s)platform-/.test(document.documentElement.className))
 
   // parseThemeString 应该 return null,themeStore 应该 fallback 到 DEFAULT_THEME
   const accent = await page.evaluate(() =>
@@ -135,7 +138,8 @@ test('部分字段缺失的主题字符串 → 校验失败,fallback 默认', as
   })
   await page.evaluate((s) => localStorage.setItem('openpipal-theme-v3', s), broken)
   await page.reload()
-  await page.waitForTimeout(500)
+  // 等启动脚本跑过：bootstrap.tsx 先给 <html> 挂平台类名、紧接着同步应用主题。不靠固定睡 500ms——并行跑时机器忙，500ms 会不够
+  await page.waitForFunction(() => /(^|\s)platform-/.test(document.documentElement.className))
 
   const accent = await page.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--sw-accent').trim().toUpperCase()
@@ -157,7 +161,8 @@ test('对比度差异:不同 contrast 的主题派生出不同的 surface-400', 
   await page.goto('/')
   await page.evaluate((s) => localStorage.setItem('openpipal-theme-v3', s), low)
   await page.reload()
-  await page.waitForTimeout(500)
+  // 等启动脚本跑过：bootstrap.tsx 先给 <html> 挂平台类名、紧接着同步应用主题。不靠固定睡 500ms——并行跑时机器忙，500ms 会不够
+  await page.waitForFunction(() => /(^|\s)platform-/.test(document.documentElement.className))
   const at10 = await page.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--sw-surface-400-rgb').trim().replace(/\s+/g, ' ')
   )
@@ -171,7 +176,8 @@ test('对比度差异:不同 contrast 的主题派生出不同的 surface-400', 
   })
   await page.evaluate((s) => localStorage.setItem('openpipal-theme-v3', s), high)
   await page.reload()
-  await page.waitForTimeout(500)
+  // 等启动脚本跑过：bootstrap.tsx 先给 <html> 挂平台类名、紧接着同步应用主题。不靠固定睡 500ms——并行跑时机器忙，500ms 会不够
+  await page.waitForFunction(() => /(^|\s)platform-/.test(document.documentElement.className))
   const at90 = await page.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--sw-surface-400-rgb').trim().replace(/\s+/g, ' ')
   )

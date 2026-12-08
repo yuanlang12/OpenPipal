@@ -29,6 +29,7 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
 
     connect = vi.fn(async () => undefined)
     listTools = vi.fn(() => sdk.listTools(this.clientName))
+    getServerVersion = vi.fn(() => undefined)
     readResource = vi.fn((request) => sdk.readResource(this.clientName, request))
     callTool = vi.fn((...args) => {
       sdk.callServers.push(this.clientName)
@@ -86,6 +87,41 @@ describe('MCP manager AbortSignal forwarding', () => {
     await shutdownMcp()
   })
 
+  it('hands image blocks to the caller and keeps them out of the returned text', async () => {
+    sdk.callTool.mockResolvedValue({
+      content: [
+        { type: 'text', text: '{"ok":true}' },
+        { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+        { type: 'image', mimeType: 'image/jpeg', data: 'BBBB' }
+      ]
+    })
+    const images: Array<{ mimeType: string; data: string }> = []
+
+    await expect(callMcpTool('remote_write', {}, 'abort-session', undefined, {}, images)).resolves.toBe('{"ok":true}')
+    expect(images).toEqual([
+      { mimeType: 'image/png', data: 'AAAA' },
+      { mimeType: 'image/jpeg', data: 'BBBB' }
+    ])
+  })
+
+  it('returns an empty string instead of a base64 dump when a tool answers with images only', async () => {
+    sdk.callTool.mockResolvedValue({ content: [{ type: 'image', mimeType: 'image/png', data: 'AAAA' }] })
+    const images: Array<{ mimeType: string; data: string }> = []
+
+    await expect(callMcpTool('remote_write', {}, 'abort-session', undefined, {}, images)).resolves.toBe('')
+    expect(images).toHaveLength(1)
+  })
+
+  it('leaves the returned text untouched when the caller does not collect images', async () => {
+    const content = [{ type: 'image', mimeType: 'image/png', data: 'AAAA' }]
+    sdk.callTool.mockResolvedValue({ content })
+    await expect(callMcpTool('remote_write', {}, 'abort-session')).resolves.toBe(JSON.stringify(content))
+
+    // 没有图片的结果，传不传出参都和原来一个字节不差
+    sdk.callTool.mockResolvedValue({ content: [] })
+    await expect(callMcpTool('remote_write', {}, 'abort-session', undefined, {}, [])).resolves.toBe('[]')
+  })
+
   it('rejects a pre-aborted request without calling the SDK', async () => {
     const controller = new AbortController()
     controller.abort(new DOMException('already stopped', 'AbortError'))
@@ -127,7 +163,8 @@ describe('MCP manager AbortSignal forwarding', () => {
     expect(sdk.callTool).toHaveBeenCalledWith(
       { name: 'remote_write', arguments: { value: 'x' } },
       undefined,
-      { signal: controller.signal }
+      // 停止信号照旧传到 SDK；另外要了进度（长活靠它续时）
+      expect.objectContaining({ signal: controller.signal, resetTimeoutOnProgress: true })
     )
   })
 
@@ -148,7 +185,7 @@ describe('MCP manager AbortSignal forwarding', () => {
       structuredContent: { id: 'result-1' }
     })
 
-    expect(sdk.callTool.mock.calls[0][2]).toEqual({ signal: controller.signal })
+    expect(sdk.callTool.mock.calls[0][2]).toMatchObject({ signal: controller.signal, resetTimeoutOnProgress: true })
   })
 
   it('re-applies the workspace server scope to search, describe, UI, and calls', async () => {

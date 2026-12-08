@@ -6,6 +6,10 @@
  *   plugin.json   必填 manifest($schema + name 必填,其余可选)
  *   skills/       直接子目录含 SKILL.md 即技能(喂给 skill-manager 的 loadSkills 管道)
  *   mcp.json      MCP server 配置(映射进 mcp-manager,server 名加 `<plugin>:` 前缀)
+ *   hooks/        规则(这个 App 自己认的组件)
+ *   agents/       插件自带的 Pal:`agents/<名字>.md`,开头几行写 name / description,正文是人设。
+ *                 规范 v1 只定了技能和 MCP 服务;这个写法借的是 Claude Code 插件的 agents/,不另造格式。
+ *                 带界面的应用用它声明「应用自己的 Pal」(plugin-pals.ts 把它落成一个 Pal)
  *
  * 分层:manifest 校验/路径不出根/密钥禁嵌 属第一层永久机制(安全与数据治理)。
  * 失败边界遵循规范:manifest 无效→整包拒绝;mcp.json 无效→仅禁用该包 MCP,技能照常;
@@ -20,6 +24,37 @@ import { mainError, tMain, type MainErrorPayload } from './main-i18n'
 import { dataPath } from './data-root'
 
 export const PLUGIN_SCHEMA_URL = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
+
+/**
+ * Pal 做的应用装进来时，宿主在已装目录里放的记号文件（built-apps.ts 写、这里读）。文件在 = 这个插件是 Pal 做的：
+ * 后端关在沙箱里跑、用自带的运行时、包里的 hooks/ 不算数。已装目录对模型只读，所以模型去不掉它。
+ */
+export const BUILT_APP_MARKER = '.built-by-pal.json'
+
+export interface BuiltAppMarker {
+  /** 装的时候它在 Pal 工作目录里的位置：同一个文件夹再装就是更新 */
+  source: string
+  /** 装的时候那个文件夹的内容指纹：之后对不上就是 Pal 又改过 */
+  fingerprint: string
+  installedAt: number
+}
+
+/** 这个插件是不是 Pal 做的应用（已装目录里有记号文件） */
+export function isBuiltAppPlugin(pluginName: string): boolean {
+  return existsSync(join(getPluginsRootDir(), pluginName, BUILT_APP_MARKER))
+}
+
+export function readBuiltAppMarker(pluginDir: string): BuiltAppMarker | null {
+  try {
+    const parsed = JSON.parse(readFileSync(join(pluginDir, BUILT_APP_MARKER), 'utf-8'))
+    return parsed && typeof parsed.source === 'string' && typeof parsed.fingerprint === 'string'
+      ? { source: parsed.source, fingerprint: parsed.fingerprint, installedAt: Number(parsed.installedAt) || 0 }
+      : null
+  } catch {
+    // 记号文件在但读不出来：仍然按 Pal 做的算（宁可多关一个，也不放一个出去）
+    return existsSync(join(pluginDir, BUILT_APP_MARKER)) ? { source: '', fingerprint: '', installedAt: 0 } : null
+  }
+}
 export const MCP_SCHEMA_URL = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
 
 // ---- 类型 ----
@@ -47,6 +82,8 @@ export interface PluginInfo {
   mcpServerNames: string[]
   /** hooks/ 下的规则文件名(去后缀);能不能加载成功是 hook-registry 的事,这里只管发现 */
   hookNames: string[]
+  /** agents/ 下的 Pal 文件名(去后缀) */
+  agentNames: string[]
   /** 非致命问题(未知字段、被跳过的 server 等),UI 提示用 */
   warnings: string[]
   /** manifest 级致命错误 → 整个插件被拒,组件一律不加载 */
@@ -206,7 +243,7 @@ interface McpParseResult {
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
-function parsePluginMcp(raw: string, pluginRoot: string, pluginName: string): McpParseResult {
+export function parsePluginMcp(raw: string, pluginRoot: string, pluginName: string): McpParseResult {
   const warnings: string[] = []
   let json: Record<string, unknown>
   try {
@@ -308,6 +345,35 @@ export interface ScannedPlugin {
   hookFiles: string[]
   /** 被单独关掉的规则:同目录下 `<name>.ts.off`(文件式开关,改名即关、改回即开) */
   disabledHookFiles: string[]
+  /** agents/ 直接子文件 `<名字>.md` 的绝对路径(已校验留在插件根内) */
+  agentFiles: string[]
+}
+
+/** Pal 文件名(去掉 .md):小写字母数字和连字符,拼进 Pal 的目录名 */
+const AGENT_FILE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/
+
+/** agents/ 只扫直接子文件 `<名字>.md`;名字不合规、软链逃出根目录的跳过并告警 */
+function scanAgentsDir(agentsDir: string, pluginRoot: string, warnings: string[]): string[] {
+  let entries: import('fs').Dirent[]
+  try {
+    entries = readdirSync(agentsDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const files: string[] = []
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || !entry.name.endsWith('.md')) continue
+    const full = join(agentsDir, entry.name)
+    let isFile: boolean
+    try { isFile = statSync(full).isFile() } catch { continue }
+    if (!isFile) continue
+    if (!AGENT_FILE_NAME.test(entry.name.slice(0, -3)) || !isWithinRoot(full, pluginRoot)) {
+      warnings.push(tMain('toolsHub.plugins.warnings.agentFileSkipped', { file: entry.name }))
+      continue
+    }
+    files.push(full)
+  }
+  return files.sort()
 }
 
 const HOOK_FILE_EXTENSIONS = new Set(['.ts', '.js', '.mjs', '.cjs'])
@@ -361,10 +427,11 @@ function listPluginSkillNames(skillsDir: string): string[] {
 /** 单个插件目录的完整发现流程(manifest 校验→skills 枚举→mcp.json 解析)。导出供单测以 fixture 目录直测。 */
 export function scanPluginDir(dir: string, dirName: string, disabled: Set<string>): ScannedPlugin {
   const rejected = (reason: string, warnings: string[] = []): ScannedPlugin => ({
-    info: { name: dirName, dir, enabled: false, skillNames: [], mcpServerNames: [], hookNames: [], warnings, invalid: reason },
+    info: { name: dirName, dir, enabled: false, skillNames: [], mcpServerNames: [], hookNames: [], agentNames: [], warnings, invalid: reason },
     mcpServers: [],
     hookFiles: [],
-    disabledHookFiles: []
+    disabledHookFiles: [],
+    agentFiles: []
   })
 
   const manifestPath = join(dir, 'plugin.json')
@@ -411,10 +478,11 @@ export function scanPluginDir(dir: string, dirName: string, disabled: Set<string
   }
 
   // hooks/(缺失 = 无规则组件,非错误;存在但逃出根 = 该组件无效)
+  // Pal 做的应用不认 hooks/：规则以应用权限在主进程里执行，不能跟着一个应用混进来（安装时本来就不拷，这里是第二道）
   let hookFiles: string[] = []
   let disabledHookFiles: string[] = []
   const hooksCandidate = join(dir, 'hooks')
-  if (existsSync(hooksCandidate) && statSync(hooksCandidate).isDirectory()) {
+  if (!existsSync(join(dir, BUILT_APP_MARKER)) && existsSync(hooksCandidate) && statSync(hooksCandidate).isDirectory()) {
     if (isWithinRoot(hooksCandidate, dir)) {
       const scannedHooks = scanHooksDir(hooksCandidate, dir, warnings)
       hookFiles = scannedHooks.active
@@ -423,6 +491,12 @@ export function scanPluginDir(dir: string, dirName: string, disabled: Set<string
       warnings.push(tMain('toolsHub.plugins.warnings.hooksEscapedRoot'))
     }
   }
+
+  // agents/(缺失 = 不带 Pal,非错误)
+  const agentsCandidate = join(dir, 'agents')
+  const agentFiles = existsSync(agentsCandidate) && statSync(agentsCandidate).isDirectory() && isWithinRoot(agentsCandidate, dir)
+    ? scanAgentsDir(agentsCandidate, dir, warnings)
+    : []
 
   return {
     info: {
@@ -435,12 +509,14 @@ export function scanPluginDir(dir: string, dirName: string, disabled: Set<string
       skillNames,
       mcpServerNames: mcpServers.map(s => s.serverName),
       hookNames: hookFiles.map(f => f.slice(f.lastIndexOf(sep) + 1).replace(/\.[^.]+$/, '')),
+      agentNames: agentFiles.map(f => f.slice(f.lastIndexOf(sep) + 1, -3)),
       warnings
     },
     skillsDir,
     mcpServers,
     hookFiles,
-    disabledHookFiles
+    disabledHookFiles,
+    agentFiles
   }
 }
 

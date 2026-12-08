@@ -2,6 +2,7 @@ import {
   Agent,
   type AgentMessage
 } from '@earendil-works/pi-agent-core'
+import { createActionReviewer, isActionReviewEnabled, readActionReviewNotes } from '../action-reviewer'
 import {
   contentText,
   type AssistantMessage,
@@ -14,6 +15,7 @@ import { resolveExecutionRoleName } from '../agent-overrides'
 import { formatModelStallNotice } from '../../shared/runtime-notice'
 import {
   adaptModelRequestPayload,
+  describeRequestThinking,
   buildModelFromConfig,
   resolveAuxThinkingLevel,
   resolveConversationModelConfig,
@@ -34,6 +36,7 @@ import {
   type ConversationGoal,
   type GoalCheckerLLM
 } from '../goal-checker'
+import { buildAcceptanceHint, teamAcceptanceGoal } from '../team-acceptance'
 import {
   compactHistoryForModel,
   getContextBudget,
@@ -81,6 +84,8 @@ import {
   resolveOpenPipalWorkingDirectory
 } from './openpipal-prompt-core'
 import { loadPiCoreSkillCatalog } from './pi-core-skills'
+import { warmCliCache } from '../cli-registry'
+import { openCloudExecutionTools } from './pi-core-execution-tools'
 import { buildContextUsageSegments, buildSegmentBaseline } from '../context-usage-stats'
 
 const MODEL_STALL_TIMEOUT_MS = resolveModelStallTimeoutMs(process.env.OPENPIPAL_STALL_TIMEOUT_MS)
@@ -170,11 +175,31 @@ function splitUserMessage(message: AgentMessage | undefined): PromptInput | unde
   }
 }
 
-function extractRecentForCheck(messages: AgentMessage[]): Array<{ role: string; content: string }> {
-  return messages
-    .filter((message: any) => message.role !== 'system')
-    .map((message: any) => ({
-      role: String(message.role),
+/** 团队验收卡关时，这一轮子代理（验收帮手）交回的报告和最后那条回复各给判定器多少字（其余消息照 compactTranscript 的默认） */
+const ACCEPTANCE_EVIDENCE_CHARS = 4000
+
+/**
+ * 交给判定器的对话记录。工具结果标上是哪个工具的——判定器得分得清"验收帮手交回的报告"和"做的人自己说的"。
+ * evidenceFrom：团队验收卡关时传这一轮第一条消息的下标。这一轮的子代理结果（subagent）和最后那条回复
+ * 给足 4000 字、不受条数窗口限制：验收的逐条报告常有两三千字，截在 800 字判定器只看得到前两条，
+ * 就会以"没证据"打回（2026-11-13 评测：团队 6/6 趟至少被打回一次，其中 4 趟打回后成品没改、只是重验）。
+ * /goal 不传，照旧。
+ */
+function extractRecentForCheck(messages: AgentMessage[], evidenceFrom?: number): Array<{ role: string; content: string; maxChars?: number }> {
+  let lastReply = -1
+  if (evidenceFrom !== undefined) {
+    for (let index = messages.length - 1; index >= evidenceFrom && lastReply < 0; index--) {
+      const message = messages[index]
+      if (message.role === 'assistant' && assistantText(message).trim()) lastReply = index
+    }
+  }
+  return messages.flatMap((message: any, index) => {
+    if (message.role === 'system') return []
+    const isToolResult = message.role === 'toolResult' && typeof message.toolName === 'string'
+    const evidence = evidenceFrom !== undefined && index >= evidenceFrom
+      && (index === lastReply || (isToolResult && message.toolName === 'subagent'))
+    return [{
+      role: isToolResult ? `toolResult:${message.toolName}` : String(message.role),
       content: typeof message.content === 'string'
         ? message.content
         : Array.isArray(message.content)
@@ -182,8 +207,33 @@ function extractRecentForCheck(messages: AgentMessage[]): Array<{ role: string; 
               .filter((block: any) => block?.type === 'text' && typeof block.text === 'string')
               .map((block: any) => block.text)
               .join('\n') || '[non-text content]'
-          : ''
-    }))
+          : '',
+      ...(evidence ? { maxChars: ACCEPTANCE_EVIDENCE_CHARS } : {})
+    }]
+  })
+}
+
+/**
+ * 项目验收卡关要知道的几件事：这条对话什么时候开始的（认出之前的活留下的完成标准）、是不是一条任务（完成标准和成品只认它自己的文件夹）、
+ * 是不是项目的主对话（成品只认不在任何任务文件夹里的）、主人的原话（任务存在记录里；主对话和老话题是这一轮开跑时记下的，
+ * 放进目标文本是因为判定器只看最近 20 条消息，一轮做得长，主人开头那句会掉出窗口）。
+ * 按需加载会话服务，普通对话走不到
+ */
+async function teamTopicOf(conversationId: string | undefined, teamId: string): Promise<{
+  startedAt?: number; folder?: string; taskFolders?: string[]; ownerWords?: string; repo?: { root: string; dir: string; branch: string; base: string }
+}> {
+  if (!conversationId) return {}
+  const { peekConversation } = await import('../conversation-service')
+  const { ownerWordsOf, taskFoldersOf } = await import('../team-threads')
+  const conversation = peekConversation(conversationId)
+  const thread = conversation?.config?.teamThread
+  return {
+    startedAt: conversation?.createdAt,
+    folder: thread?.folder,
+    repo: thread?.repo,
+    ...(conversation?.config?.teamMain ? { taskFolders: taskFoldersOf(teamId) } : {}),
+    ownerWords: ownerWordsOf(conversationId)
+  }
 }
 
 function findLastAssistantMessage(
@@ -210,7 +260,9 @@ function assistantText(message: { content?: unknown }): string {
 function createAgentGoalChecker(
   models: Models,
   model: Model<any>,
-  config: ModelConfig
+  config: ModelConfig,
+  /** 拿到判定器的原始回复（含用量）——记账用；出错的那次也给 */
+  onReply?: (reply: AssistantMessage) => void
 ): GoalCheckerLLM {
   return async ({ systemPrompt, userPrompt, signal }) => {
     const thinking = resolveAuxThinkingLevel(config, model)
@@ -232,6 +284,7 @@ function createAgentGoalChecker(
         )
       }
     )
+    onReply?.(result)
     if (result.stopReason === 'error' || result.stopReason === 'aborted') {
       throw new Error(result.errorMessage || `GoalChecker ${result.stopReason}`)
     }
@@ -387,6 +440,8 @@ async function* runPiCoreAgentChat(
   // stateless caller may not provide an overrides object, but prompt, skills,
   // product tools and security guards still have to share one role snapshot.
   const executionRoleName = resolveExecutionRoleName(overrides)
+  // 这一轮从什么时候开始：团队话题收尾时据此判断"这一轮有没有产出过东西"（见 team-acceptance.ts）
+  const chatStartedAt = Date.now()
   overrides = overrides
     ? { ...overrides, roleName: executionRoleName }
     : { systemPrompt: '', roleName: executionRoleName }
@@ -421,6 +476,9 @@ async function* runPiCoreAgentChat(
     modelConfig
   })
   const skillCatalog = await loadPiCoreSkillCatalog(preparedPrompt.skillContext)
+  // 提示词里要列已安装的命令行工具（render 时取）：名单没探测完就在这里等后台那次探测——
+  // 异步、不堵主线程；不等的话 render 会现做同步探测，把窗口冻住两秒。排在角色钉住之后、render 之前。
+  await warmCliCache()
   let systemPrompt = preparedPrompt.render(skillCatalog.promptSection)
   const modelSupportsThinking = modelConfig.supportsThinking ?? !!(model as any).reasoning
   const userWantsThinking = overrides?.thinkingEnabled !== false
@@ -432,12 +490,39 @@ async function* runPiCoreAgentChat(
   const thinkingLevel = modelSupportsThinking && userWantsThinking
     ? selectedLevel
     : resolveThinkingOffLevel(model)
+  // 云电脑开着：先把这条对话的云电脑开好（或叫醒），AI 的命令和文件落在上面；开不起来就让这一轮报错，
+  // 不悄悄退回本机。关着（或从没开过）这里一行都不走，工具与原来完全一样。
+  const cloud = overrides?.cloudComputer === true && overrides.conversationId
+    ? await openCloudExecutionTools({
+      conversationId: overrides.conversationId,
+      teamId: overrides.teamId,
+      workingDir: workspace.workingDir
+    })
+    : undefined
+  const cloudScope = cloud ? { cloudComputer: { staysLocal: cloud.staysLocal } } : {}
+  // 自动审核员（opt-in，见 action-reviewer.ts）：用这条会话自己的模型；只给它用户原话，
+  // runtime-context 快照与任务触发是系统拼的、里面有屏幕和环境内容，不算"用户说过的话"
+  const actionReview = isActionReviewEnabled()
+    ? createActionReviewer({
+      conversationId: overrides?.conversationId,
+      workingDir: workspace.workingDir,
+      userMessages: () => history
+        .filter((message) => message.role === 'user' && message.messageKind !== 'runtime-context' && message.messageKind !== 'task-trigger')
+        .map((message) => (typeof message.content === 'string' ? message.content : '')),
+      notes: readActionReviewNotes,
+      complete: async ({ systemPrompt, prompt, signal: reviewSignal }) => {
+        const { simpleComplete } = await import('../simple-completion')
+        return simpleComplete({ systemPrompt, prompt, maxTokens: 300, signal: reviewSignal, modelConfig })
+      }
+    })
+    : undefined
   const builtTools = buildPiCoreAgentTools({
     source,
     overrides,
     workingDir: workspace.workingDir,
     disabledTools: workspace.disabledTools,
-    mcpServers: workspace.mcpServers
+    mcpServers: workspace.mcpServers,
+    execution: cloud?.bundle
   })
   // 用户规则（插件 hooks/）：工具装配完才装——规则借的就是这一轮的工具；
   // 在预算估算之前跑 before_agent_start，改过的提示词按改过的算预算。
@@ -460,8 +545,10 @@ async function* runPiCoreAgentChat(
     authorization: {
       conversationId: overrides?.conversationId,
       onConfirmation: permissionHandler,
-      scope: { workspaceId: workspace.workspaceId, workingDir: workspace.workingDir, teamId: overrides?.teamId },
-      tier: overrides?.permissionTier
+      scope: { workspaceId: workspace.workspaceId, workingDir: workspace.workingDir, teamId: overrides?.teamId, ...cloudScope },
+      tier: overrides?.permissionTier,
+      review: actionReview,
+      onReviewBlock: (info) => eventQueue.push({ type: 'review_notice', ...info })
     },
     onCall: (log) => console.log(
       `[Hooks] conv=${conversationShort} 规则调工具 ${log.toolName}`
@@ -483,6 +570,8 @@ async function* runPiCoreAgentChat(
       systemPrompt
     })
   }
+  // 项目主对话：记下主人最近的原话，开任务时由代码存进任务记录（给验收帮手）。普通对话走不到
+  if (overrides?.teamId && overrides.conversationId) (await import('../team-threads')).noteOwnerWords(overrides.conversationId, history)
   // 用量卡分区：组装期估算一次，与 legacy 共用同一份分桶策略（context-usage-stats.ts）
   const segmentEstimate = buildSegmentBaseline({
     systemPrompt,
@@ -518,7 +607,10 @@ async function* runPiCoreAgentChat(
   }
   // Match legacy timing: snapshot volatile facts only after pre-compaction has
   // settled, then reuse the same snapshot for any transient Agent rebuild.
-  const runtimeContext = buildOpenPipalRuntimeContext(overrides?.conversationId)
+  const runtimeContext = buildOpenPipalRuntimeContext(overrides?.conversationId, {
+    cloudComputer: overrides?.cloudComputer,
+    status: cloud?.status
+  })
   let historyCompacted = historyForModel.length < history.length
   let trailMeasure = measureToolTrail(historyForModel)
   let activeBundle: AgentBundle | undefined
@@ -618,8 +710,10 @@ async function* runPiCoreAgentChat(
     const authorizer = new PiCoreToolAuthorizer({
       conversationId: overrides?.conversationId,
       onConfirmation: permissionHandler,
-      scope: { workspaceId: workspace.workspaceId, workingDir: workspace.workingDir, teamId: overrides?.teamId },
-      tier: overrides?.permissionTier
+      scope: { workspaceId: workspace.workspaceId, workingDir: workspace.workingDir, teamId: overrides?.teamId, ...cloudScope },
+      tier: overrides?.permissionTier,
+      review: actionReview,
+      onReviewBlock: (info) => eventQueue.push({ type: 'review_notice', ...info })
     })
     const cleanups: Array<() => void> = []
 
@@ -671,11 +765,14 @@ async function* runPiCoreAgentChat(
         } catch (error) {
           console.warn('[Payload] pi-core 观测失败:', safeErrorMessage(error))
         }
-        return adaptModelRequestPayload(
+        const adapted = adaptModelRequestPayload(
           payload,
           modelConfig,
           thinkingLevel === 'off' ? undefined : { reasoningEffort: thinkingLevel }
         )
+        // 思考档位对账：这一轮定的档位 + 请求体里实际带出去的字段（会话没指定时档位是 low）
+        console.log(`[Thinking] runtime=pi-core conv=${conversationShort} 档位=${thinkingLevel} 请求体: ${describeRequestThinking(adapted)}`)
+        return adapted
       },
       // 顺序：问答中断 → 用户规则 → 宿主安全员审最终参数（见 pi-core-tool-adapter.ts）
       beforeToolCall: composePiCoreBeforeToolCall({
@@ -729,7 +826,12 @@ async function* runPiCoreAgentChat(
           return notes.length > 0 ? notes.join('\n') : undefined
         }
       }),
-      shouldStopAfterTurn: () => interruptedByQuestion,
+      // An ask_user / questions card ends the run after this turn. Only normal
+      // responses: error and aborted turns end the run on their own.
+      finishTurn: (turn) => {
+        if (turn.message.stopReason === 'error' || turn.message.stopReason === 'aborted') return undefined
+        return interruptedByQuestion ? { action: 'end' } : undefined
+      },
       toolExecution: 'sequential',
       steeringMode: 'one-at-a-time',
       followUpMode: 'one-at-a-time'
@@ -1060,6 +1162,9 @@ async function* runPiCoreAgentChat(
     try {
       let bundle = await createBundle(convertHistoryToPiMessages(historyForModel, overrides?.conversationId))
       activeBundle = bundle
+      // 这一轮的消息从哪个下标起（之前是历史）：团队验收卡关据此只把这一轮的交接结果足量交给判定器。
+      // 空完成重试换 bundle 时历史前缀原样保留，只有溢出压缩换了历史才要重记
+      let turnStartIndex = bundle.agent.state.messages.length
 
       // 快照原文广播一次：渲染层据此落盘隐藏 runtime-context 消息，下轮回放字节一致
       if (runtimeContext) eventQueue.push({ type: 'runtime_context', text: runtimeContext })
@@ -1109,6 +1214,7 @@ async function* runPiCoreAgentChat(
           trailMeasure = measureToolTrail(compacted)
           bundle = await createBundle(convertHistoryToPiMessages(compacted, overrides?.conversationId))
           activeBundle = bundle
+          turnStartIndex = bundle.agent.state.messages.length
           if (!bundle.prompt) return
           reply = await runPrompt(bundle, withRuntimeContext(bundle.prompt))
           if (isEmptySuccessfulAssistantMessage(reply)) {
@@ -1134,7 +1240,22 @@ async function* runPiCoreAgentChat(
 
       if (reply.stopReason === 'error' || reply.stopReason === 'aborted' || watchdogTriggered) return
 
-      const goal: ConversationGoal | undefined = overrides?.goal ? { ...overrides.goal } : undefined
+      const userGoal: ConversationGoal | undefined = overrides?.goal ? { ...overrides.goal } : undefined
+      // 项目对话的交付卡关：主人没设 /goal（或已结束）时，这一轮自己动过文件、出了成品，就拿主人的原话（和可选的完成标准）当这一轮的目标。
+      // 只活在这一轮里：不发 goal_update（不进 /goal 的界面、不落盘）。主对话、任务、老话题都过；主对话直接改主人仓库里的代码不触发
+      // （只有任务的副本能比出"这一轮改过代码"，主对话那边和编码助手一样不卡），见 team-acceptance.ts
+      const teamTopic = userGoal?.status !== 'active' && overrides?.teamId ? await teamTopicOf(overrides.conversationId, overrides.teamId) : undefined
+      const codeChanged = teamTopic?.repo && overrides?.teamId
+        ? await (await import('../team-repo')).taskRepoChanged(overrides.teamId, teamTopic.repo, chatStartedAt)
+        : undefined
+      const acceptanceGoal = teamTopic && overrides?.teamId
+        ? teamAcceptanceGoal(overrides.teamId, {
+            startedAt: chatStartedAt, toolCalls: runToolCalls, topicStartedAt: teamTopic.startedAt,
+            folder: teamTopic.folder, taskFolders: teamTopic.taskFolders, codeChanged, ownerWords: teamTopic.ownerWords
+          })
+        : undefined
+      const goal: ConversationGoal | undefined = acceptanceGoal ?? userGoal
+      const pushGoalUpdate = (): void => { if (goal && !acceptanceGoal) eventQueue.push({ type: 'goal_update', goal: { ...goal } }) }
       while (!lifecycleSignal.aborted && !interruptedByQuestion && !watchdogTriggered) {
         await runningHandleController.settleDeliveries()
         const first = runningHandleController.shiftPending()
@@ -1146,24 +1267,43 @@ async function* runPiCoreAgentChat(
           continue
         }
         if (!goal || goal.status !== 'active') break
-        if (goal.turnsUsed >= goal.maxTurns || goal.consecutiveBlocks >= 3) {
+        if (goal.turnsUsed >= goal.maxTurns) {
           goal.status = 'exceeded'
-          eventQueue.push({ type: 'goal_update', goal: { ...goal } })
+          goal.endedAt = Date.now()
+          pushGoalUpdate()
           break
         }
 
+        // 这一段的话到此为止，先落成一条：①检查要花一次模型往返，这几秒界面上写的是「检查目标有没有达成…」，
+        //   而不是一段说完了的话上面挂着还在走的秒数；②没达成接着做时，下一段的第一句不会粘在它后面
+        //   （「报告写好了。还差网页版，现在补上。」成了一句话）
+        eventQueue.push({ type: 'text_flush' })
         let checkResult
+        let judgeReply: AssistantMessage | undefined
+        const judgeStartedAt = Date.now()
         try {
           checkResult = await checkGoal({
             goal,
-            recentMessages: extractRecentForCheck(bundle.agent.state.messages),
-            llm: createAgentGoalChecker(models, model, modelConfig),
+            recentMessages: extractRecentForCheck(bundle.agent.state.messages, acceptanceGoal ? turnStartIndex : undefined),
+            llm: createAgentGoalChecker(models, model, modelConfig, (reply) => { judgeReply = reply }),
             signal: lifecycleSignal
           })
         } catch (error) {
           console.error('[Goal] pi-core checker 异常:', safeErrorMessage(error))
           checkResult = { ok: true, reason: 'checker exception', fallback: true }
         }
+        // 判定器每调一次记一行：和对话调用同记成 call 行（今日用量、评测花费都算得上），附上结论、理由和用时
+        const judgeUsage = (judgeReply as AssistantMessage | undefined)?.usage
+        const judgePrompt = (judgeUsage?.input || 0) + (judgeUsage?.cacheRead || 0) + (judgeUsage?.cacheWrite || 0)
+        appendUsageRecord({
+          kind: 'call', purpose: 'judge', gate: acceptanceGoal ? 'acceptance' : 'goal', conv: conversationShort, model: modelConfig.model,
+          input: judgeUsage?.input || 0, cacheRead: judgeUsage?.cacheRead || 0, cacheWrite: judgeUsage?.cacheWrite || 0, output: judgeUsage?.output || 0,
+          prompt: judgePrompt, hit: judgePrompt > 0 ? Math.round(((judgeUsage?.cacheRead || 0) / judgePrompt) * 100) : 0,
+          cost: judgeUsage?.cost?.total || 0,
+          verdict: checkResult.fallback ? 'fallback' : checkResult.ok ? 'ok' : 'blocked',
+          reason: checkResult.reason,
+          durationMs: Date.now() - judgeStartedAt
+        })
         goal.lastCheck = {
           ok: checkResult.ok,
           reason: checkResult.reason,
@@ -1172,13 +1312,13 @@ async function* runPiCoreAgentChat(
         }
         if (checkResult.ok) {
           goal.status = 'done'
-          eventQueue.push({ type: 'goal_update', goal: { ...goal } })
+          goal.endedAt = Date.now()
+          pushGoalUpdate()
           break
         }
         goal.turnsUsed += 1
-        goal.consecutiveBlocks += 1
-        eventQueue.push({ type: 'goal_update', goal: { ...goal } })
-        const continuation = await runContinuation(bundle, { text: buildContinuationHint(goal, checkResult) })
+        pushGoalUpdate()
+        const continuation = await runContinuation(bundle, { text: acceptanceGoal ? buildAcceptanceHint(goal, checkResult) : buildContinuationHint(goal, checkResult) })
         bundle = continuation.bundle
         if (!continuation.ok) break
       }

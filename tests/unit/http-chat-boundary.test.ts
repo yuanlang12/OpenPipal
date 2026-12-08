@@ -40,8 +40,8 @@ describe('HTTP chat source and persistence boundary', () => {
     expect(authenticationIndex).toBeGreaterThan(-1)
     expect(authenticationIndex).toBeLessThan(source.indexOf("if (url === '/chat/stream'"))
     expect(authenticationIndex).toBeLessThan(source.indexOf("if (url === '/chat'"))
-    expect(streamRoute).toContain("principal === 'browser' ? 'extension' : 'acp'")
-    expect(nonStreamRoute).toContain("principal === 'browser' ? 'extension' : 'acp'")
+    expect(streamRoute).toContain("principal === 'remote' ? 'remote' : principal === 'browser' ? 'extension' : 'acp'")
+    expect(nonStreamRoute).toContain("principal === 'remote' ? 'remote' : principal === 'browser' ? 'extension' : 'acp'")
     expect(source).not.toMatch(/const source:\s*ChatSource\s*=\s*body\.source/)
     expect(streamRoute).toContain(
       'isDurableHttpTurn(conversationId) && isAutoMemoryEnabled()'

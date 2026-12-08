@@ -4,6 +4,7 @@
  * 保持 agentChat() 的 AsyncGenerator 签名不变，前端零改动。
  */
 
+import { warmCliCache } from './cli-registry'
 import { Agent } from '@earendil-works/pi-agent-core'
 import type { AgentEvent as PiAgentEvent, AgentMessage } from '@earendil-works/pi-agent-core'
 import { resolveExecutionRoleName } from './agent-overrides'
@@ -24,6 +25,7 @@ import {
   ensurePiApiKeyFor,
   withSessionStreamOptions,
   adaptModelRequestPayload,
+  describeRequestThinking,
   createModelPayloadAdapter,
   resolveAuxThinkingLevel,
   resolveThinkingOffLevel,
@@ -283,6 +285,8 @@ export async function* agentChat(
   // 不走 buildSystemPrompt 包装，为的是拿到技能段原文做分区估算——render 参数与包装逐字节一致。
   const preparedPrompt = prepareOpenPipalSystemPrompt(source, overrides, { stablePrefix: true, modelConfig: mc })
   const skillSection = buildSkillPromptSection(preparedPrompt.skillContext)
+  // 命令行工具名单在 render 时取：没探测完就先等后台那次探测（异步），不让 render 走同步探测冻住窗口
+  await warmCliCache()
   const systemPrompt = preparedPrompt.render(skillSection)
   // 用量卡分区：组装期估算一次（口径与分桶策略见 context-usage-stats.ts）
   const segmentEstimate = buildSegmentBaseline({ systemPrompt, skillSection, tools: allTools })
@@ -379,7 +383,10 @@ export async function* agentChat(
       } catch (err: any) {
         console.warn('[Payload] 观测失败:', err?.message)
       }
-      return adaptModelRequestPayload(params, mc, thinkingLevel === 'off' ? undefined : { reasoningEffort: thinkingLevel })
+      const adapted = adaptModelRequestPayload(params, mc, thinkingLevel === 'off' ? undefined : { reasoningEffort: thinkingLevel })
+      // 思考档位对账：这一轮定的档位 + 请求体里实际带出去的字段（会话没指定时档位是 low）
+      console.log(`[Thinking] conv=${convIdShort} 档位=${thinkingLevel} 请求体: ${describeRequestThinking(adapted)}`)
+      return adapted
     }
   })
 
@@ -477,7 +484,6 @@ export async function* agentChat(
   // 8. Goal loop —— 无 goal 时只跑一次(等同历史行为);有 goal 时按 GoalChecker 反复 continuation
   // 克隆 goal,避免改到调用方对象;最终状态通过 yield 'goal_update' 让上层落盘
   const goal: ConversationGoal | undefined = overrides?.goal ? { ...overrides.goal } : undefined
-  const MAX_CONSECUTIVE_BLOCKS = 3 // GoalChecker 连续判 false → 强停,防 evaluator 永远拒判
 
   // Usage 观测：本次 agentChat 内累计（跨 goal loop 多轮 LLM 调用）
   let usageCallSeq = 0
@@ -722,22 +728,17 @@ export async function* agentChat(
       if (signal?.aborted) break // 用户 ESC
       if (!goal || goal.status !== 'active') break // 无 goal / 已停止
 
-      // 安全闸 1: maxTurns
+      // 接着做满 maxTurns 次还没达成：先停（停下来的规矩只有这一条，与 pi-core-runtime 同口径）
       if (goal.turnsUsed >= goal.maxTurns) {
         goal.status = 'exceeded'
+        goal.endedAt = Date.now()
         console.log(`[Goal] maxTurns 达到 (${goal.turnsUsed}/${goal.maxTurns}),停止 continuation`)
         yield { type: 'goal_update', goal: { ...goal } }
         break
       }
 
-      // 安全闸 2: consecutiveBlocks(GoalChecker 连续拒判但 agent 没真正推进)
-      if (goal.consecutiveBlocks >= MAX_CONSECUTIVE_BLOCKS) {
-        goal.status = 'exceeded'
-        console.log(`[Goal] 连续 ${MAX_CONSECUTIVE_BLOCKS} 轮 GoalChecker 仍判 false,强停`)
-        yield { type: 'goal_update', goal: { ...goal } }
-        break
-      }
-
+      // 这一段的话到此为止，先落成一条（与 pi-core-runtime 同口径，理由写在那边）
+      yield { type: 'text_flush' }
       // 调 GoalChecker
       let checkResult
       try {
@@ -769,13 +770,13 @@ export async function* agentChat(
       // GoalChecker 失败按用户决策"放过":fallback=true 时 ok 也是 true,直接走完成路径
       if (checkResult.ok) {
         goal.status = 'done'
+        goal.endedAt = Date.now()
         yield { type: 'goal_update', goal: { ...goal } }
         break
       }
 
       // continuation:计数器 +1,append hint,下一轮 while
       goal.turnsUsed += 1
-      goal.consecutiveBlocks += 1
       yield { type: 'goal_update', goal: { ...goal } }
 
       currentMessage = {

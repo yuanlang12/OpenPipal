@@ -2,8 +2,9 @@ import { expect, test, type Page } from '@playwright/test'
 import { bootstrapChat } from './helpers'
 
 /**
- * 会话摘要与全局作品的边界：
- * - 当前会话右侧只能看本会话的交付物和用户输入；
+ * 侧边面板（一条标签栏）与全局作品的边界：
+ * - 面板空着时摆「+」那张菜单；成果 / 文件 / 浏览器 / 资料都从它（或 ⇧⌘ 快捷键）开成一页；
+ * - 成果页、资料页只看本会话的交付物和用户输入；
  * - 跨会话文件只在用户主动打开“作品”时加载。
  */
 const MOCK_API = `
@@ -54,6 +55,12 @@ window.api = {
   listAssetsTree: async () => { window.__mockCalls.push({ method: 'listAssetsTree' }); return {}; },
   readUploadAsset: async () => ({ base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WlPbQAAAABJRU5ErkJggg==', mime: 'image/png' }),
   listSources: async () => [], getRolePreflow: async () => null,
+  getDefaultWorkingDir: async () => ({ configured: null, effective: '/tmp/ux-work' }),
+  getDirTree: async (dir) => { window.__mockCalls.push({ method: 'getDirTree', args: [dir] }); return { tree: { name: 'ux-work', path: dir, kind: 'folder', children: [
+    { name: '草稿', path: dir + '/草稿', kind: 'folder', children: [] },
+    { name: '周报.md', path: dir + '/周报.md', kind: 'file', ext: 'md', size: 12 }
+  ] } }; },
+  watchWorkspaceStart: async () => ({ ok: true }), watchWorkspaceStop: async () => ({ ok: true }), onWorkspaceChanged: () => () => {},
   saveArtifact: async (_cid, artifact) => ({ ok: true, ref: { id: artifact.id, type: artifact.type, title: artifact.title, path: '' } })
 };
 `
@@ -63,7 +70,7 @@ test.use({ viewport: { width: 1200, height: 800 } })
 async function setupCurrentConversation(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await bootstrapChat(page, {
     role: 'general',
     messages: [{
@@ -73,6 +80,14 @@ async function setupCurrentConversation(page: Page): Promise<void> {
       timestamp: 1_710_000_200_000,
       fileAttachments: [{ fileName: '学生作业.pdf', fileType: 'pdf', sizeBytes: 42, path: '/tmp/student-homework.pdf' }],
       imagePaths: ['uploads/pasted-homework.png']
+    }, {
+      id: 'tool-artifact',
+      role: 'tool',
+      content: '',
+      toolName: 'create_artifact',
+      toolArgs: '{}',
+      timestamp: 1_710_000_300_000,
+      artifactRef: { id: 'current-artifact', type: 'html', title: '当前会话作品' }
     }]
   })
 
@@ -84,19 +99,28 @@ async function setupCurrentConversation(page: Page): Promise<void> {
     })
     const workspace = (window as any).__workspaceStore.getState()
     workspace.setCurrentConversationId('current-conversation')
-    workspace.setSectionCollapsed('outputs', false)
-    workspace.setSectionCollapsed('sources', false)
-    workspace.setOpen(true)
-    workspace.focusSummary()
+    workspace.clearAllTabs()
   })
 }
 
-test('右侧摘要只展示当前会话的输出和用户来源，跨会话历史仅在作品中出现', async ({ page }) => {
+test('侧边面板空着时摆菜单，开成果 / 资料只看当前会话，跨会话历史仅在作品中出现', async ({ page }) => {
   await setupCurrentConversation(page)
 
-  await expect(page.getByText('输出', { exact: true })).toBeVisible()
-  await expect(page.getByText('来源', { exact: true })).toBeVisible()
-  await expect(page.getByText('当前会话作品', { exact: true })).toBeVisible()
+  // 标题栏只剩一个面板开关（以前旁边还有一个文件面板开关）
+  await page.getByTestId('titlebar-panel-toggle').click()
+  const empty = page.getByTestId('workspace-launch-empty')
+  await expect(empty).toBeVisible()
+  await expect(empty.getByRole('menuitem')).toHaveText([/成果/, /文件/, /浏览器/, /资料/])
+  await expect(page.getByTestId('files-panel')).toHaveCount(0)
+
+  await empty.getByTestId('workspace-launch-outputs').click()
+  const outputs = page.getByTestId('workspace-outputs')
+  await expect(outputs.getByText('当前会话作品', { exact: true })).toBeVisible()
+
+  await page.getByTestId('workspace-add-btn').click()
+  await page.getByTestId('workspace-launch-menu').getByTestId('workspace-launch-sources').click()
+  await expect(page.getByTestId('workspace-launch-menu')).toHaveCount(0)
+  await expect(page.getByTestId('workspace-tab')).toHaveText([/成果/, /资料/])
   await expect(page.getByRole('button', { name: '学生作业.pdf', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '图片 1', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '资产', exact: true })).toHaveCount(0)
@@ -112,4 +136,24 @@ test('右侧摘要只展示当前会话的输出和用户来源，跨会话历�
   await page.getByTestId('output-center-search').fill('Agent-in QE')
   await expect(page.getByText('Agent-in QE 季度汇报 PPT.pptx', { exact: true })).toBeVisible()
   await expect(page.getByText('旧报告', { exact: true })).toHaveCount(0)
+})
+
+test('文件 / 浏览器从快捷键开成一页，同一样只开一页，全关后回到菜单', async ({ page }) => {
+  await setupCurrentConversation(page)
+
+  // ⇧⌘F：面板没开也会打开，文件页列的是这条对话的工作目录
+  await page.keyboard.press('Meta+Shift+KeyF')
+  const files = page.getByTestId('workspace-files')
+  await expect(files.getByText('周报.md', { exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as any).__mockCalls.find((call: any) => call.method === 'getDirTree')?.args[0])).toBe('/tmp/ux-work')
+
+  // 再按一次不会多开一页；⇧⌘B 开一页空白浏览器，地址栏等你输
+  await page.keyboard.press('Meta+Shift+KeyF')
+  await page.keyboard.press('Meta+Shift+KeyB')
+  await expect(page.getByTestId('workspace-tab')).toHaveText([/文件/, /浏览器/])
+  await expect(page.getByTestId('workspace-browser-blank')).toBeVisible()
+  await expect(page.getByTestId('workspace-browser-address')).toBeFocused()
+
+  for (let i = 0; i < 2; i += 1) await page.getByTestId('workspace-tab-close').first().click()
+  await expect(page.getByTestId('workspace-launch-empty')).toBeVisible()
 })

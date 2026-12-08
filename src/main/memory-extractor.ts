@@ -24,6 +24,7 @@ import {
   readMemoryFile,
   ensureMemoryDir,
   fixMemoryFrontmatterDate,
+  updateMemoryIndex,
   type MemoryHeader
 } from './memory-store'
 import { existsSync } from 'fs'
@@ -112,7 +113,8 @@ export function initMemoryExtractor(): void {
   // 每会话独立游标:避免文字/语音/切换会话之间互相错位(单一全局游标会让新会话 length-staleCursor<0 → 永远跳过)
   const lastProcessedByConv = new Map<string, number>()
   let inProgress = false
-  let pendingContext: { ctx: ExtractionContext; onComplete?: OnCompleteCallback } | undefined
+  // 运行期间别的会话来的提取请求按会话各留最新一份：只留一个槽的话，A 在跑时 B、C 先后结束，B 的那次就被 C 顶掉了
+  const pendingByConv = new Map<string, { ctx: ExtractionContext; onComplete?: OnCompleteCallback }>()
 
   async function runExtraction(
     ctx: ExtractionContext,
@@ -120,7 +122,9 @@ export function initMemoryExtractor(): void {
   ): Promise<void> {
     const { history, conversationId, roleName } = ctx
     const cursorKey = conversationId || '__global__'
-    const lastProcessedIndex = lastProcessedByConv.get(cursorKey) || 0
+    // 编辑重发会让历史变短：游标还停在旧长度的话，要等历史重新长过它才会再提取
+    const recorded = lastProcessedByConv.get(cursorKey) || 0
+    const lastProcessedIndex = recorded > history.length ? 0 : recorded
 
     // 门控：最少 2 条新消息
     const newMessageCount = history.length - lastProcessedIndex
@@ -168,6 +172,11 @@ export function initMemoryExtractor(): void {
         ...diffChangedMemories(beforeConv, afterConv, 'conversation', startTime)
       ]
 
+      // 索引由代码按文件重建，不指望模型最后一步记得改 MEMORY.md：系统提示词注入的是索引，
+      // 模型漏改一次，这条记忆就存了、也提示"已记住"了，却永远不会被后面的对话看到。
+      updateMemoryIndex(globalDir)
+      if (convDir) updateMemoryIndex(convDir)
+
       const durationMs = Date.now() - startTime
       if (saved.length > 0) {
         console.log(
@@ -183,8 +192,9 @@ export function initMemoryExtractor(): void {
       inProgress = false
 
       // 尾随执行：处理运行期间暂存的上下文
-      const trailing = pendingContext
-      pendingContext = undefined
+      const nextKey = pendingByConv.keys().next().value as string | undefined
+      const trailing = nextKey === undefined ? undefined : pendingByConv.get(nextKey)
+      if (nextKey !== undefined) pendingByConv.delete(nextKey)
       if (trailing) {
         console.log('[Memory Extractor] 执行尾随提取')
         await runExtraction(trailing.ctx, trailing.onComplete)
@@ -196,7 +206,7 @@ export function initMemoryExtractor(): void {
   extractor = async (ctx, onComplete) => {
     if (inProgress) {
       // 暂存最新上下文，等当前提取完成后尾随执行
-      pendingContext = { ctx, onComplete }
+      pendingByConv.set(ctx.conversationId || '__global__', { ctx, onComplete })
       return
     }
 

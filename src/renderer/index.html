@@ -4,8 +4,49 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>OpenPipal</title>
+    <script>
+      // 首帧之前要定下来的三件事，等不到那几兆脚本加载完：
+      //   1. 深浅色与上次的主题变量（否则首帧是默认浅色，脚本跑起来再跳成用户的配色）
+      //   2. 平台类名（Windows 的方角壳）
+      //   3. 摆不摆启动外壳、摆哪种——桌面主窗口带侧栏；插件页 / 远程页没有侧栏；演示小窗不摆
+      // 主题变量是 lib/theme.ts 的 applyTheme 每次应用完存下的一份原样快照，这里照抄回去，不重算。
+      (function () {
+        var root = document.documentElement
+        try {
+          var saved = localStorage.getItem('openpipal-boot-style')
+          if (saved) root.style.cssText = saved
+          var pref = localStorage.getItem('openpipal-theme') || 'system'
+          var dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          if (dark) root.classList.add('dark')
+        } catch (e) { /* 读不到就用默认主题 */ }
+        var platform = window.electron && window.electron.process && window.electron.process.platform
+        if (platform) root.classList.add('platform-' + platform)
+        if (!/[?&]view=/.test(window.location.search)) {
+          root.classList.add('op-booting')
+          // 没有 preload 桥 = 浏览器插件页 / 远程访问页：那边的版面是顶栏 + 内容，没有侧栏
+          if (!window.api) root.classList.add('op-boot-web')
+        }
+      })()
+    </script>
+    <style>
+      /* 启动外壳：和真界面同一套类名、同一个位置（标题栏 / 侧栏 / 内容列），里面是空的。
+         窗口一出现看到的就是它，脚本加载完由真界面原位接替，中间没有换版面的一跳。
+         真界面挂上后整块移除（App.tsx 的 shellReady）。 */
+      #boot-shell { display: none; }
+      html.op-booting #boot-shell { display: flex; position: fixed; inset: 0; z-index: 0; }
+      /* 窗口窄到 420 以下时真界面的侧栏默认收成 48px 的图标条（App.tsx），外壳跟着 */
+      @media (max-width: 419px) { #boot-shell .op-sidebar { width: 3rem; } }
+      html.op-boot-web #boot-shell .op-sidebar { display: none; }
+    </style>
   </head>
   <body class="bg-transparent text-[#1B2429]">
+    <div id="boot-shell" class="op-app-shell flex-col" aria-hidden="true">
+      <div class="op-titlebar op-glass-chrome relative h-10 shrink-0"></div>
+      <div class="op-app-body flex-1 flex overflow-hidden">
+        <div class="op-sidebar w-60 shrink-0 border-r border-sidebar-border"></div>
+        <div class="op-content-column flex-1 min-w-0"></div>
+      </div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -127,7 +127,7 @@ vi.mock('../../src/main/task-store', () => ({
   deleteTask: () => true
 }))
 vi.mock('../../src/main/task-scheduler-control', () => ({
-  getTaskSchedulerControl: () => ({ schedule: () => undefined, unschedule: () => undefined })
+  getTaskSchedulerControl: () => ({ schedule: () => undefined, unschedule: () => undefined, nextRun: () => undefined })
 }))
 
 const { resolveAgentOverrides } = await import('../../src/main/agent-overrides')

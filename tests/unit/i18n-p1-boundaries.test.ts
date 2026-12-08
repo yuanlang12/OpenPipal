@@ -76,9 +76,9 @@ describe('i18n P1 dynamic-content boundaries', () => {
       .toBe(`x可视化: ${title}`)
     expect(formatToolResultForDisplay('update_todos', '任务清单已更新（1/2 完成）：\n☑ 保留动态内容', en.t))
       .toBe('Task list updated (1/2 completed):\n☑ 保留动态内容')
-    expect(formatToolResultForDisplay('questions_v2', '问答页', en.t)).toBe('Question page')
+    expect(formatToolResultForDisplay('questions_v2', '问答页', en.t)).toBe('Questions')
     expect(formatToolResultForDisplay('questions_v2', `问答页: ${title}`, en.t))
-      .toBe(`Question page: ${title}`)
+      .toBe(`Questions: ${title}`)
   })
 
   it('uses stable metadata rather than default-looking dynamic question titles', async () => {

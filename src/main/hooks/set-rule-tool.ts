@@ -15,6 +15,9 @@ export interface SetRuleToolOptions {
   roleName?: string
   /** 独立智能体（我的 Agents）里调的：规则默认只对它生效 */
   workspaceId?: string
+  /** 项目（团队）对话里调的：规则只在这个项目里生效（落项目的 rules/） */
+  teamId?: string
+  channel?: string
 }
 
 export interface SetRuleToolDeps {
@@ -43,7 +46,8 @@ export function createSetRuleTool(options: SetRuleToolOptions, deps: SetRuleTool
         details: details || description,
         conversationId: options.conversationId,
         roleName: options.roleName,
-        workspaceId: options.workspaceId
+        workspaceId: options.workspaceId,
+        ...(options.teamId ? { teamId: options.teamId, ...(options.channel ? { channel: options.channel } : {}) } : {})
       }).catch(() => undefined)
       return {
         content: [{ type: 'text', text: `已交给后台写规则「${description}」，写好后会直接提醒用户。继续当前任务；不要再自己写规则文件，也不要说规则已生效。` }],

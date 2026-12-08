@@ -4,7 +4,8 @@ import type { PermissionHandler } from '../pi-security'
 import type { AgentEvent } from './events'
 
 export type AgentRuntimeKind = 'legacy' | 'pi-core'
-export type ChatSource = 'desktop' | 'extension' | 'acp' | 'scheduler'
+/** remote = 主人经远程访问的对外端口进来的网页（remote-access.ts）：界面和桌面一样、消息由网页自己存，但旁边没有浏览器插件 */
+export type ChatSource = 'desktop' | 'extension' | 'acp' | 'scheduler' | 'remote'
 export type { AgentEvent } from './events'
 
 export interface RuntimeUserInput {
@@ -65,6 +66,8 @@ export interface AgentOverrides {
   permissionTier?: 'readonly' | 'auto' | 'full'
   modelPresetId?: string
   goal?: ConversationGoal
+  /** 云电脑开关，含义见 ConversationConfig.cloudComputer */
+  cloudComputer?: boolean
 }
 
 /** Stable message contract shared by desktop, HTTP/ACP, scheduler, and Runtime. */

@@ -16,7 +16,7 @@ import path from 'path'
 import { homedir } from 'os'
 import { app } from 'electron'
 import { rewriteFromAttrs } from './dc-siblings'
-import { inlineDcForHeadless, collectSidecarNames, readSidecarFiles, injectSidecarData } from './dc-headless'
+import { inlineDcForHeadless, collectSidecarNames, readSidecarFiles, injectSidecarData, loadHeadlessHtml } from './dc-headless'
 import { findArtifactFileById } from './artifact-store'
 import { mainError } from './main-i18n'
 import { dataPath, getDataRoot } from './data-root'
@@ -45,7 +45,8 @@ export interface DcExportResult {
 
 export function sanitizeName(name: string): string {
   const cleaned = name.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim()
-  return cleaned || 'design'
+  // '.' / '..' 拼进 path.join 会落到上级目录
+  return /^\.*$/.test(cleaned) ? 'design' : cleaned
 }
 
 function ensureDcFilename(title: string): string {
@@ -250,7 +251,7 @@ export async function exportArtifactPdf(title: string, content: string, targetDi
     let pdfBuf: Buffer | null = null
     let error: string | undefined
     try {
-      await win.loadURL('data:text/html;base64,' + Buffer.from(html, 'utf8').toString('base64'))
+      await loadHeadlessHtml(win, html)
       // 字体就绪 + 双 rAF（保证布局/分页测量稳定），3s 兜底避免死等
       await win.webContents
         .executeJavaScript(
@@ -290,7 +291,8 @@ export async function exportArtifactPdf(title: string, content: string, targetDi
     if (!pdfBuf || !pdfBuf.length) return { ok: false, ...(error ? { error } : mainError('artifacts.shell.export.errors.pdfEmpty')) }
     const outRoot = targetDir || OUTPUTS_ROOT
     fs.mkdirSync(outRoot, { recursive: true })
-    const outPath = path.join(outRoot, `${sanitizeName(title)}.pdf`)
+    // 页的标题常带 .dc.html：不去掉，文件就叫「xx.dc.html.pdf」（mp4 / pptx / 交接包都是这样去的）
+    const outPath = path.join(outRoot, `${sanitizeName(title).replace(/\.dc\.html?$/i, '').replace(/\.html?$/i, '') || 'design'}.pdf`)
     fs.writeFileSync(outPath, pdfBuf)
     return { ok: true, path: outPath }
   } catch (err: any) {

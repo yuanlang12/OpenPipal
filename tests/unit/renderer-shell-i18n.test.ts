@@ -44,7 +44,7 @@ describe('renderer shell i18n', () => {
       'Needs attention: completed or waiting for your input'
     )
     expect(i18n.t('shell.workspace.sourcesWithCount', { count: 3 })).toBe('Sources · 3')
-    expect(i18n.t('shell.workspace.newTabUnavailable')).toBe('New tab (coming soon)')
+    expect(i18n.t('shell.workspace.addTab')).toBe('Open…')
     expect(i18n.t('welcome.input.placeholder')).toContain('assign a task')
   })
 
@@ -152,7 +152,9 @@ describe('renderer shell i18n', () => {
     const browserTopBar = read('src/renderer/src/components/BrowserTopBar.tsx')
     const statusBar = read('src/renderer/src/components/StatusBar.tsx')
 
-    expect(sidebar).toContain('w-full py-2 px-4')
+    // 「新建对话」走共用按钮部件并铺满侧栏宽度（op-btn 自身不写死宽度，文字多长按钮多宽）
+    expect(sidebar).toContain('className="op-btn op-btn-primary w-full"')
+    expect(sidebar).not.toMatch(/op-btn[^"`]*\bw-\[\d+px\]/)
     expect(browserTopBar).toContain('px-2.5 py-1.5')
     expect(statusBar).toContain('shrink-0 flex items-center gap-1 px-2 py-1')
   })

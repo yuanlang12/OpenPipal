@@ -27,7 +27,7 @@ export function renderUserContent(text: string, t: TFunction): ReactNode[] {
       parts.push(
         <span
           key={`s-${key++}`}
-          className="inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 text-[11px] align-baseline border border-brand-100 dark:border-brand-800"
+          className="inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 text-sw-xs align-baseline border border-brand-100 dark:border-brand-800"
           title={translate(t, 'chat.userMessage.skillTitle', { skill })}
         >
           ⚡ {skill}
@@ -45,7 +45,7 @@ export function renderUserContent(text: string, t: TFunction): ReactNode[] {
     parts.push(
       <span
         key={`m-${key++}`}
-        className="inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded bg-white/15 text-white text-[11px] align-baseline border border-white/20"
+        className="inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded bg-white/15 text-white text-sw-xs align-baseline border border-white/20"
         title={translate(t, 'chat.userMessage.elementTitle', {
           reference: dom || ref,
           text: inner.trim(),
@@ -76,10 +76,10 @@ export function EditableUserMessage({
   if (!editing) {
     return (
       <div className="group/edit relative">
-        <p className="text-[13px] whitespace-pre-wrap leading-relaxed">{renderUserContent(displayContent ?? message.content, t)}</p>
+        <p className="text-sw-base whitespace-pre-wrap leading-relaxed">{renderUserContent(displayContent ?? message.content, t)}</p>
         <button
           onClick={() => { setEditContent(message.content); setEditing(true) }}
-          className="absolute -bottom-5 right-0 opacity-0 group-hover/edit:opacity-100 text-[10px] text-white/60 hover:text-white/90 transition-all px-1.5 py-0.5 rounded"
+          className="absolute -bottom-5 right-0 opacity-0 group-hover/edit:opacity-100 text-sw-xs text-white/60 hover:text-white/90 transition-all px-1.5 py-0.5 rounded"
         >
           {t('chat.userMessage.edit')}
         </button>
@@ -92,17 +92,17 @@ export function EditableUserMessage({
       <textarea
         value={editContent}
         onChange={(e) => setEditContent(e.target.value)}
-        className="w-full bg-brand-700 dark:bg-brand-600 text-ink-on-accent text-[13px] rounded-md px-2 py-1.5 resize-none outline-none border border-brand-500 leading-relaxed"
+        className="w-full bg-brand-700 dark:bg-brand-600 text-ink-on-accent text-sw-base rounded-md px-2 py-1.5 resize-none outline-none border border-brand-500 leading-relaxed"
         rows={Math.min(editContent.split('\n').length + 1, 6)}
         autoFocus
       />
       <div className="flex gap-1.5 mt-1.5 justify-end">
-        <button onClick={() => setEditing(false)} className="text-[11px] text-white/60 px-2 py-0.5 rounded hover:text-white/90">
+        <button onClick={() => setEditing(false)} className="text-sw-xs text-white/60 px-2 py-0.5 rounded hover:text-white/90">
           {t('chat.userMessage.cancel')}
         </button>
         <button
           onClick={() => { if (editContent.trim()) { onEditAndResend(message.id, editContent.trim()); setEditing(false) } }}
-          className="text-[11px] text-ink-on-accent hover:text-ink-on-accent px-2 py-0.5 rounded bg-brand-500 dark:bg-brand-400 hover:bg-brand-400 dark:hover:bg-brand-300"
+          className="text-sw-xs text-ink-on-accent hover:text-ink-on-accent px-2 py-0.5 rounded bg-brand-500 dark:bg-brand-400 hover:bg-brand-400 dark:hover:bg-brand-300"
         >
           {t('chat.userMessage.resend')}
         </button>

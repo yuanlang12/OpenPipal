@@ -10,7 +10,7 @@ import { join } from 'path'
 const isolated = mkdtempSync(join(tmpdir(), 'openpipal-usage-today-'))
 process.env.OPENPIPAL_ISOLATED_HOME = isolated
 
-const { appendUsageRecord, readTodayUsageByModel } = await import('../../src/main/usage-log')
+const { appendUsageRecord, readTodayUsageByModel, readUsageByConversation } = await import('../../src/main/usage-log')
 
 function todayIso(): string {
   return new Date().toISOString()
@@ -70,5 +70,66 @@ describe('readTodayUsageByModel（用量卡"今日"分区）', () => {
     rmSync(logPath, { force: true })
     const rows = await readTodayUsageByModel()
     expect(rows).toEqual([])
+  })
+
+  it('按对话汇总：负责人、成员、判定器的调用都算在这条任务名下；别的对话和非 call 行不算', async () => {
+    const taskA = 'aaaaaaaa-1111-4111-8111-111111111111'
+    const taskB = 'bbbbbbbb-2222-4222-8222-222222222222'
+    const ts = todayIso()
+    writeFileSync(logPath, [
+      JSON.stringify({ ts, kind: 'call', conv: 'aaaaaaaa', model: 'm', prompt: 1000, output: 200, cost: 0.10 }),
+      JSON.stringify({ ts, kind: 'call', conv: 'aaaaaaaa', model: 'm', prompt: 500, output: 50, cost: 0.05, actor: '验收员' }),
+      JSON.stringify({ ts, kind: 'call', purpose: 'judge', gate: 'acceptance', conv: 'aaaaaaaa', model: 'm', cost: 0.01 }),
+      JSON.stringify({ ts, kind: 'turn', conv: 'aaaaaaaa', model: 'm', calls: 2 }),
+      JSON.stringify({ ts, kind: 'call', conv: 'cccccccc', model: 'm', cost: 9 }),
+      '不是 JSON 的一行 "conv":"aaaaaaaa"',
+      ''
+    ].join('\n'))
+    // 上一代流水里的也算
+    writeFileSync(logPath + '.1', JSON.stringify({ ts: yesterdayIso(), kind: 'call', conv: 'aaaaaaaa', model: 'm', cost: 0.2 }) + '\n')
+    const usage = await readUsageByConversation([taskA, taskB])
+    expect(usage[taskA].calls).toBe(4)
+    expect(usage[taskA].cost).toBeCloseTo(0.36)
+    expect(usage[taskA].tokens).toBe(1750)
+    expect(usage[taskA].models).toEqual([{ model: 'm', tokens: 1750 }])
+    expect(usage[taskB]).toEqual({ tokens: 0, cost: 0, calls: 0, models: [] })
+    expect(await readUsageByConversation([])).toEqual({})
+  })
+
+  it('按对话再按模型分：多的在前；内置服务商的模型并成一行「内置模型」，真名不出去', async () => {
+    const task = 'dddddddd-1111-4111-8111-111111111111'
+    const ts = todayIso()
+    writeFileSync(logPath, [
+      JSON.stringify({ ts, kind: 'call', conv: 'dddddddd', model: 'secret-builtin-a', prompt: 300, output: 100 }),
+      JSON.stringify({ ts, kind: 'call', conv: 'dddddddd', model: 'my-own-model', prompt: 900, output: 100 }),
+      JSON.stringify({ ts, kind: 'call', conv: 'dddddddd', model: 'secret-builtin-b', prompt: 150, output: 50, actor: '验收员' }),
+      JSON.stringify({ ts, kind: 'call', purpose: 'judge', conv: 'dddddddd', model: 'my-own-model', cost: 0.01 }),
+      ''
+    ].join('\n'))
+    const builtin = new Set(['secret-builtin-a', 'secret-builtin-b'])
+    const usage = await readUsageByConversation([task], builtin)
+    expect(usage[task].tokens).toBe(1600)
+    expect(usage[task].models).toEqual([
+      { model: 'my-own-model', tokens: 1000 },
+      { model: '内置模型', tokens: 600, builtin: true }
+    ])
+    expect(JSON.stringify(usage)).not.toContain('secret-builtin')
+    // 不给名单（没有内置服务商）：照真名分
+    expect((await readUsageByConversation([task]))[task].models.map(item => item.model)).toEqual(['my-own-model', 'secret-builtin-a', 'secret-builtin-b'])
+  })
+
+  it('今日用量：内置服务商的模型同样并成「内置模型」一行、带 builtin 位', async () => {
+    const ts = todayIso()
+    writeFileSync(logPath, [
+      JSON.stringify({ ts, kind: 'call', model: 'secret-builtin-a', prompt: 1000, output: 10, cacheRead: 0, cost: 0.01 }),
+      JSON.stringify({ ts, kind: 'call', model: 'secret-builtin-b', prompt: 500, output: 10, cacheRead: 100, cost: 0.02 }),
+      JSON.stringify({ ts, kind: 'call', model: 'my-own-model', prompt: 200, output: 10, cacheRead: 0 }),
+      ''
+    ].join('\n'))
+    const rows = await readTodayUsageByModel(new Set(['secret-builtin-a', 'secret-builtin-b']))
+    expect(rows).toEqual([
+      { model: '内置模型', builtin: true, prompt: 1500, output: 20, cacheRead: 100, calls: 2, cost: 0.03 },
+      { model: 'my-own-model', prompt: 200, output: 10, cacheRead: 0, calls: 1, cost: 0 }
+    ])
   })
 })

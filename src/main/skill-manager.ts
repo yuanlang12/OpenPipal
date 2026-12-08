@@ -1,5 +1,5 @@
 /**
- * Skill Manager — Stage 1 refactor: 薄包装，内部使用 Pi 框架的 loadSkills() 和 formatSkillsForPrompt()
+ * Skill Manager — Stage 1 refactor: 薄包装，内部使用 Pi 框架的 loadSkills()；技能段的文字由 agent-runtime/skill-loader 统一生成
  *
  * 历史背景：
  * - Stage 0（初始实现）：自写的 scanDir + 自定义中文索引格式 + 专用 load_skill 工具
@@ -15,7 +15,6 @@ import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync, statSy
 import { join, dirname } from 'path'
 import { app } from 'electron'
 import {
-  formatSkillsForPrompt as piFormatSkillsForPrompt,
   loadSkills as piLoadSkills,
   type Skill as PiSkill
 // Legacy Runtime 仅取技能实现本身，避免在主进程启动时带入交互式 CLI。
@@ -24,13 +23,12 @@ import {
 
 // 同名缓存维持同步调用点和既有初始化顺序；initSkills 前仍必须先 await preloadSkillEngine()。
 let loadSkills!: typeof piLoadSkills
-let formatSkillsForPrompt!: typeof piFormatSkillsForPrompt
 export async function preloadSkillEngine(): Promise<void> {
   if (!loadSkills) {
     loadSkills = piLoadSkills
-    formatSkillsForPrompt = piFormatSkillsForPrompt
   }
 }
+import { formatAvailableSkills } from './agent-runtime/skill-loader'
 import { extractPluginNameFromSkillDir } from './plugin-manager'
 import {
   DEFAULT_DISABLED_BUILTINS,
@@ -367,7 +365,10 @@ export function buildSkillIndexForContext(options: {
 } = {}): string {
   const merged = resolveSkillScope(options).filter(entry => entry.enabled).map(entry => entry.skill)
   if (merged.length === 0) return ''
-  return formatSkillsForPrompt(merged)
+  // Our formatter, not the coding agent's: its wording moved in Pi 1.5, and both runtimes must
+  // show the model the same bytes (pi-core-skills uses the same one).
+  const block = formatAvailableSkills(merged)
+  return block ? `\n\n${block}` : ''
 }
 
 // 技能使用引导：说明匹配与加载条件，不用恐吓式文案把可选步骤扩大成强制流程。

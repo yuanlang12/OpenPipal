@@ -61,7 +61,9 @@ describe('渲染层：正看着的角色 = 活跃会话的角色', () => {
 
   it('App 启动只 initConversations 一次，再用一个 effect 把活跃会话的 role 同步进 currentRole', () => {
     const app = read('src/renderer/src/App.tsx')
-    expect(app).toMatch(/useEffect\(\(\) => \{\n\s*if \(initialized\) useChatStore\.getState\(\)\.initConversations\(\)\n\s*\}, \[initialized\]\)/)
+    // 角色表和会话列表互不依赖：启动时在同一个 effect 里各发一次（并行），不再等角色表回来才要会话列表
+    expect(app).toMatch(/useEffect\(\(\) => \{\n\s*void useAppStore\.getState\(\)\.init\(\)\n\s*void useChatStore\.getState\(\)\.initConversations\(\)\n\s*\}, \[\]\)/)
+    expect(app.match(/initConversations\(\)/g)).toHaveLength(1)
     expect(app).toMatch(/const activeRoleName = useChatStore\(s => s\.conversations\.find\(c => c\.id === s\.activeConversationId\)\?\.role\)/)
     expect(app).toMatch(/useEffect\(\(\) => \{ if \(activeRoleName\) setCurrentRoleName\(activeRoleName\) \}, \[activeConversationId, activeRoleName, setCurrentRoleName\]\)/)
     expect(app).not.toContain('handleSwitchRole')
@@ -76,7 +78,7 @@ describe('渲染层：正看着的角色 = 活跃会话的角色', () => {
   })
 
   it("渲染层没有 'learner' 兜底；新建对话固定通用助手", () => {
-    const files = ['App.tsx', 'components/ChatPanel.tsx', 'hooks/useRealtimeVoice.ts', 'components/BrowserTopBar.tsx', 'components/workspace/tabs/ArtifactTab.tsx', 'components/PendingMessageStack.tsx', 'components/InputBar.tsx', 'components/artifacts/CanvasOrb.tsx', 'components/artifacts/CanvasArtifact.tsx', 'components/OrbView.tsx', 'components/Sidebar.tsx']
+    const files = ['App.tsx', 'components/ChatPanel.tsx', 'hooks/useRealtimeVoice.ts', 'components/BrowserTopBar.tsx', 'components/workspace/tabs/ArtifactTab.tsx', 'components/PendingMessageStack.tsx', 'components/InputBar.tsx', 'components/artifacts/CanvasOrb.tsx', 'components/artifacts/CanvasArtifact.tsx', 'components/Sidebar.tsx']
     for (const file of files) expect(read(`src/renderer/src/${file}`), file).not.toMatch(/\|\| 'learner'/)
     expect(read('src/renderer/src/components/BrowserTopBar.tsx')).toContain("newConversation('general')")
     expect(read('src/renderer/src/components/Sidebar.tsx')).toContain("newConversation('general')")

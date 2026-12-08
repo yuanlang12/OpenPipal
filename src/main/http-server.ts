@@ -17,14 +17,19 @@ import { resolvePdfIntoCache, fillPdfPageContentFromCache } from './pdf-context'
 import { homedir } from 'os'
 import { randomUUID } from 'crypto'
 import { createTranscriptCollector, hookNoticeToStoredMessage } from './pi-event-adapter'
+import { handleTeamRoute, isTeamRoutePath } from './http-team-routes'
+import { teamHaltReason } from './team-store'
+import { noteOwnerTurn } from './team-threads'
 import {
-  listConversations, createConversation, getConversationMessages, getConversationMessagesSerialized, getConversation,
+  listConversations, listAllConversations, createConversation, getConversationMessages, getConversationMessagesSerialized, getConversation,
   appendMessages, deleteConversation, updateConversationTitle, updateConversationRole, updateConversationConfig, replaceMessages,
   shouldReplayStoredMessage, StoredMessage, ConversationConfig, updateConversationWorkspace,
-  mutateConversationConfig, beginConversationOperation, finishConversationOperation
+  mutateConversationConfig, beginConversationOperation, finishConversationOperation,
+  peekConversation
 } from './conversation-service'
 import {
   getEffectiveModelConfigForDisplay, saveModelConfig, getProviders, testConnection, hasApiKey, isUserCustomConfig, clearModelConfig,
+  resolveConversationModelConfig, resolveThinkingLevels, supportsEffortDial, thinkingCannotBeDisabled,
   ModelConfig
 } from './config-manager'
 import {
@@ -32,6 +37,7 @@ import {
   type SessionMcpRegistration, type McpServerConfig
 } from './mcp-manager'
 import { ensureAcpMcpToken } from './acp-auth'
+import { acceptAcpUserAttachments, acpFileForEvent, type AcpUserAttachments } from './acp-attachments'
 import { clearConversationGoal, readConversationGoal, setConversationGoal } from './conversation-goal'
 import { subscribeConversationChanges } from './conversation-events'
 import {
@@ -66,9 +72,21 @@ import {
   isBrowserRouteAllowed,
   isExactChromeExtensionOrigin,
   isPublicRendererPath,
+  isRemoteRouteAllowed,
   isStrictLoopbackHost,
   type LocalHttpPrincipal,
 } from './local-http-auth'
+import {
+  appConversationRoute, appOwnsConversation, appPalIds, appScopeFromHeaders, forgetAppConversation, isAppRouteAllowed, noteAppConversation
+} from './app-principal'
+import { listPluginPals } from './plugin-pals'
+import { RemoteAccessGate, readRemoteAccessConfig } from './remote-access'
+import {
+  acknowledgeTranscriptPersistence,
+  awaitTranscriptPersistence,
+  markTranscriptPersistenceRendererReady,
+  type TranscriptPersistenceRenderer,
+} from './desktop-transcript-persistence'
 import {
   ARTIFACT_COMPLETION_REQUEST_BODY_MAX_BYTES,
   CONTEXT_REQUEST_BODY_MAX_BYTES,
@@ -139,7 +157,7 @@ export function writePermissionToStream(conversationId: string | undefined, requ
   if (
     !stream ||
     stream.response.destroyed ||
-    (stream.source !== 'extension' && stream.source !== 'acp') ||
+    (stream.source !== 'extension' && stream.source !== 'acp' && stream.source !== 'remote') ||
     execution?.owner.entrypoint !== 'http' ||
     execution.aborted ||
     execution.executionId !== stream.executionId ||
@@ -291,6 +309,25 @@ function serveStatic(urlPath: string, res: ServerResponse): boolean {
   }
 }
 
+/**
+ * 远程访问页的「存好了再放手」：和桌面同一道（desktop-transcript-persistence.ts，按执行 id 认、超时、页面关掉就放），
+ * 这一轮的消息由网页自己存，服务端发完 done 后经 SSE 发一条 persist_request，等网页存好回一声
+ * （POST /api/chat/transcript-ack），才放开这条对话的执行权。不等的话，排在后面的后台轮次（比如任务汇报）会先落盘，
+ * 主对话里的顺序就倒了。插件那一路还没接这道（插件里没有团队，撞不上；要接时把这里的 principal 判断放宽）。
+ */
+const remotePages = new Map<string, TranscriptPersistenceRenderer>()
+
+function remotePage(res: ServerResponse): TranscriptPersistenceRenderer {
+  const page: TranscriptPersistenceRenderer = {
+    isDestroyed: () => res.destroyed,
+    send: (_channel, request) => { res.write(`data: ${JSON.stringify({ type: 'persist_request', ...(request as object) })}\n\n`) },
+    once: (_event, listener) => res.once('close', listener),
+    removeListener: (_event, listener) => res.off('close', listener)
+  }
+  markTranscriptPersistenceRendererReady(page)
+  return page
+}
+
 // 当前监听中的 server（设置页要如实回答"服务开着吗"，不能拿常量 PORT 冒充）
 let activeServer: ReturnType<typeof createServer> | null = null
 
@@ -305,7 +342,11 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
   // through an HTTP route; a browser cannot satisfy this custom CORS header.
   const acpMcpToken = ensureAcpMcpToken()
   const auth = new LocalHttpAuthBoundary(acpMcpToken)
-  const server = createServer((req, res) => {
+  // 远程访问（remote-access.ts）：有那个文件才另开一个对外端口，同一套路由、换一道门。没有文件时 remoteGate 为 null，下面带 remote 的分支都走不到
+  const remoteConfig = readRemoteAccessConfig()
+  const remoteGate = remoteConfig ? new RemoteAccessGate(remoteConfig) : null
+  // remoteGate 只在对外端口那个监听上传进来；本机端口这一路永远是 null
+  const handleRequest = (req: IncomingMessage, res: ServerResponse, remote: RemoteAccessGate | null): void => {
     // Node does not await an async request listener. Keep every route rejection
     // inside this boundary so a failed dynamic import, socket write, or handler
     // cannot escape as an unhandled rejection and take down the desktop process.
@@ -317,8 +358,8 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
       // body parsing or route dispatch. Besides DNS rebinding, this prevents a
       // malformed request-target from reaching URL construction for an
       // untrusted host.
-      if (!isStrictLoopbackHost(req.headers.host, actualPort)) {
-        json(res, 421, { error: 'Loopback Host and active OpenPipal port required' })
+      if (remote ? !remote.hostAllowed(req.headers.host) : !isStrictLoopbackHost(req.headers.host, actualPort)) {
+        json(res, 421, { error: remote ? 'Unexpected Host' : 'Loopback Host and active OpenPipal port required' })
         return
       }
 
@@ -330,6 +371,33 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
         json(res, 400, { error: 'Malformed request target' })
         return
       }
+
+    // 对外端口只给同源的网页用：不回跨域预检，不发插件口令，不接 webhook
+    if (remote && (req.method === 'OPTIONS' || pathname === '/extension/session' || pathname.startsWith('/webhook/'))) {
+      json(res, 403, { error: 'Not available on the remote port' })
+      return
+    }
+
+    if (remote && pathname === '/health' && req.method === 'GET') {
+      json(res, 200, { status: 'ok', app: 'openpipal', remote: true })
+      return
+    }
+
+    // 交口令换会话令牌；令牌放在请求头里（不用 cookie），见 remote-access.ts
+    if (remote && pathname === '/remote/login' && req.method === 'POST') {
+      let passcode: unknown
+      try {
+        passcode = ((await readJsonBody(req, 1024)) as { passcode?: unknown } | null)?.passcode
+      } catch (error) {
+        json(res, requestErrorStatus(error, 400), { error: 'invalid body' })
+        return
+      }
+      const result = await remote.login(passcode)
+      res.setHeader('Cache-Control', 'no-store')
+      if (result.ok) json(res, 200, { token: result.token, expiresAt: result.expiresAt })
+      else json(res, result.status, { error: result.status === 429 ? 'locked' : 'wrong passcode', ...(result.retryAfterMs ? { retryAfterMs: result.retryAfterMs } : {}) })
+      return
+    }
 
     if (req.method === 'OPTIONS') {
       const requestedMethod = req.headers['access-control-request-method'] as string | undefined
@@ -418,7 +486,35 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
     }
 
     let principal: LocalHttpPrincipal | undefined
-    if (!isPublicRendererPath(req.method, pathname)) {
+    // 对外端口上不认应用的钥匙（它和本机口令一样不该离开这台机器）
+    const appScope = remote ? undefined : appScopeFromHeaders(req.headers)
+    if (remote && !isPublicRendererPath(req.method, pathname)) {
+      // 对外端口只认远程会话令牌：本机原生口令、插件口令在这里一律不算数（它们不该离开这台机器）
+      if (!remote.authenticate(req.headers)) {
+        json(res, 401, { error: 'Remote sign-in required' })
+        return
+      }
+      if (!isRemoteRouteAllowed(req.method, pathname, isTeamRoutePath(pathname))) {
+        json(res, 403, { error: 'Route is outside remote authorization scope' })
+        return
+      }
+      principal = 'remote'
+    } else if (!isPublicRendererPath(req.method, pathname) && appScope) {
+      // 应用后端：路由按名单放行；带对话 id 的只认它自己建的（别人的一律说不存在，不透露有没有）
+      if (!isAppRouteAllowed(req.method, pathname)) {
+        json(res, 403, { error: 'Route is outside app authorization scope' })
+        return
+      }
+      const routeConversationId = appConversationRoute(pathname)
+      if (routeConversationId !== undefined) {
+        const owned = isSafeConversationStorageId(routeConversationId) ? await getConversation(routeConversationId) : null
+        if (!owned || !appOwnsConversation(owned.config, appScope)) {
+          json(res, 404, { error: 'Not found' })
+          return
+        }
+      }
+      principal = 'app'
+    } else if (!isPublicRendererPath(req.method, pathname)) {
       const authentication = auth.authenticate(req.headers)
       if (!authentication.ok) {
         if (req.headers[BROWSER_AUTH_HEADER] !== undefined) {
@@ -436,6 +532,51 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
           return
         }
         applyExtensionCors(req, res, auth)
+      }
+    }
+
+    // 远程访问页回"这一轮存好了"（见 remotePage）
+    if (pathname === '/api/chat/transcript-ack' && req.method === 'POST') {
+      if (principal !== 'remote') {
+        json(res, 403, { error: 'Remote session required' })
+        return
+      }
+      let body: { conversationId?: unknown; executionId?: unknown; ok?: unknown }
+      try {
+        body = ((await readJsonBody(req, 2048)) ?? {}) as typeof body
+      } catch (error) {
+        json(res, requestErrorStatus(error, 400), { error: 'invalid body' })
+        return
+      }
+      const page = typeof body.executionId === 'string' ? remotePages.get(body.executionId) : undefined
+      const accepted = !!page && acknowledgeTranscriptPersistence(page, {
+        conversationId: String(body.conversationId ?? ''), executionId: String(body.executionId), ok: body.ok === true
+      })
+      json(res, accepted ? 200 : 409, { ok: accepted })
+      return
+    }
+
+    // ---- 团队的网络接口（http-team-routes.ts）。只认本机原生口令：插件那把口令的允许名单里没有这些路由，
+    //      上面已经挡回去了，这里再判一次是防名单以后被人顺手放开 ----
+    if (isTeamRoutePath(pathname)) {
+      if (principal !== 'native' && principal !== 'remote') {
+        json(res, 403, { error: 'Route is outside browser authorization scope' })
+        return
+      }
+      try {
+        const handled = await handleTeamRoute({
+          req, res, pathname, json, applySecurityHeaders,
+          query: new URL(url, 'http://openpipal.local').searchParams,
+          readJson: async () => {
+            const raw = (await readBody(req)).trim()
+            const parsed: unknown = raw ? JSON.parse(raw) : {}
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+          }
+        })
+        if (handled) return
+      } catch (err: any) {
+        if (!res.headersSent) json(res, requestErrorStatus(err, 500), { error: err?.message || String(err) })
+        return
       }
     }
 
@@ -490,6 +631,11 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
     if (url === '/api/agents/list' && req.method === 'GET') {
       // 适配器 initialize 必拉这张表——本进程"见过适配器"的唯一凭据
       if (principal === 'native') noteAcpHandshake()
+      if (appScope) {
+        // 应用只看得到它那个插件自带的 Pal
+        json(res, 200, { builtins: [], agents: listPluginPals(appScope.plugin).map(({ id, name, description }) => ({ id, name, description, icon: '' })) })
+        return
+      }
       json(res, 200, {
         builtins: getAllRoles(),
         agents: listWorkspaces()
@@ -504,6 +650,10 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
       const params = new URL(url, 'http://openpipal.local').searchParams
       const workspaceId = params.get('workspaceId') || undefined
       const role = params.get('role') || undefined
+      if (appScope && (role !== undefined || !workspaceId || !appPalIds(appScope).includes(workspaceId))) {
+        json(res, 403, { error: 'Route is outside app authorization scope' })
+        return
+      }
       // workspaceId 会被拼进 dataPath('agents', id, 'skills')。不校验就是路径拼接漏洞：
       // `../../..` 能把数据目录外的 <任意目录>/skills 读出来（旁边那条 PATCH 一直是校验的）。
       if (workspaceId !== undefined && !getWorkspace(workspaceId)) {
@@ -526,12 +676,30 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
 
     // ---- 对话管理 API ----
     if (url === '/api/conversations' && req.method === 'GET') {
-      json(res, 200, await listConversations())
+      json(res, 200, appScope
+        ? (await listAllConversations()).filter((summary) => appOwnsConversation(summary.config, appScope))
+        : await listConversations())
       return
     }
     if (url === '/api/conversations' && req.method === 'POST') {
       try {
         const body = JSON.parse(await readBody(req))
+        if (appScope) {
+          // 应用建对话：只能挂它自己的 Pal（只有一个时可以不写）；建完立刻记上「这是哪个应用的」
+          const pals = appPalIds(appScope)
+          const wanted = typeof body.workspaceId === 'string' && body.workspaceId ? body.workspaceId
+            : typeof body.agent === 'string' && body.agent ? body.agent
+              : pals.length === 1 ? pals[0] : undefined
+          if (!wanted || !pals.includes(wanted)) {
+            json(res, 403, { error: 'Unknown agent for this app' })
+            return
+          }
+          const created = await createConversation(DEFAULT_AGENT_ID, typeof body.title === 'string' ? body.title : undefined, undefined, wanted, 'acp')
+          await mutateConversationConfig(created.id, (config) => ({ ...config, app: { plugin: appScope.plugin } }))
+          noteAppConversation(created.id, appScope.plugin)
+          json(res, 200, await getConversation(created.id) ?? created)
+          return
+        }
         // Stage 8: 接受 agentId / workspaceId,让 openpipal-acp 等外部 client 能创建关联自定义 Agent 的会话
         // 统一身份：`agent`（内置名或 Pal id）一个字段就够；老字段 role / agentId / workspaceId 一版内照收
         const target = typeof body.agent === 'string' && body.agent ? getAgent(body.agent) : undefined
@@ -576,7 +744,17 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
         return
       }
       if (req.method === 'DELETE') {
+        // 与桌面端 conv:delete 同一套收尾：产物目录、注册表、缩略图缓存一起清，不然磁盘上留孤儿
+        const { listConversationArtifacts, deleteArtifactsForConversation, evictThumbCache } = await import('./artifact-store')
+        const { getArtifactStore } = await import('./artifact-registry')
+        const artifactIds = listConversationArtifacts(id).map((e) => e.id)
         await deleteConversation(id)
+        forgetAppConversation(id)
+        deleteArtifactsForConversation(id)
+        for (const aid of artifactIds) {
+          getArtifactStore().delete(aid)
+          evictThumbCache(aid)
+        }
         forgetAcpSession(id)
         json(res, 200, { ok: true })
         return
@@ -587,6 +765,14 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
           if (!await getConversation(id)) {
             json(res, 404, { error: 'Conversation not found' })
             return
+          }
+          if (appScope) {
+            // 应用换不了这条对话的 Pal，也指定不了工作目录（Pal 在它自己的目录里干活）
+            if (body.role !== undefined || body.workspaceId !== undefined) {
+              json(res, 403, { error: 'Route is outside app authorization scope' })
+              return
+            }
+            if (body.config && typeof body.config === 'object' && !Array.isArray(body.config)) delete body.config.workingDir
           }
           // 校验全部先做完，再落第一笔——否则 `{role:'x', workspaceId:'不存在'}` 会
           // 把 role 写进磁盘之后才发现 workspaceId 非法，用户看到 400 但人格已经变了。
@@ -643,7 +829,7 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
     }
     // ---- 会话目标（`/goal` 的 HTTP 面，给 ACP 用；桌面端走 chat:set-goal IPC）----
     // 设了目标之后每轮结束由 GoalChecker 判定有没有达成，没达成就自动继续跑（上限见
-    // GOAL_MAX_TURNS）。这里只读写状态，判定循环在 pi-agent-service 里。
+    // GOAL_MAX_TURNS）。这里只读写状态，判定循环在 agent-runtime/pi-core-runtime.ts（pi-agent-service 里是回滚用的旧路）。
     const goalMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/goal$/)
     if (goalMatch) {
       const id = decodeConversationRouteId(goalMatch[1])
@@ -679,6 +865,64 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
       }
       if (req.method === 'DELETE') {
         json(res, 200, { ok: await clearConversationGoal(id) })
+        return
+      }
+    }
+
+    // ---- 会话的思考深度（给 ACP 用：session/new 的 _meta 与 thought_level 配置项；桌面端自己走渲染层那份 config）----
+    // 能选哪几格由这条会话实际用的模型定（会话专属预设 > 全局默认），和输入框滑杆（ModelControl 的 stops）
+    // 同一套：关得掉思考的模型最前面多一格 off；有档位给档位，只能开关的给 on。不足两格（不支持思考、
+    // 或关不掉又没档位）时是空表。写入只认表里有的——存一个到时候不生效的值，等于骗调用方。
+    // 存盘仍是 thinkingEnabled + thinkingLevel 两个字段，off / on 只是这两个字段的现算视图。
+    const thinkingMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/thinking$/)
+    if (thinkingMatch) {
+      const id = decodeConversationRouteId(thinkingMatch[1])
+      if (!id) {
+        json(res, 400, { error: 'Invalid conversation id' })
+        return
+      }
+      const conv = await getConversation(id)
+      if (!conv) {
+        json(res, 404, { error: 'Conversation not found' })
+        return
+      }
+      const modelConfig = resolveConversationModelConfig(conv.config?.modelPresetId).config
+      const stops = !modelConfig.supportsThinking ? [] : [
+        ...(thinkingCannotBeDisabled(modelConfig) ? [] : ['off']),
+        ...(supportsEffortDial(modelConfig) ? resolveThinkingLevels(modelConfig) : ['on'])
+      ]
+      const levels = stops.length > 1 ? stops : []
+      if (req.method === 'GET') {
+        const level = levels.includes('off') && conv.config?.thinkingEnabled === false ? 'off'
+          : levels.includes('on') ? 'on'
+            : conv.config?.thinkingLevel ?? 'low'
+        json(res, 200, { level, levels })
+        return
+      }
+      if (req.method === 'POST') {
+        try {
+          const level = JSON.parse(await readBody(req))?.level
+          if (!levels.includes(level)) {
+            json(res, 400, {
+              error: levels.length > 0
+                ? `Unsupported thinking level. This conversation's model supports: ${levels.join(', ')}`
+                : "This conversation's model has no adjustable thinking level",
+              levels
+            })
+            return
+          }
+          // 选档位即视为要思考，与输入框（chatStore.setConversationThinkingLevel）一致
+          const patch = level === 'off' ? { thinkingEnabled: false }
+            : level === 'on' ? { thinkingEnabled: true }
+              : { thinkingLevel: level, thinkingEnabled: true }
+          if (!await mutateConversationConfig(id, (config) => ({ ...config, ...patch }))) {
+            json(res, 404, { error: 'Conversation not found' })
+            return
+          }
+          json(res, 200, { level, levels })
+        } catch (err: any) {
+          json(res, requestErrorStatus(err, 400), { error: err.message })
+        }
         return
       }
     }
@@ -882,7 +1126,7 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
         const executionId = typeof body.executionId === 'string' ? body.executionId : undefined
         // 浏览器主体沿用原判据;native 主体(ACP 适配器)只能回答自己那条活着的流,
         // 否则任何本机 native 调用方都能替别的会话点"允许"。
-        if (principal !== 'browser' && !isAcpPermissionResponder(conversationId, executionId)) {
+        if (principal !== 'browser' && principal !== 'remote' && !isAcpPermissionResponder(conversationId, executionId)) {
           json(res, 403, { error: 'Authorized permission stream required' })
           return
         }
@@ -932,7 +1176,7 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
 
       try {
         const body = JSON.parse(await readBody(req))
-        const authenticatedSource: ChatSource = principal === 'browser' ? 'extension' : 'acp'
+        const authenticatedSource: ChatSource = principal === 'remote' ? 'remote' : principal === 'browser' ? 'extension' : 'acp'
         const sourceError = validateHttpChatBodySource(body.source, authenticatedSource)
         if (sourceError) {
           json(res, sourceError.status, { error: sourceError.error })
@@ -943,6 +1187,23 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
         const conversationId = normalizeHttpConversationId(body.conversationId)
         if (conversationId && !isSafeConversationStorageId(conversationId)) {
           json(res, 400, { error: 'Invalid conversation id' })
+          return
+        }
+        if (appScope) {
+          // 应用只能在它自己建的对话里说话；这条对话的配置它改不了
+          const owned = conversationId ? await getConversation(conversationId) : null
+          if (!owned || !appOwnsConversation(owned.config, appScope)) {
+            json(res, 403, { error: 'Conversation is outside app authorization scope' })
+            return
+          }
+          delete body.conversationConfig
+          // Pal 要用户点头时凭这条记录把确认框送到应用页（见 sendInlinePermissionRequest）
+          noteAppConversation(owned.id, appScope.plugin)
+        }
+        // 团队停着（暂停 / 归档）：不收新消息，和桌面入口同一句话
+        const halt = conversationId ? teamHaltReason(peekConversation(conversationId)?.teamId) : null
+        if (halt) {
+          json(res, 409, { error: halt })
           return
         }
 
@@ -1004,9 +1265,13 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
         // extension/desktop 客户端自带全量历史，整块不走
         const isAcp = source === 'acp'
         let newUserContent = ''
+        let newUserAttachments: AcpUserAttachments = {}
         if (isAcp) {
           const latestMsg = messages[messages.length - 1]
-          if (latestMsg?.role === 'user' && typeof latestMsg.content === 'string') newUserContent = latestMsg.content
+          if (latestMsg?.role === 'user') {
+            if (typeof latestMsg.content === 'string') newUserContent = latestMsg.content
+            newUserAttachments = acceptAcpUserAttachments(latestMsg, conversationId || '')
+          }
           if (conv && messages.length <= 1) {
             // 取材口径交给 shouldReplayStoredMessage（主进程侧的 shouldSendMessageToModel 对等实现）：
             // 放行 finalized 工具消息，同时挡掉权限/思考/注入提示与合成错误气泡——手写 role+content
@@ -1018,12 +1283,21 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
                 // id 一并带上：缺 toolCallId 的老记录靠它在轨迹里保持稳定标识（tool-trail.ts）
                 ? { role: 'tool' as const, content: m.content, toolName: m.toolName, toolCallId: m.toolCallId, toolArgs: m.toolArgs, id: m.id }
                 // messageKind 必须过缝：主进程据此把 runtime-context 快照原样回放（pi-message-conversion.ts）
-                : { role: m.role as 'user' | 'assistant', content: m.content, messageKind: m.messageKind })
+                // 图片与附件也要过：不带的话 AI 只在发图那一轮看得见，下一轮就忘了
+                : {
+                  role: m.role as 'user' | 'assistant',
+                  content: m.content,
+                  messageKind: m.messageKind,
+                  images: m.images,
+                  imagePaths: m.imagePaths,
+                  fileAttachments: m.fileAttachments
+                })
             if (stored.length) messages.unshift(...stored)
           }
         }
 
-        resolveAndInjectContext(body, messages)
+        // 只有插件旁边才有"当前网页"：远程页不往里塞这台机器上插件报来的网页
+        if (source === 'extension') resolveAndInjectContext(body, messages)
 
         applySecurityHeaders(res)
         res.writeHead(200, {
@@ -1072,6 +1346,7 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
         // Pi 会发 streaming delta + fallback 全文两份 text 事件，朴素 += 会记双份；
         // 工具轨迹一并收，scheduler 只取 finish() 的文本视图，不受影响）
         const acpCollector = isAcp ? createTranscriptCollector() : null
+        let ownerReply = ''
         const runtimeSignal = execution?.signal ?? abort.signal
         for await (const event of agentChat(messages, runtimeSignal, source, overrides)) {
           // Runtime 的 error 是本轮失败终态，不是可继续收集的普通消息。
@@ -1100,8 +1375,13 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
             }
           }
           acpCollector?.feed(event)
+          // 这一轮的收尾回复 = 最后一次工具调用之后的文字（和桌面入口同一个口径，给团队任务记结果用）
+          if (event.type === 'text' && typeof event.content === 'string') ownerReply += event.content
+          else if (event.type === 'tool_start') ownerReply = ''
           if (res.destroyed) break
-          res.write(`data: ${JSON.stringify({ ...event, conversationId: conversationId || '' })}\n\n`)
+          // ACP 客户端拿不到桌面端的文件：AI 交付的文件连内容一起带给适配器（只走 SSE，不进落盘轨迹）
+          const file = isAcp ? acpFileForEvent(event, overrides?.workingDir) : null
+          res.write(`data: ${JSON.stringify({ ...event, ...(file ? { file } : {}), conversationId: conversationId || '' })}\n\n`)
         }
 
         // A desktop supersede aborts the coordinator-owned signal while the
@@ -1125,10 +1405,12 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
           const transcript = abort.signal.aborted
             ? collectedTranscript.filter(entry => entry.kind === 'tool')
             : collectedTranscript
-          if (newUserContent || transcript.length) {
+          // 只发了图片/附件、没打字的一轮也是一条真实的用户消息
+          const hasNewUserTurn = !!newUserContent || Object.keys(newUserAttachments).length > 0
+          if (hasNewUserTurn || transcript.length) {
             const now = Date.now()
             const toAppend: StoredMessage[] = []
-            if (newUserContent) toAppend.push({ id: randomUUID(), role: 'user', content: newUserContent, timestamp: now })
+            if (hasNewUserTurn) toAppend.push({ id: randomUUID(), role: 'user', content: newUserContent, ...newUserAttachments, timestamp: now })
             // RC 快照紧跟本轮 user 消息落盘，位置与渲染层 chatStore 一致——下轮回放字节一致，
             // 跨回合前缀缓存才接得上。ACP 没有 renderer，不在这里存就永远没人存。
             const acpRc = acpCollector.finishRuntimeContext()
@@ -1155,9 +1437,20 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
         }
 
         turnCompleted = true
+        // 人直接在团队任务里说完一轮（不是任务就什么都不做）：更新任务的结果、往主对话记一笔。桌面入口同样在这一轮正常结束时调
+        if (conversationId && !abort.signal.aborted) {
+          void noteOwnerTurn(conversationId, ownerReply).catch((err) => console.warn('[TeamThread] 记录任务这一轮失败:', err?.message))
+        }
 
         if (!res.destroyed) {
           res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`)
+          if (principal === 'remote' && conversationId && execution) {
+            const page = remotePage(res)
+            remotePages.set(execution.executionId, page)
+            const persisted = await awaitTranscriptPersistence({ renderer: page, conversationId, executionId: execution.executionId })
+            remotePages.delete(execution.executionId)
+            if (persisted.status !== 'acknowledged') console.error(`[HTTP] 远程页这一轮没存好就放手了（${persisted.status}，conversation=${conversationId}）: ${persisted.error ?? ''}`)
+          }
           res.end()
 
           // 自动记忆提取（fire-and-forget，流已关闭，仅写磁盘）
@@ -1217,7 +1510,7 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
     if (url === '/chat' && req.method === 'POST') {
       try {
         const body = JSON.parse(await readBody(req))
-        const authenticatedSource: ChatSource = principal === 'browser' ? 'extension' : 'acp'
+        const authenticatedSource: ChatSource = principal === 'remote' ? 'remote' : principal === 'browser' ? 'extension' : 'acp'
         const sourceError = validateHttpChatBodySource(body.source, authenticatedSource)
         if (sourceError) {
           json(res, sourceError.status, { error: sourceError.error })
@@ -1226,7 +1519,8 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
         const messages: ChatMessage[] = body.messages || []
         const source: ChatSource = authenticatedSource
 
-        resolveAndInjectContext(body, messages)
+        // 只有插件旁边才有"当前网页"：远程页不往里塞这台机器上插件报来的网页
+        if (source === 'extension') resolveAndInjectContext(body, messages)
 
         let fullText = ''
         const { agentChat } = await agentService()
@@ -1341,9 +1635,11 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
     if (url === '/api/assets/delete' && req.method === 'POST') {
       try {
         const body = JSON.parse(await readBody(req))
-        const root = getRoleAssetsRoot() + require('path').sep
-        if (!body.path || !body.path.startsWith(root)) throw new Error('拒绝删除角色资产目录外的文件')
-        require('fs').unlinkSync(body.path)
+        const nodePath = require('path') as typeof import('path')
+        const root = nodePath.resolve(getRoleAssetsRoot()) + nodePath.sep
+        const target = typeof body.path === 'string' ? nodePath.resolve(body.path) : ''
+        if (!target.startsWith(root)) throw new Error('拒绝删除角色资产目录外的文件')
+        require('fs').unlinkSync(target)
         json(res, 200, { ok: true })
       } catch (err: any) {
         json(res, requestErrorStatus(err, 400), { error: err.message })
@@ -1404,7 +1700,8 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
     if (url === '/api/workspace/list-output-history' && req.method === 'GET') {
       try {
         const { listOutputHistory } = await import('./memory-manager')
-        json(res, 200, { items: listOutputHistory() })
+        const { listTeamDeliverables } = await import('./team-store')
+        json(res, 200, { items: [...listOutputHistory(), ...listTeamDeliverables()].sort((a, b) => b.updatedAt - a.updatedAt) })
       } catch (err: any) {
         json(res, requestErrorStatus(err, 500), { items: [], error: err?.message })
       }
@@ -1604,7 +1901,8 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
         res.end()
       }
     })
-  })
+  }
+  const server = createServer((req, res) => handleRequest(req, res, null))
 
   // 反向控制通道:桌面 → 扩展(chrome.debugger 命令走这条 WS)
   attachBrowserControlWss(server, auth, () => {
@@ -1628,6 +1926,14 @@ export function startHttpServer(port: number = PORT): ReturnType<typeof createSe
       console.error('[HTTP] Server 错误:', err.message)
     }
   })
+
+  // 对外端口：每个请求都过 remoteGate；插件的反向控制通道不挂在这里。只听本机就够——E2B 会把机器里听 127.0.0.1 的端口
+  // 自动转到公开地址（2026-11-16 实测，见设计稿 §12 第 3 段），不用对整台机器的网卡敞开；换到不会自动转发的主机上，要在前面另放一层转发
+  if (remoteGate) {
+    createServer((req, res) => handleRequest(req, res, remoteGate))
+      .on('error', (err: NodeJS.ErrnoException) => console.error(`[HTTP] 远程访问端口 ${remoteGate.port} 没开起来:`, err.code || err.message))
+      .listen(remoteGate.port, '127.0.0.1', () => console.log(`[HTTP] 远程访问已开: 端口 ${remoteGate.port}（要口令）`))
+  }
 
   return server
 }

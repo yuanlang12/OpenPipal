@@ -81,8 +81,14 @@ describe('renderer Agents i18n', () => {
     const panel = read(AGENTS_PANEL_PATH)
     const source = panel
 
-    expect(panel).toContain("aria-label={translate('agents.actions.deleteNamed', { name })}")
-    // 团队行把悬停按钮文字换成"开个话题"，缺省仍是本地化的"试一下"
+    // 图标按钮走 ui/IconButton：label 同时给 aria-label 和悬停提示，必须是本地化的
+    expect(panel).toContain("<IconButton size=\"sm\" icon={<Trash2 />} label={translate('agents.actions.deleteNamed', { name })}")
+    expect(panel).toContain("label={translate('agents.actions.copyAsPalNamed', { name })}")
+    expect(read('src/renderer/src/components/ui/IconButton.tsx')).toContain('aria-label={label}')
+    // 文字按钮不写死宽度：用部件层的 op-btn（内边距撑开），译文多长按钮跟着多长
+    expect(panel).toContain('<Button size="sm" onClick={onTry} data-testid="agent-try">')
+    expect(panel).not.toMatch(/\bw-\[\d+px\]/)
+    // 团队行把悬停按钮文字换成"进主对话"，缺省仍是本地化的"试一下"
     expect(panel).toContain("tryLabel ?? translate('agents.actions.tryIt')")
     expect(source).toContain('flex-wrap')
     expect(source).toContain('break-words')

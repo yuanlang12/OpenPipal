@@ -19,6 +19,7 @@
     "postinstall": "electron-builder install-app-deps",
     "build:unpack": "npm run build && npm run build:acp && electron-builder --dir",
     "build:mac": "node scripts/build-macos.mjs",
+    "build:local": "node scripts/build-macos.mjs --local",
     "build:win": "npm run build && npm run build:acp && electron-builder --win",
     "build:win:cross": "node scripts/build-windows.mjs",
     "release:verify-windows": "node scripts/verify-windows-release.mjs",
@@ -31,8 +32,9 @@
     "open-source:inventory": "node scripts/generate-third-party-inventory.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sandbox-runtime": "^0.0.44",
-    "@modelcontextprotocol/sdk": "^1.27.1",
+    "@anthropic-ai/sandbox-runtime": "^0.0.83",
+    "@e2b/desktop": "^2.4.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@vscode/ripgrep": "^1.18.0",
     "dotenv": "^16.4.5",
     "esbuild": "^0.21.5",
@@ -50,9 +52,9 @@
     "yaml": "2.9.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-agent-core": "0.84.4",
-    "@earendil-works/pi-ai": "0.84.4",
-    "@earendil-works/pi-coding-agent": "0.84.4",
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
     "@electron-toolkit/preload": "^3.0.1",
     "@electron-toolkit/utils": "^3.0.0",
     "@eslint/js": "^10.0.1",
@@ -74,6 +76,7 @@
     "lucide-react": "^1.6.0",
     "marked": "^17.0.4",
     "mermaid": "^11.13.0",
+    "pi-agent-core-0844": "npm:@earendil-works/pi-agent-core@0.84.4",
     "postcss": "^8.4.49",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -82,6 +85,7 @@
     "remark-gfm": "^4.0.0",
     "remark-math": "^6.0.0",
     "tailwindcss": "^3.4.15",
+    "typebox": "1.3.27",
     "typescript-eslint": "^8.58.2",
     "vite": "^5.4.11",
     "vitest": "^4.1.7",

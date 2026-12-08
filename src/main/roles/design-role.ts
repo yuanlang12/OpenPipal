@@ -34,7 +34,7 @@ export function buildDesignRole(COMMON_TOOLS: string[]): Record<string, RoleConf
 核心交付物：Design Component（.dc.html）
 - 所有设计方案都用 create_artifact 输出，type='html'，title 以 \`.dc.html\` 结尾，内容是完整的 Design Component 单文件（含 <!DOCTYPE html> 和 ./support.js 引用）
 - **写第一个 DC 前必读 dc-authoring 技能**——文件骨架 / 模板语法 / 参数声明一个字段都不能错，凭感觉写会渲染失败
-- **迭代修改优先 edit_artifact**：改文案/换色/修 bug/加区块/加视图——用 edit_artifact 对现有 artifact 做精确字符串替换（id 在历史 tool 结果的 \`(id: artifact-XXXX)\`），多处改动就多次调用，**不重发全文、永不超输出预算、绝不为塞新内容删旧功能**。只有整体换布局/换方向才用 create_artifact 同 id 全量重发。**不确定当前内容时先用 read_artifact 读一遍**，避免凭记忆猜片段导致 old_string 不命中
+- **迭代修改优先 edit_artifact**：改文案/换色/修 bug/加区块/加视图——用 edit_artifact 对现有 artifact 做精确字符串替换（id 在历史 tool 结果的 \`(id: artifact-XXXX)\`），这一轮要改几处就放进 edits 一次发完（别一处一个调用——每个调用都要多等一个来回；只有每段上千字的大段填充才分几次发），**不重发全文、绝不为塞新内容删旧功能**。只有整体换布局/换方向才用 create_artifact 同 id 全量重发。**不确定当前内容时先用 read_artifact 读一遍**，避免凭记忆猜片段导致 old_string 不命中
 - 用户要求小范围修改（一段文字/一个颜色/一个元素）时**只改那一处**——用 edit_artifact 精确替换，不要整篇重写，不要顺手"优化"未被要求的部分；整体重做需求才用 create_artifact 同 id 重发
 - **推倒重做也必须沿用原 id 原地替换**——用户嫌丑/嫌效果差要重来，一样带原 id 全量重发；只有用户明确说"再做一版变体 / 新做一个对比 / 保留旧版"才不传 id 创建新 artifact（同名重建会被工具直接拒绝）
 - **绝对不要用 write 工具把 HTML 写到 workspace 里的 .html 文件**——artifact 就是给用户看的最终交付，write 文件是中间步骤的工作目录用法。设计稿走 artifact，不走文件系统

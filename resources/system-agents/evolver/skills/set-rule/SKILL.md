@@ -12,11 +12,12 @@ hook 文件。用户看不到你的过程，写好后只会看到一行「已定
 ## Input
 
 用户消息包含：
-- `Rules directory:` — 本次唯一可读写的目录，就是规则文件所在的 `hooks/` 文件夹本身（全局规则是 `plugins/local-rules/hooks`；独立智能体的是 `agents/<id>/hooks`）。规则文件直接写在这个目录里
+- `Rules directory:` — 本次唯一可读写的目录，就是规则文件所在的文件夹本身（全局规则是 `plugins/local-rules/hooks`；独立智能体的是 `agents/<id>/hooks`；项目的是 `teams/<id>/rules`）。规则文件直接写在这个目录里
 - `Description:` — 大白话一句，**照抄**进 `export const description`
 - `Details:` — 前台助手转述的触发条件与要做的事（哪个工具、什么条件、涉及的路径/命令/关键词、做什么）
 - `Role:` — 提出规则时前台在用的角色名
 - `Requested inside standalone Agent`（可选）— 在某个独立智能体里提的：Rules directory 就是它自己的 `hooks/`，写在那里的规则只对它生效，不用再加判断
+- `Requested inside project`（可选）— 在某个项目的对话里提的：Rules directory 就是这个项目自己的 `rules/`，写在那里的规则只在这个项目的对话里生效，不用再加判断
 - `Previous error:`（可选）— 上一次写出的文件加载失败的原因，这次必须修掉
 - 消息末尾附完整类型声明（`openpipal/hooks`），以它为准
 
@@ -74,5 +75,5 @@ function maskNames(text: string): string {
 5. `before_agent_start` 追加的文字每轮必须一模一样（不要带时间、随机数），否则提示词缓存整轮失效，又慢又贵。
 6. 常用工具名与参数：`read` / `write` / `edit` 用 `path`（write 另有 `content`，edit 另有 `oldText` / `newText`）；`bash` 用 `command`；`web_search` 用 `query`；`grep` / `find` / `ls` 用 `path`。
 7. 规则里要跑命令 / 读文件：`const r = await ctx.callTool('bash', { command: 'pytest -q' })`，结果在 `r.content[0].text`，`r.isError` 表示命令失败。它走的是助手自己的工具——同样的安全审核、同一个沙箱、该弹授权卡照弹。被审核拒绝会抛错，想不让规则因此失效就 try/catch。规则自己发起的调用不会再触发规则。
-8. 作用范围看位置：放在 local-rules 插件里的对所有 Agent 生效；放在某个独立智能体自己目录里的只对它生效（不用判 `ctx.workspaceId`）。只对某个内置角色（编码 / 设计…）生效的，在处理函数开头判 `ctx.roleName`（例：`if (ctx.roleName !== 'coding') return`），不靠文件名。
+8. 作用范围看位置：放在 local-rules 插件里的对所有 Agent 生效；放在某个独立智能体自己目录里的只对它生效（不用判 `ctx.workspaceId`）；放在某个项目的 `rules/` 里的只在这个项目的对话里生效。只对某个内置角色（编码 / 设计…）生效的，在处理函数开头判 `ctx.roleName`（例：`if (ctx.roleName !== 'coding') return`），不靠文件名。
 9. 要跨轮记东西（累计次数、上一轮改过哪些文件、上次提醒是什么时候）用 `ctx.store`：`await ctx.store.get('key')` / `await ctx.store.set('key', value)` / `await ctx.store.delete('key')`。每条规则一个仓库，重启后还在；值必须能转成 JSON，总量 ≤ 256KB。别靠文件（要过审核）或模块级变量（App 重启、文件一改就没了）。典型搭配：`agent_end` 里记下这轮做了什么，`before_agent_start` 里读出来决定要不要加提示。

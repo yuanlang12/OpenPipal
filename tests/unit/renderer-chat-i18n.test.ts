@@ -5,6 +5,7 @@ import { createRendererI18n } from '../../src/renderer/src/i18n'
 import {
   TOOL_PHRASES,
   formatUnknownToolName,
+  subagentName,
   toolLabel,
   toolLabelKey,
   toolOngoing,
@@ -22,10 +23,10 @@ const CHAT_FILES = [
   'src/renderer/src/components/StreamingInlinePreview.tsx',
   'src/renderer/src/components/MermaidBlock.tsx',
   'src/renderer/src/components/RoleArchiveViewer.tsx',
-  'src/renderer/src/components/PermissionModal.tsx',
-  'src/renderer/src/components/QuestionsV2Panel.tsx',
+  'src/renderer/src/components/needs-you/NeedsCard.tsx',
+  'src/renderer/src/components/needs-you/NeedsYouDock.tsx',
+  'src/renderer/src/components/workspace/tabs/QuestionsTab.tsx',
   'src/renderer/src/components/PendingMessageStack.tsx',
-  'src/renderer/src/components/messages/AskUserForm.tsx',
   'src/renderer/src/components/messages/BashOutputCard.tsx',
   'src/renderer/src/components/messages/CodeExecutionCard.tsx',
   'src/renderer/src/components/messages/DocumentCard.tsx',
@@ -96,6 +97,11 @@ describe('renderer chat i18n', () => {
     expect(chinese.t('chat.errors.modelNotConfigured')).toContain('设置 → 模型')
     expect(toolLabel('save_memory', i18n.t)).toBe('Save memory')
     expect(toolOngoing('read_page_content', i18n.t)).toBe('Reading the page...')
+    // 项目任务里请来验收的帮手（verifier 档位）显示人话名字；没有译名的档位名原样、带花括号也不被当成插值
+    expect(subagentName('verifier', chinese.t)).toBe('验收帮手')
+    expect(subagentName('verifier', i18n.t)).toBe('Acceptance checker')
+    expect(subagentName('explorer', chinese.t)).toBe('explorer')
+    expect(subagentName('my-{{x}}-profile', chinese.t)).toBe('my-{{x}}-profile')
   })
 
   it('maps protocol tool names to translation keys without renaming the protocol', () => {
@@ -209,20 +215,20 @@ describe('renderer chat i18n', () => {
     for (const literal of migratedUiLiterals) expect(source).not.toContain(literal)
 
     const input = read('src/renderer/src/components/InputBar.tsx')
-    const questions = read('src/renderer/src/components/QuestionsV2Panel.tsx')
-    const askUser = read('src/renderer/src/components/messages/AskUserForm.tsx')
+    const questions = read('src/renderer/src/components/workspace/tabs/QuestionsTab.tsx')
+    const askUser = read('src/renderer/src/components/needs-you/NeedsYouDock.tsx')
     expect(input).toContain("'请分析这些文件'")
     expect(input).toContain('随消息附图为该圈选区域截图')
     expect(questions).toContain("final[q.id] = t('chat.questions.aiDecisionAnswer')")
     expect(questions).toContain("const note = t('chat.questions.attachedMaterials'")
-    expect(askUser).toContain("values[f.label] || t('chat.askUser.notFilled')")
+    expect(askUser).toContain("valueOf(field) || t('chat.askUser.notFilled')")
   })
 
   it('keeps user, Agent, thinking, tool, and dynamic question content outside translation calls', () => {
     const bubble = read('src/renderer/src/components/MessageBubble.tsx')
     const toolCard = read('src/renderer/src/components/messages/ToolCallCard.tsx')
-    const questions = read('src/renderer/src/components/QuestionsV2Panel.tsx')
-    const permission = read('src/renderer/src/components/PermissionModal.tsx')
+    const questions = read('src/renderer/src/components/workspace/tabs/QuestionsTab.tsx')
+    const permission = read('src/renderer/src/components/needs-you/NeedsYouDock.tsx')
     const bash = read('src/renderer/src/components/messages/BashOutputCard.tsx')
     const codeExecution = read('src/renderer/src/components/messages/CodeExecutionCard.tsx')
     const memoryNotice = read('src/renderer/src/components/messages/MemoryNoticeRow.tsx')
@@ -245,11 +251,18 @@ describe('renderer chat i18n', () => {
     expect(toolCard).toContain('{artifactDisplayTitle}')
     expect(toolCard).not.toContain("replace('预览: '")
     expect(toolCard).toContain('{value}')
-    expect(permission).toContain('{request.reason}')
-    expect(permission).toContain('{value}')
+    // 「需要你」卡：AI 给的原因、参数、题目、选项都原样显示，不过翻译
+    // （要你点头的那张卡搬到了 PermissionCard：对话里的 AI 和应用自己的 Pal 共用）
+    const permissionCard = read('src/renderer/src/components/needs-you/PermissionCard.tsx')
+    expect(permissionCard).toContain(': request.reason}')
+    expect(permissionCard).not.toContain('t(request.reason')
+    expect(permissionCard).toContain('{value}')
+    expect(permission).toContain('title={need.question}')
+    expect(permission).toContain('{option.label}')
     expect(questions).toContain('{q.title}')
     expect(questions).toContain('{q.subtitle}')
-    expect(questions).toContain('>{optStr}</button>')
+    expect(questions).toContain("{value === OTHER ? t('chat.questions.other') : value}")
+    expect(questions).toContain('{opt.label || opt.value}')
     expect(questions).toContain('placeholder={q.placeholder}')
     expect(bash).toContain('navigator.clipboard.writeText(output)')
     expect(bash).toContain('{output || t(')
@@ -274,18 +287,21 @@ describe('renderer chat i18n', () => {
     expect(fileResult).toContain(': skillNameKey ? t(skillNameKey) : skillSlug')
     expect(fileResult).toContain('resolveFileDisplayLabel(archive.docName, t)')
     expect(fileResult).toContain('{filePath}')
-    expect(fileResult).toContain('{content || t(')
+    expect(fileResult).toContain(': content || t(')
+    expect(fileResult).toContain('>{line}</div>')
     expect(document).toContain('{a.title || name}')
-    expect(document).toContain('{a.docType}')
+    expect(document).toContain('a.docType')
     expect(document).toContain('<Markdown content={docContent} />')
     expect(subagent).toContain('toolName: block.name')
-    expect(subagent).toContain('{data.profile || t(')
-    expect(subagent).toContain('{data.modelId}')
+    // 帮手的名字：认得的档位（verifier → 验收帮手）换成人话名字，其余档位名原样显示、不过 t()
+    expect(subagent).toContain("{shownName || t('chat.subagent.unknownProfile')}")
+    expect(read('src/renderer/src/chat/toolPhrases.ts')).toContain("{ defaultValue: '' }) || profile")
+    expect(subagent).toContain('usageParts.push(data.modelId)')
     expect(subagent).toContain('{localizeSubagentError(t, data.errorMessage)}')
     // 非哨兵（模型/网关原文）必须原样返回，不许过 t()
     expect(subagent).toContain('return maxTurns === null ? message :')
-    expect(subagent).toContain('{data.stopReason}')
-    expect(subagent).toContain('<MessageBubble key={m.id} message={m} />')
+    expect(subagent).toContain('{abnormalStop}')
+    expect(subagent).toContain('<MessageBubble key={m.id} message={m} inProcess />')
     expect(roleArchive).toContain('{error.detail || t(')
     expect(roleArchive).toContain('<Markdown content={docText} />')
     expect(roleArchive).toContain('alt={selected}')
@@ -310,25 +326,28 @@ describe('renderer chat i18n', () => {
   it('keeps migrated English text actions fluid or content-sized', () => {
     const bubble = read('src/renderer/src/components/MessageBubble.tsx')
     const paste = read('src/renderer/src/components/messages/shared/PasteButton.tsx')
-    const permission = read('src/renderer/src/components/PermissionModal.tsx')
-    const questions = read('src/renderer/src/components/QuestionsV2Panel.tsx')
+    const componentStyles = read('src/renderer/src/styles/components.css')
     const toolCard = read('src/renderer/src/components/messages/ToolCallCard.tsx')
     const userMessage = read('src/renderer/src/components/messages/UserMessage.tsx')
     const document = read('src/renderer/src/components/messages/DocumentCard.tsx')
     const subagent = read('src/renderer/src/components/messages/SubagentCard.tsx')
 
-    expect(permission).toContain('className="flex-1 text-[12px] py-2')
-    expect(questions).toContain('className="w-full px-5 py-2 text-sm font-medium')
+    // 「需要你」卡底部一排按钮：按内容定宽，一行放不下就换行（英文按钮文字长得多），不会被挤出卡外
+    expect(componentStyles).toContain('.op-needs-foot { display: flex; flex-wrap: wrap;')
     expect(toolCard).toContain('className="mt-1 w-full flex items-center gap-2')
-    expect(userMessage).toContain('text-[11px] text-white/60 px-2')
+    expect(userMessage).toContain('text-sw-xs text-white/60 px-2')
     expect(bubble).toContain('min-w-0 flex-1 flex flex-wrap items-center')
     expect(bubble).toContain('shrink-0 self-end text-chat-small')
     expect(paste).toContain('min-w-0 max-w-full flex items-center')
     expect(paste).toContain('title={label}')
     expect(paste).toContain('className="min-w-0 truncate"')
-    expect(document).toContain('className="flex flex-wrap items-center gap-1 py-1.5 border-t border-border"')
-    expect(subagent).toContain('min-w-0 max-w-[45%] truncate')
-    expect(subagent).toContain('min-w-0 truncate text-chat-label')
+    // 文档行 / 交接行现在是统一的过程行：名字会截断、行尾预览有宽度上限，英文再长也不撑破一行
+    const processRow = read('src/renderer/src/components/messages/shared/processRow.ts')
+    expect(processRow).toContain("processRowLabelCls = 'text-chat-label font-medium text-surface-600 truncate'")
+    expect(processRow).toContain('truncate min-w-0 max-w-[45%]')
+    expect(document).toContain('className={processRowLabelCls}')
+    expect(subagent).toContain('className={processRowLabelCls}')
+    expect(subagent).toContain('flex flex-wrap items-center gap-x-2')
   })
 
   it('keeps projected subagent ids and timestamps stable across locale changes', () => {

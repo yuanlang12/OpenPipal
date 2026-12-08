@@ -8,7 +8,11 @@ const ARTIFACTS_DIR = 'tests/artifacts/acp-desktop-live'
 const mainEntry = join(process.cwd(), 'out', 'main', 'index.js')
 const adapterEntry = join(process.cwd(), 'openpipal-acp', 'dist', 'index.js')
 const CUSTOM_AGENT_ID = 'a1b2c3d4-e5f6-4711-8899-aabbccddeeff'
-const BASE_URL = 'http://127.0.0.1:3031'
+// 默认用产品的固定端口 3031。所有者开着装好的 OpenPipal 时它被占着，这几条就跑不了——
+// 给 OPENPIPAL_ACP_E2E_PORT 换一个端口（App 和适配器都认各自的环境变量），不用让人先退出 App
+const PORT = process.env.OPENPIPAL_ACP_E2E_PORT?.trim() || '3031'
+const BASE_URL = `http://127.0.0.1:${PORT}`
+const PORT_ENV = { OPENPIPAL_HTTP_PORT: PORT }
 
 /**
  * 真机验收：**真** Electron 主进程 + **真** :3031 HTTP/SSE + **真**适配器二进制经 stdio
@@ -96,8 +100,8 @@ async function assertPortFree(): Promise<void> {
     if (!occupied) return
     if (Date.now() >= deadline) {
       throw new Error(
-        ':3031 一直被另一个 OpenPipal 实例占住（多半是上一轮没退干净）。'
-        + '先 `lsof -iTCP:3031 -sTCP:LISTEN -t | xargs kill -9` 再重跑。'
+        `:${PORT} 一直被另一个 OpenPipal 实例占住。是上一轮没退干净的测试实例就先结束它；`
+        + '是你自己开着的 OpenPipal 就别动它，改用 OPENPIPAL_ACP_E2E_PORT=3150 换个端口跑。'
       )
     }
     await new Promise(resolve => setTimeout(resolve, 300))
@@ -111,7 +115,7 @@ async function waitForOurDesktop(home: string): Promise<string> {
     try {
       return (await readFile(tokenPath, 'utf8')).trim().length > 0 && (await fetch(`${BASE_URL}/health`)).ok
     } catch { return false }
-  }, '本实例的 :3031 就绪')
+  }, `本实例的 :${PORT} 就绪`)
   return (await readFile(tokenPath, 'utf8')).trim()
 }
 
@@ -144,7 +148,8 @@ test('真机：编辑器经 ACP 选自定义 Agent、外部改动回推、设置
   }
   const { app, home, dispose } = await launchIsolatedElectron({
     entry: mainEntry,
-    config: { role: 'general', modelConfig: deadModel }
+    config: { role: 'general', modelConfig: deadModel },
+    env: PORT_ENV
   })
   let client: AcpClient | undefined
 
@@ -209,12 +214,13 @@ test('真机：编辑器经 ACP 选自定义 Agent、外部改动回推、设置
 
     // 5) 常驻推送：**一条消息都不发**，编辑器就该收到人格已变
     //    这正是"在桌面端改了，Zed 那边立刻跟着变"的场景
+    //    等的是「说人格已是 design」的那一条：第 3 步选自定义 Agent 的那次推送可能晚到，落在上面清空之后
+    //    （全量跑、机器忙的时候撞到过，取第一条就拿到了它）
     await waitFor(
-      () => client!.updates.some(u => u.update.sessionUpdate === 'config_option_update'),
+      () => client!.updates.some(u => u.update.sessionUpdate === 'config_option_update'
+        && u.update.configOptions?.[0]?.currentValue === 'design'),
       '桌面端改人格后的即时推送', 15_000
     )
-    const pushed = client.updates.find(u => u.update.sessionUpdate === 'config_option_update')
-    expect(pushed.update.configOptions[0].currentValue).toBe('design')
     const conversationAfter = await readDesktopConversation(token, sessionId)
     expect(conversationAfter.workspaceId).toBeUndefined()
     expect(conversationAfter.role).toBe('design')
@@ -275,7 +281,7 @@ test('真机：编辑器经 ACP 选自定义 Agent、外部改动回推、设置
     await page.getByRole('button', { name: '连接', exact: true }).click()
     const panel = page.getByTestId('acp-connections')
     await expect(panel).toBeVisible({ timeout: 10_000 })
-    await expect(panel).toContainText('127.0.0.1:3031')
+    await expect(panel).toContainText(`127.0.0.1:${PORT}`)
     await expect(panel).toContainText('openpipal-live-acceptance · ACP v2')
     await page.screenshot({ path: `${ARTIFACTS_DIR}/live-acp-connections.png` })
   } finally {
@@ -301,7 +307,8 @@ test('真机：斜杠命令落到模型、流式产物走 tool_call_content_chun
 
   const { app, home, dispose } = await launchIsolatedElectron({
     entry: mainEntry,
-    config: { role: 'design', modelConfig: fixtureModel }
+    config: { role: 'design', modelConfig: fixtureModel },
+    env: PORT_ENV
   })
   let client: AcpClient | undefined
 
@@ -376,7 +383,7 @@ test('真机：斜杠命令落到模型、流式产物走 tool_call_content_chun
       '/goal 这一轮结束'
     )
     const withGoal = await readDesktopConversation(token, sessionId)
-    expect(withGoal.config.goal).toMatchObject({ text: '把周报写完', maxTurns: 8, status: 'active' })
+    expect(withGoal.config.goal).toMatchObject({ text: '把周报写完', maxTurns: 3, status: 'active' })
 
     // 下一轮普通对话跑完后，goal loop 会把状态判回来并落盘（fixture 不返 JSON →
     // GoalChecker 走"失败放过"，判定 done）——证明 ACP 设的目标真的进了那个循环
@@ -386,7 +393,13 @@ test('真机：斜杠命令落到模型、流式产物走 tool_call_content_chun
       const conv = await readDesktopConversation(token, sessionId)
       return conv.config?.goal?.status === 'done'
     }, 'goal loop 判定回写', 60_000)
-    // 终态要说人话：用户在编辑器里设了目标，得知道它是达成了还是撞了上限
+    // 终态要说人话：用户在编辑器里设了目标，得知道它是达成了还是撞了上限。
+    // 落盘和这句播报是两条路（播报要经 ACP 桥再转一手），机器忙时播报会比落盘晚到，所以要等它，不能落盘一到就读
+    await waitFor(
+      () => client!.updates.some(u => (u.update.content?.text || '').includes('目标已达成')),
+      '编辑器收到「目标已达成」',
+      15_000
+    )
     const goalNotice = client.updates
       .map(u => u.update.content?.text || '')
       .join('')
@@ -451,7 +464,7 @@ test('真机：内置角色的专属技能进得了编辑器的斜杠菜单，�
   await assertPortFree()
 
   // 没有全局"当前角色"了（统一身份第 4 段）：编辑器要哪个角色，session/new 用 _meta 点名
-  const { app, home, dispose } = await launchIsolatedElectron()
+  const { app, home, dispose } = await launchIsolatedElectron({ env: PORT_ENV })
   let client: AcpClient | undefined
 
   try {
@@ -491,5 +504,107 @@ test('真机：内置角色的专属技能进得了编辑器的斜杠菜单，�
   } finally {
     client?.stop()
     await dispose()
+  }
+})
+
+/**
+ * 图片与文件双向，真 Electron + 真适配器 + 本地 fixture 模型：
+ * 外部发来的图片真的进了模型载荷、附件真的落盘并以路径告诉模型、下一轮还记得那张图；
+ * AI 用 generate_document 登记的文件连内容一起回到客户端（内嵌资源块）。
+ */
+test('真机：外部应用发来的图片和文件进得了模型，AI 交付的文件带得回去', async () => {
+  test.setTimeout(180_000)
+  await assertPortFree()
+
+  const { startQaProvider, QA_PROVIDER_MODEL, QA_PROVIDER_TOKEN } =
+    await import('../../scripts/qa/openai-compatible-fixture.mjs' as string)
+  const modelRequests: any[] = []
+  const provider = await startQaProvider({ port: 0, onRequest: ({ body }: { body: any }) => modelRequests.push(body) })
+  const providerPort = (provider.address() as { port: number }).port
+  const fixtureModel = {
+    provider: 'custom',
+    baseUrl: `http://127.0.0.1:${providerPort}/v1`,
+    apiKey: QA_PROVIDER_TOKEN,
+    model: QA_PROVIDER_MODEL
+  }
+
+  const { app, home, dispose } = await launchIsolatedElectron({
+    entry: mainEntry,
+    config: { role: 'general', modelConfig: fixtureModel },
+    env: PORT_ENV
+  })
+  let client: AcpClient | undefined
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const PDF = Buffer.from('%PDF-1.4 openpipal live').toString('base64')
+  const runTurn = async (sessionId: string, prompt: unknown[], what: string): Promise<void> => {
+    client!.updates.length = 0
+    const accepted = await client!.call('session/prompt', { sessionId, prompt })
+    expect(accepted.error, `${what}：session/prompt 不该报错`).toBeUndefined()
+    await waitFor(
+      () => client!.updates.some(u => u.update.sessionUpdate === 'state_update' && u.update.state === 'idle'),
+      what, 60_000
+    )
+    const idle = client!.updates.find(u => u.update.sessionUpdate === 'state_update' && u.update.state === 'idle')
+    expect(idle.update.stopReason, `${what}：正常结束`).toBe('end_turn')
+  }
+  // 模型载荷里带图片的 user 消息（pi-ai 转成 OpenAI 的 image_url 块）
+  const userMessagesWithImage = (body: any): any[] => (body?.messages || []).filter((m: any) =>
+    m.role === 'user' && Array.isArray(m.content) && m.content.some((part: any) => part.type === 'image_url'))
+
+  try {
+    await (await app.firstWindow()).waitForLoadState('domcontentloaded')
+    const token = await waitForOurDesktop(home)
+    client = startAdapter(home)
+    const init = await client.call('initialize', {
+      protocolVersion: 2,
+      info: { name: 'openpipal-live-rich', version: '1.0.0' },
+      capabilities: {}
+    })
+    expect(init.result.capabilities.session.prompt).toEqual({ image: {}, embeddedContext: {} })
+
+    const cwd = join(home, 'live-rich')
+    await mkdir(cwd, { recursive: true })
+    const sessionId = (await client.call('session/new', { cwd })).result.sessionId
+
+    // 1) 图片 + PDF 附件
+    await runTurn(sessionId, [
+      { type: 'text', text: '看看这张图和这份报告' },
+      { type: 'image', mimeType: 'image/png', data: PNG },
+      { type: 'resource', resource: { uri: 'file:///somewhere-else/report.pdf', mimeType: 'application/pdf', blob: PDF } },
+    ], '发图片和附件这一轮')
+    const firstRequest = modelRequests.at(-1)
+    const withImage = userMessagesWithImage(firstRequest)
+    expect(withImage.length, '图片要进模型载荷').toBe(1)
+    const userText = withImage[0].content.filter((p: any) => p.type === 'text').map((p: any) => p.text).join('\n')
+    expect(userText).toContain('看看这张图和这份报告')
+    expect(userText).toMatch(/📎 report\.pdf .*uploads\/\d+-0-report\.pdf/)
+
+    const stored = await readDesktopConversation(token, sessionId)
+    const storedUser = stored.messages.find((m: any) => m.role === 'user' && m.messageKind !== 'runtime-context')
+    expect(storedUser.images).toEqual([PNG])
+    expect(storedUser.imagePaths).toHaveLength(1)
+    expect(storedUser.fileAttachments).toHaveLength(1)
+    expect(Buffer.from(await readFile(storedUser.fileAttachments[0].path)).toString('base64'), '附件按原字节落盘').toBe(PDF)
+
+    // 2) 下一轮只发文字：那张图还在模型看得到的历史里
+    await runTurn(sessionId, [{ type: 'text', text: '继续' }], '跨轮这一轮')
+    expect(userMessagesWithImage(modelRequests.at(-1)).length, '下一轮历史里还带着那张图').toBe(1)
+
+    // 3) AI 登记一个交付文件 → 客户端收到内嵌资源块，内容与磁盘上一致
+    const deliverable = join(cwd, 'quarterly.pdf')
+    await writeFile(deliverable, Buffer.from('%PDF-1.4 quarterly report'))
+    await runTurn(sessionId, [{ type: 'text', text: `QA_DELIVER_FILE ${deliverable}` }], '交付文件这一轮')
+    const delivered = client.updates
+      .filter(u => u.update.sessionUpdate === 'agent_message_chunk' && u.update.content?.type === 'resource')
+      .map(u => u.update.content.resource)
+    expect(delivered).toEqual([{
+      uri: `file://${deliverable}`,
+      mimeType: 'application/pdf',
+      blob: Buffer.from('%PDF-1.4 quarterly report').toString('base64'),
+    }])
+  } finally {
+    client?.stop()
+    await dispose()
+    await new Promise<void>(resolve => provider.close(() => resolve()))
   }
 })

@@ -48,7 +48,7 @@ window.api = {
 async function openChat(page: Page, model: Record<string, unknown>): Promise<void> {
   await page.addInitScript({ content: mockApi(model) })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.evaluate(async () => {
     const store = (window as any).__chatStore
     await store.getState().newConversation('learner')

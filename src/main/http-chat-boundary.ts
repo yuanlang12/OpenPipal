@@ -1,6 +1,6 @@
 import type { ChatSource } from './agent-runtime/contracts'
 
-export type HttpChatSource = Extract<ChatSource, 'extension' | 'acp'>
+export type HttpChatSource = Extract<ChatSource, 'extension' | 'acp' | 'remote'>
 
 export interface HttpChatBoundaryFailure {
   ok: false
@@ -20,7 +20,7 @@ export function validateHttpChatBodySource(
   if (assertedSource === 'acp') {
     return { ok: false, status: 403, error: 'ACP authorization required' }
   }
-  if (assertedSource === 'extension') {
+  if (assertedSource === 'extension' || assertedSource === 'remote') {
     return { ok: false, status: 400, error: 'Chat source does not match the authenticated transport' }
   }
   return { ok: false, status: 400, error: 'Unsupported HTTP chat source' }

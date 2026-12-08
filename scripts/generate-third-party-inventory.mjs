@@ -390,19 +390,51 @@ async function localLicenseEvidence(rootDir, lockPath, expectedName, expectedVer
   }
 }
 
+/**
+ * npm alias dependencies (`"undici8": "npm:undici@8.10.2"`) install under the alias
+ * path while the lock entry's `name` is the real package. Collect every alias some
+ * lock package actually declares; any other name/path mismatch still fails closed.
+ */
+function declaredNpmAliases(packages) {
+  const aliases = new Map()
+  for (const entry of Object.values(packages)) {
+    for (const group of [
+      entry.dependencies,
+      entry.optionalDependencies,
+      entry.devDependencies,
+      entry.peerDependencies,
+    ]) {
+      for (const [alias, spec] of Object.entries(group ?? {})) {
+        if (typeof spec !== 'string' || !spec.startsWith('npm:')) continue
+        const target = spec.slice('npm:'.length)
+        const versionAt = target.lastIndexOf('@')
+        const targetName = versionAt > 0 ? target.slice(0, versionAt) : target
+        if (!aliases.has(alias)) aliases.set(alias, new Set())
+        aliases.get(alias).add(targetName)
+      }
+    }
+  }
+  return aliases
+}
+
 async function collectPackages(rootDir, manifest, packages, runtimePackagePaths) {
   const records = []
   const runtimePaths = new Set(runtimePackagePaths)
+  const aliases = declaredNpmAliases(packages)
   for (const lockPath of Object.keys(packages).filter(Boolean).sort(compareText)) {
     const packageEntry = packages[lockPath]
     if (!lockPath.includes('node_modules/')) {
       throw new Error(`Unclassified non-root package-lock path: ${lockPath}`)
     }
     const pathName = packageNameFromLockPath(lockPath)
-    if (packageEntry.name !== undefined && packageEntry.name !== pathName) {
+    if (
+      packageEntry.name !== undefined
+      && packageEntry.name !== pathName
+      && !aliases.get(pathName)?.has(packageEntry.name)
+    ) {
       throw new Error(`Package name does not match its lock path: ${lockPath}`)
     }
-    const name = pathName
+    const name = packageEntry.name ?? pathName
     const directType = directTypeFor(name, manifest, lockPath)
     const localEvidence = await localLicenseEvidence(
       rootDir,

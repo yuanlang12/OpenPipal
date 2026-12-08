@@ -28,7 +28,7 @@ export function PasteButton({ text, appName }: { text: string; appName: string }
       onClick={handlePaste}
       title={label}
       aria-label={label}
-      className="min-w-0 max-w-full flex items-center gap-1 text-[11px] text-surface-400 hover:text-brand-600 dark:hover:text-brand-400 transition-colors px-1.5 py-0.5 rounded hover:bg-brand-50 dark:hover:bg-brand-900/30"
+      className="min-w-0 max-w-full flex items-center gap-1 text-sw-xs text-surface-400 hover:text-brand-600 dark:hover:text-brand-400 transition-colors px-1.5 py-0.5 rounded hover:bg-brand-50 dark:hover:bg-brand-900/30"
     >
       {status === 'success' ? (
         <>

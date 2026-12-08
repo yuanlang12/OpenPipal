@@ -1,9 +1,4 @@
 import path from 'node:path'
-import {
-  JsonlSessionRepo,
-  type JsonlSessionMetadata,
-  type Session,
-} from '@earendil-works/pi-agent-core'
 import { isSafeConversationStorageId } from '../attachment-store'
 import {
   normalizeStoredMessage,
@@ -13,6 +8,7 @@ import {
 } from '../conversation-store'
 import { dataPath } from '../data-root'
 import { projectConversation, projectMessageBranch, summarizeConversation } from './conversation-projector'
+import { V4SessionLog, V4SessionRepo, type SessionLogMetadata } from './jsonl-v4-session-log'
 import {
   OPENPIPAL_MESSAGE_EVENT,
   OPENPIPAL_PRODUCT_SNAPSHOT,
@@ -24,7 +20,7 @@ import {
   type OpenPipalSessionHeader,
 } from './openpipal-session-events'
 import { SecureSessionFileSystem } from './secure-session-filesystem'
-import { SessionIndex } from './session-index'
+import { SessionIndex, type SessionIndexEntry } from './session-index'
 import { resolveAgentId } from '../../shared/agent-identity'
 import type {
   CreateOpenPipalSession,
@@ -64,23 +60,23 @@ function productSnapshotOf(conversation: Conversation): OpenPipalProductSnapshot
 }
 
 /**
- * Append-only OpenPipal storage on Pi's public v4 JsonlSessionRepo.
+ * Append-only OpenPipal storage in the JSONL v4 session format (V4SessionLog).
  *
- * This class deliberately does not run AgentHarness. It stores exact product
- * messages as namespaced custom entries so no OpenPipal-only field is lost,
- * while Pi continues to own sequencing, parent links, lanes and torn-tail
- * repair. The Runtime's existing model-context projector stays independent.
+ * It stores exact product messages as namespaced custom entries so no
+ * OpenPipal-only field is lost; the log owns sequencing, parent links, lanes
+ * and torn-tail repair. The Runtime's existing model-context projector stays
+ * independent.
  */
 export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
   readonly root: string
   readonly sessionsRoot: string
   readonly namespaceCwd: string
   readonly fileSystem: SecureSessionFileSystem
-  readonly repo: JsonlSessionRepo
+  readonly repo: V4SessionRepo
   readonly index: SessionIndex
 
-  private readonly sessions = new Map<string, Session<JsonlSessionMetadata>>()
-  private readonly metadata = new Map<string, JsonlSessionMetadata>()
+  private readonly sessions = new Map<string, V4SessionLog>()
+  private readonly metadata = new Map<string, SessionLogMetadata>()
   /** In-process projection cache. The JSONL log remains authoritative across restart. */
   private readonly projections = new Map<string, Conversation>()
   private readonly queues = new Map<string, Promise<unknown>>()
@@ -90,7 +86,7 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
     this.sessionsRoot = path.join(this.root, 'logs')
     this.namespaceCwd = path.join(this.root, 'openpipal')
     this.fileSystem = new SecureSessionFileSystem(this.root)
-    this.repo = new JsonlSessionRepo({ fs: this.fileSystem, sessionsRoot: this.sessionsRoot })
+    this.repo = new V4SessionRepo(this.fileSystem, this.sessionsRoot)
     this.index = new SessionIndex(this.fileSystem, this.root)
   }
 
@@ -107,18 +103,24 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
     })
   }
 
-  private async findMetadata(conversationId: string): Promise<JsonlSessionMetadata | null> {
+  private async findMetadata(conversationId: string): Promise<SessionLogMetadata | null> {
     const cached = this.metadata.get(conversationId)
     if (cached) return cached
-    const matches = (await this.repo.list({ cwd: this.namespaceCwd }))
-      .filter((item) => item.id === conversationId && readSessionHeader(item.metadata)?.conversationId === conversationId)
+    const listed = (await this.repo.list(this.namespaceCwd))
+      .filter((item) => readSessionHeader(item.metadata)?.conversationId === item.id)
+    const matches = listed.filter((item) => item.id === conversationId)
     if (matches.length > 1) throw new Error(`Duplicate JSONL sessions found for ${conversationId}`)
-    const found = matches[0]
-    if (found) this.metadata.set(conversationId, found)
-    return found ?? null
+    // 这一趟已经把整个目录的文件头都读了，顺手把别的会话也记下——否则启动时逐个会话恢复，
+    // 每个都重新扫一遍全目录（N 个会话读 N² 次文件头，窗口要等它跑完才出来）。重复 id 的不记，留给上面那条报错。
+    const seen = new Map<string, number>()
+    for (const item of listed) seen.set(item.id, (seen.get(item.id) ?? 0) + 1)
+    for (const item of listed) {
+      if (seen.get(item.id) === 1 && !this.metadata.has(item.id)) this.metadata.set(item.id, item)
+    }
+    return matches[0] ?? null
   }
 
-  private async openSession(conversationId: string): Promise<Session<JsonlSessionMetadata> | null> {
+  private async openSession(conversationId: string): Promise<V4SessionLog | null> {
     const cached = this.sessions.get(conversationId)
     if (cached) return cached
     const metadata = await this.findMetadata(conversationId)
@@ -129,7 +131,7 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
   }
 
   private async appendMessageEvent(
-    session: Session<JsonlSessionMetadata>,
+    session: V4SessionLog,
     operation: OpenPipalMessageEvent['operation'],
     message: StoredMessage
   ): Promise<string> {
@@ -138,17 +140,14 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
       operation,
       message,
     }
-    return session.appendCustomEntry(OPENPIPAL_MESSAGE_EVENT, toJsonValue(event))
+    return session.appendCustomEntry('main', OPENPIPAL_MESSAGE_EVENT, toJsonValue(event))
   }
 
   private async appendProductSnapshot(
-    session: Session<JsonlSessionMetadata>,
+    session: V4SessionLog,
     snapshot: OpenPipalProductSnapshot
   ): Promise<string> {
-    return session.view('product').appendCustomEntry(
-      OPENPIPAL_PRODUCT_SNAPSHOT,
-      toJsonValue(snapshot)
-    )
+    return session.appendCustomEntry('product', OPENPIPAL_PRODUCT_SNAPSHOT, toJsonValue(snapshot))
   }
 
   private cacheProjection(conversation: Conversation): Conversation {
@@ -159,7 +158,7 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
 
   private async loadProjection(
     conversationId: string,
-    session: Session<JsonlSessionMetadata>
+    session: V4SessionLog
   ): Promise<Conversation> {
     const cached = this.projections.get(conversationId)
     if (cached) return cached
@@ -180,9 +179,9 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
 
   private async refreshedMetadata(
     conversationId: string,
-    session: Session<JsonlSessionMetadata>
-  ): Promise<JsonlSessionMetadata> {
-    const metadata = await session.getMetadata()
+    session: V4SessionLog
+  ): Promise<SessionLogMetadata> {
+    const metadata = session.getMetadata()
     const fileInfo = await this.fileSystem.fileInfo(metadata.path)
     if (!fileInfo.ok) throw fileInfo.error
     const refreshed = { ...metadata, modifiedAt: fileInfo.value.mtimeMs }
@@ -198,6 +197,7 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
       await this.index.upsert({
         summary: summarizeConversation(conversation),
         sourceModifiedAt: metadata.modifiedAt,
+        openOperation: session.findOpenOperations('main').length > 0,
       })
     } catch (error) {
       // The index is derived. A failed refresh must never turn an acknowledged
@@ -226,7 +226,7 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
       if (!metadata || Array.isArray(metadata) || typeof metadata !== 'object') {
         throw new Error('OpenPipal session header must be a JSON object')
       }
-      let session: Session<JsonlSessionMetadata> | undefined
+      let session: V4SessionLog | undefined
       try {
         session = await this.repo.create({
           id: conversation.id,
@@ -242,7 +242,7 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
           ...conversation,
           messages: persistableMessages(conversation.messages),
         }))
-        const createdMetadata = await session.getMetadata()
+        const createdMetadata = session.getMetadata()
         this.sessions.set(conversation.id, session)
         this.metadata.set(conversation.id, createdMetadata)
         const persistedConversation = {
@@ -258,7 +258,7 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
         }
       } catch (error) {
         if (session) {
-          try { await this.repo.delete(await session.getMetadata()) } catch { /* best-effort rollback */ }
+          try { await this.repo.delete(session.getMetadata()) } catch { /* best-effort rollback */ }
         }
         this.sessions.delete(conversation.id)
         this.metadata.delete(conversation.id)
@@ -282,7 +282,7 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
     return this.serialize(conversationId, async () => {
       const session = await this.openSession(conversationId)
       if (!session) return null
-      const metadata = await session.getMetadata()
+      const metadata = session.getMetadata()
       const header = readSessionHeader(metadata.metadata)
       if (!header) throw new Error(`Session ${conversationId} is not an OpenPipal JSONL session`)
       return {
@@ -293,8 +293,24 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
     })
   }
 
+  /**
+   * 索引新鲜就把它原样给出来——只列一次目录比对 mtime，不打开任何会话文件。
+   * 不新鲜（缺了、条数或 mtime 对不上、目录里混进了认不出的文件）返回 null。
+   */
+  private async freshIndexEntries(): Promise<SessionIndexEntry[] | null> {
+    try {
+      return await this.index.readEntriesIfFresh(await this.repo.listFiles(this.namespaceCwd))
+    } catch (error) {
+      console.warn('[SessionIndex] 摘要索引不可读，将从 JSONL 重建:', error)
+      return null
+    }
+  }
+
   async list() {
-    const metadata = (await this.repo.list({ cwd: this.namespaceCwd }))
+    // 快路：侧栏每发一句话就要列一次会话，冷启动也要列——索引新鲜时不该为此把每个文件的头读一遍
+    const fresh = await this.freshIndexEntries()
+    if (fresh) return fresh.map((entry) => entry.summary).sort((left, right) => right.updatedAt - left.updatedAt)
+    const metadata = (await this.repo.list(this.namespaceCwd))
       .filter((item) => readSessionHeader(item.metadata)?.conversationId === item.id)
     let indexed: ConversationSummary[] | null = null
     try {
@@ -306,11 +322,14 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
       console.warn('[SessionIndex] 摘要索引不可读，将从 JSONL 重建:', error)
     }
     if (indexed) return indexed.sort((left, right) => right.updatedAt - left.updatedAt)
+    const openOperationById = new Map<string, boolean>()
     const summaries = await Promise.all(metadata.map((item) => this.serialize(item.id, async () => {
       try {
         this.metadata.set(item.id, item)
         const session = await this.openSession(item.id)
         if (!session) return null
+        // 反正整条都打开了：顺手记下有没有未收口的操作，启动恢复就不用再逐条打开一遍
+        openOperationById.set(item.id, session.findOpenOperations('main').length > 0)
         return summarizeConversation(this.cacheProjection(await projectConversation(session)))
       } catch (error) {
         // One damaged conversation must not hide every healthy session from the
@@ -329,6 +348,7 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
       await this.index.replace(resolved.map((summary) => ({
         summary,
         sourceModifiedAt: modifiedAtById.get(summary.id)!,
+        openOperation: openOperationById.get(summary.id),
       })))
     } catch (error) {
       console.warn('[SessionIndex] 摘要索引重建失败，JSONL 权威数据不受影响:', error)
@@ -491,16 +511,16 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
       const session = await this.openSession(conversationId)
       if (!session) return null
       const conversation = await this.loadProjection(conversationId, session)
-      const existing = await session.findOpenOperations('main', { limit: 1 })
+      const existing = session.findOpenOperations('main')
       if (existing.length > 0) {
         throw new Error(`Conversation ${conversationId} already has an unfinished operation`)
       }
-      const runId = session.idGenerator.next()
+      const runId = session.newId()
       await session.appendRecord({
         id: runId,
         type: 'operation_started',
         lane: 'main',
-        sourceLeafId: await session.getLeafId(),
+        sourceLeafId: session.leafOf('main'),
         intent: {
           kind: 'run',
           originalPrompt: [],
@@ -528,10 +548,10 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
       const session = await this.openSession(conversationId)
       if (!session) return false
       const conversation = await this.loadProjection(conversationId, session)
-      const open = await session.findOpenOperations('main', { limit: 2 })
+      const open = session.findOpenOperations('main')
       if (!open.some((operation) => operation.id === runId)) return false
       await session.appendRecord({
-        id: session.idGenerator.next(),
+        id: session.newId(),
         type: 'operation_finished',
         lane: 'main',
         runId,
@@ -543,13 +563,57 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
     })
   }
 
+  /**
+   * 启动时给「上次运行到一半 App 就退了」的会话补中断提示。返回补了几条。
+   *
+   * 只打开可能有事的会话：索引新鲜时，标着「确认没有未收口操作」的直接跳过（见 SessionIndexEntry.openOperation）；
+   * 标着有 / 不知道（升级前的旧索引）的才逐条检查，查过没事的顺手标成「没有」，下次启动不再打开。
+   * 索引不新鲜（缺了、条数或 mtime 对不上）时先由 list() 从 JSONL 重建——重建本来就要打开每一条，标记随之补齐。
+   *
+   * 不是能力拐杖：这是崩溃后的收口，模型替代不了；这里只是不再为了它每次启动都把全部历史读一遍。
+   */
+  async recoverInterruptedOperations(): Promise<{ recovered: number; checked: number; total: number }> {
+    let entries = await this.freshIndexEntries()
+    if (!entries) {
+      await this.list() // 不新鲜：从 JSONL 重建（重建时顺带把标记补齐）
+      entries = await this.freshIndexEntries()
+    }
+    // 重建后还是对不上（有会话坏到投影不出来、被隔离在索引之外）：只能逐条检查
+    const allIds = entries
+      ? entries.map((entry) => entry.summary.id)
+      : (await this.repo.list(this.namespaceCwd))
+          .filter((item) => readSessionHeader(item.metadata)?.conversationId === item.id)
+          .map((item) => item.id)
+    const candidates = entries
+      ? entries.filter((entry) => entry.openOperation !== false).map((entry) => entry.summary.id)
+      : allIds
+    let recovered = 0
+    const clean: string[] = []
+    for (const conversationId of candidates) {
+      try {
+        if (await this.recoverInterruptedOperation(conversationId)) recovered += 1
+        else clean.push(conversationId)
+      } catch (error) {
+        // Corrupt operation state is isolated to its conversation. Do not
+        // replay tools and do not prevent healthy sessions from starting.
+        console.error(`[Conversation] 会话 ${conversationId} 的中断状态无法自动收口:`, error)
+      }
+    }
+    try {
+      await this.index.markOperationsClosed(clean)
+    } catch (error) {
+      console.warn('[SessionIndex] 记录「已确认收口」失败，下次启动会再检查一遍:', error)
+    }
+    return { recovered, checked: candidates.length, total: allIds.length }
+  }
+
   async recoverInterruptedOperation(conversationId: string): Promise<boolean> {
     if (!isSafeConversationStorageId(conversationId)) return false
     return this.serialize(conversationId, () => this.guardProjection(conversationId, async () => {
       const session = await this.openSession(conversationId)
       if (!session) return false
       const current = await this.loadProjection(conversationId, session)
-      const open = await session.findOpenOperations('main', { limit: 2 })
+      const open = session.findOpenOperations('main')
       if (open.length === 0) return false
       if (open.length > 1) {
         throw new Error(`Conversation ${conversationId} has multiple unfinished operations`)
@@ -567,7 +631,7 @@ export class PiV4JsonlSessionStore implements OpenPipalSessionStore {
       }
       await this.appendMessageEvent(session, 'update', warning)
       await session.appendRecord({
-        id: session.idGenerator.next(),
+        id: session.newId(),
         type: 'operation_finished',
         lane: 'main',
         runId: operation.id,

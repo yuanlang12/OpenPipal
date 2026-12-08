@@ -13,7 +13,8 @@ import { join } from 'path'
 import { LOCAL_RULES_PLUGIN, type HookNotice, type HookSource } from '../../shared/hook-contract'
 import { getPluginsRootDir, PLUGIN_SCHEMA_URL } from '../plugin-manager'
 import { getWorkspaceDir, getWorkspaceName } from '../agent-workspace-store'
-import { agentSource, containerOf, hooksDisabledByEnv, pluginSource, probeHookChanges, snapshotHookSignatures, type HookScope } from './hook-registry'
+import { getTeamDir, readTeam } from '../team-store'
+import { agentSource, containerOf, hooksDisabledByEnv, pluginSource, probeHookChanges, snapshotHookSignatures, teamSource, type HookScope } from './hook-registry'
 
 export { LOCAL_RULES_PLUGIN }
 
@@ -30,11 +31,18 @@ export interface RuleRequest {
   roleName?: string
   /** 在哪个独立智能体（我的 Agents）里提的：规则写进它自己的 hooks/，只对它生效、跟着它走 */
   workspaceId?: string
+  /**
+   * 在哪个项目（团队）的对话里提的：规则写进项目的 rules/（有频道写频道的），只在这个项目里生效。
+   * 2026-12-01 项目对话不再借组长 Pal 的身份跑之后加的——不然这类规则会落进全局，所有对话都受它管
+   */
+  teamId?: string
+  channel?: string
 }
 
 export interface RuleWriterInput extends RuleRequest {
   /**
-   * 写手唯一可读写的目录 = 规则文件所在的 hooks/ 本身（全局：plugins/local-rules/hooks；独立智能体：agents/<id>/hooks）。
+   * 写手唯一可读写的目录 = 规则文件所在的目录本身（全局：plugins/local-rules/hooks；独立智能体：agents/<id>/hooks；
+   * 项目：teams/<id>/rules，有频道是 teams/<id>/channels/<频道>/rules）。
    * 只给 hooks/ 不给上一层：独立智能体的目录里还有 agent.md / memory / skills，一条规则不该有改人设的权限
    */
   rulesDir: string
@@ -108,10 +116,27 @@ export function ensureAgentRulesDir(workspaceId: string): string {
   return dir
 }
 
+/** 项目自己的规则目录：`teams/<id>/rules/`（有频道是频道的），规则文件直接放在里面（和规则页、注册表认的同一处） */
+export function ensureTeamRulesDir(teamId: string, channel?: string): string {
+  const dir = channel ? join(getTeamDir(teamId), 'channels', channel, 'rules') : join(getTeamDir(teamId), 'rules')
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
 function sourceFor(request: RuleRequest): HookSource {
+  if (request.teamId) {
+    const name = readTeam(request.teamId)?.name || request.teamId
+    return teamSource(request.teamId, request.channel ? `${name} › ${request.channel}` : name)
+  }
   return request.workspaceId
     ? agentSource(request.workspaceId, getWorkspaceName(request.workspaceId))
     : pluginSource(LOCAL_RULES_PLUGIN)
+}
+
+/** 规则落哪：项目 > 独立智能体 > 全局。位置即范围，规则文件里不用再判是谁 */
+function rulesDirFor(request: RuleRequest): string {
+  if (request.teamId) return ensureTeamRulesDir(request.teamId, request.channel)
+  return join(request.workspaceId ? ensureAgentRulesDir(request.workspaceId) : ensureLocalRulesPlugin(), 'hooks')
 }
 
 /**
@@ -148,10 +173,12 @@ async function writeRule(request: RuleRequest, options: RequestRuleOptions): Pro
 async function produceNotices(request: RuleRequest, writer: RuleWriter | undefined): Promise<HookNotice[]> {
   if (hooksDisabledByEnv()) return [failureNotice(request, '规则功能已被 OPENPIPAL_DISABLE_HOOKS 关闭')]
   if (!writer) return [failureNotice(request, '后台写手未就绪')]
-  const rulesDir = join(request.workspaceId ? ensureAgentRulesDir(request.workspaceId) : ensureLocalRulesPlugin(), 'hooks')
+  const rulesDir = rulesDirFor(request)
   // 基线在写手开跑前拍：探针只报这次写出来的文件；探针自己会把基线推到"此刻"，
-  // 所以重写那一轮只看到重写期间改过的文件。范围就是写手能写的地方：插件 + 提规则的那个 Agent
-  const scope: HookScope = { workspaceId: request.workspaceId }
+  // 所以重写那一轮只看到重写期间改过的文件。范围就是写手能写的地方：插件 + 提规则的那个 Agent / 项目
+  const scope: HookScope = request.teamId
+    ? { teamId: request.teamId, ...(request.channel ? { channel: request.channel } : {}) }
+    : { workspaceId: request.workspaceId }
   const baseline = snapshotHookSignatures(scope)
   let previousError: string | undefined
   let notices: HookNotice[] = []

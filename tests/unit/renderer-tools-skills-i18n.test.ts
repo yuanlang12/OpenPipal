@@ -73,34 +73,45 @@ describe('renderer Tools and Skills Hub i18n', () => {
     expect(tools).toContain('role="tablist"')
     expect(tools).toContain('role="tab"')
     expect(tools).toContain('aria-selected={activeTab === tab.key}')
-    expect(tools).toContain('role="switch"')
-    expect(tools).toContain('aria-checked={p.enabled}')
-    expect(tools).toContain("aria-label={t('toolsHub.mcp.deleteServer'")
-    expect(tools).toContain("aria-label={t('toolsHub.cli.deleteTool'")
+    // 开关统一走 SkillsHub 里的 Switch：它自己带 role="switch" + aria-checked + aria-label
+    expect(skills).toContain('role="switch"')
+    expect(skills).toContain('aria-checked={checked}')
+    expect(skills).toContain('aria-label={label}')
+    expect(tools).toContain('checked={p.enabled}')
+    expect(tools).toContain("label={t('toolsHub.plugins.toggleNamed', { name: p.name })}")
+    expect(tools).toContain("checked={rule.status !== 'off'}")
+    // 图标按钮走 ui/IconButton：label 就是 aria-label（也是悬停提示），必须本地化
+    expect(read('src/renderer/src/components/ui/IconButton.tsx')).toContain('aria-label={label}')
+    expect(tools).toContain("label={t('toolsHub.mcp.deleteServer'")
+    expect(tools).toContain("label={t('toolsHub.cli.deleteTool'")
+    expect(tools).toContain("label={t('toolsHub.rules.deleteNamed'")
 
     expect(skills).toContain('role="dialog"')
     expect(skills).toContain('aria-modal="true"')
-    expect(skills).toContain('role="switch"')
-    expect(skills).toContain('aria-checked={skill.enabled}')
+    expect(skills).toContain('checked={skill.enabled}')
     expect(skills).toContain("aria-current={selectedFile === f.path ? 'true' : undefined}")
-    expect(skills).toContain("aria-label={t('common.actions.close')}")
-    expect(skills).toContain('focus-visible:ring-2')
+    expect(skills).toContain("label={t('common.actions.close')}")
+    expect(skills).toContain("label={t('toolsHub.skills.backToList')}")
+    // 点开技能的那块区域键盘聚焦时有环（全 App 同一种聚焦环）
+    expect(skills).toContain('focus-visible:[box-shadow:var(--op-focus-ring)]')
   })
 
   it('allows long translations and external metadata to shrink or wrap at narrow widths', () => {
     const tools = read('src/renderer/src/components/ToolsHub.tsx')
     const skills = read('src/renderer/src/components/SkillsHub.tsx')
 
-    expect(tools).toContain('px-4 sm:px-8')
-    expect(tools).toContain('flex flex-col sm:flex-row')
-    expect(tools).toContain('w-full min-w-0 flex-1')
+    // 页面左右留白交给 ui/Page（窄于 520 时自动收成 16），这里不再各写一套
+    expect(tools).toContain('<Page')
+    expect(tools).toMatch(/flex flex-col gap-2 sm:flex-row/)
+    expect(tools).toContain('min-w-0 flex-1')
     expect(tools).toContain('flex flex-wrap items-center')
     expect(tools).toContain('min-w-0 break-words')
-    expect(tools).toContain('text-[12px] break-all')
+    expect(tools).toContain('block break-all text-sw-sm')
     expect(tools).toContain('truncate')
     expect(tools).toContain('min-w-0 max-w-full')
 
-    expect(skills).toContain('flex flex-col sm:flex-row')
+    // 搜索框和「导入技能」并排：搜索框可以收窄（min-w-0），按钮宽度跟着译文走
+    expect(skills).toContain('relative min-w-0 flex-1')
     expect(skills).toContain('flex flex-wrap items-center')
     expect(skills).toContain('min-w-0')
     expect(skills).toContain('break-all')

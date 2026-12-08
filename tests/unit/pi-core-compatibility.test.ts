@@ -9,7 +9,7 @@ import {
 
 // 三个包必须同一个精确版本：混版会让 AgentTool 之类的类型对不上（0.84.1 的 pi-agent-core
 // 配 0.84.2 的 pi-coding-agent 会直接把 tsc 打红）。升级时只改这一行。
-const PI_RUNTIME_VERSION = '0.84.4'
+const PI_RUNTIME_VERSION = '1.8.0'
 
 describe('pi-core Node compatibility gate', () => {
   it(`keeps the official Pi runtime packages on one exact ${PI_RUNTIME_VERSION} contract`, () => {
@@ -28,8 +28,9 @@ describe('pi-core Node compatibility gate', () => {
   it('resolves no nested 0.83 copy of the three Pi runtime packages', () => {
     const lock = JSON.parse(fs.readFileSync(path.resolve('package-lock.json'), 'utf8'))
     const runtimePackage = /node_modules\/@earendil-works\/pi-(?:agent-core|ai|coding-agent)$/
+    // The 0.84.4 oracle alias brings its own pi-ai; it is dev-only and never reaches the app.
     const resolved = Object.entries(lock.packages as Record<string, { version?: string }>)
-      .filter(([packagePath]) => runtimePackage.test(packagePath))
+      .filter(([packagePath]) => runtimePackage.test(packagePath) && !packagePath.startsWith('node_modules/pi-agent-core-0844/'))
       .map(([packagePath, value]) => ({ packagePath, version: value.version }))
 
     expect(resolved.length).toBeGreaterThanOrEqual(3)

@@ -56,12 +56,26 @@ interface ThemeActions {
   exportToString: () => string
 }
 
+/** 2026-11-18 之前暗色默认主题里的那一组状态色：danger 和 warning 同为 #D9A57E，深底上分不开 */
+const LEGACY_DARK_SEMANTIC = { success: '#A8BB87', danger: '#D9A57E', warning: '#D9A57E', info: '#8FA8BC', diffAdded: '#A8BB87', diffRemoved: '#D9A57E', skill: '#A8BB87' }
+
+/**
+ * 老用户存下来的主题里带着旧的暗色状态色。只有「和旧默认值一模一样」（说明用户没动过这一组）时才换成新默认值；
+ * 用户自己调过哪怕一个，就整组保持原样——那是他的选择。
+ */
+function upgradeLegacyDarkSemantic(theme: OpenPipalTheme): OpenPipalTheme {
+  const stored = theme.dark?.semantic as Record<string, string | undefined> | undefined
+  if (!stored) return theme
+  const untouched = Object.entries(LEGACY_DARK_SEMANTIC).every(([key, value]) => (stored[key] ?? '').toUpperCase() === value)
+  return untouched ? { ...theme, dark: { ...theme.dark, semantic: DEFAULT_THEME.dark.semantic } } : theme
+}
+
 function loadFromStorage(): OpenPipalTheme {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return DEFAULT_THEME
     const parsed = parseThemeString(raw)
-    return parsed ?? DEFAULT_THEME
+    return parsed ? upgradeLegacyDarkSemantic(parsed) : DEFAULT_THEME
   } catch {
     return DEFAULT_THEME
   }

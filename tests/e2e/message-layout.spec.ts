@@ -57,7 +57,7 @@ const FINAL_TEXT = '北京今天晴,气温 25°C,适合外出。'
 async function setupTurn(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.evaluate(async (texts) => {
     const store = (window as any).__chatStore
     await store.getState().newConversation('learner')
@@ -118,7 +118,7 @@ test.describe('消息体布局', () => {
   test('历史列表角色图标用 Lucide(非 emoji)', async ({ page }) => {
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     await page.evaluate(async () => {
       const store = (window as any).__chatStore
       await store.getState().newConversation('learner')
@@ -166,7 +166,7 @@ const VISUALIZER_HTML = '<html><body style="margin:0"><svg width="100" height="6
 async function setupFocusTurn(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.evaluate(async ({ narration, conclusion, html }) => {
     const store = (window as any).__chatStore
     await store.getState().newConversation('learner')
@@ -297,7 +297,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
     await page.screenshot({ path: `${ARTIFACTS_DIR}/F4-deliverable-always-visible.png` })
   })
 
-  test('F6: 收敛态摘要条 chevron 默认隐身,hover 后浮现(展开控件不常显)', async ({ page }) => {
+  test('F6: 收着时 chevron 默认隐身、hover 后浮现；展开着常显(它就是「收起」),收回去又隐身', async ({ page }) => {
     await setupFocusTurn(page)
 
     const bar = page.locator('[data-testid="process-group-toggle"]')
@@ -308,14 +308,18 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
     await bar.hover()
     await expect.poll(() => chevron.evaluate(el => getComputedStyle(el).opacity)).toBe('1')
 
-    // 鼠标点一下再移开:必须回到隐身。:focus-within 会把刚点过的那一行钉住不走
-    // (Chromium 点按钮同样给焦点),同一个控件因为点没点过而长得不一样 —— 用户实锤的
-    // 「交互规范不一致」。现在走 :focus-visible,鼠标点不触发。
+    // 点开再移开鼠标:箭头留着。所有者 2026-11-18:点开的地方要同时有收起 —— 过程不限行数全摆出来,
+    // 不想看了得一眼找得到往哪收。长相跟着「展开没展开」走(状态),不是跟着「点没点过」走(焦点)。
     await bar.click()
     await page.mouse.move(5, 5)
-    await expect.poll(() => chevron.evaluate(el => getComputedStyle(el).opacity)).toBe('0')
-    // 展开态同样不常显 chevron:下面已经铺着内容,状态不需要一个常驻箭头来说明
     await expect(page.locator('[data-testid="process-think-group"]')).toBeVisible()
+    await expect.poll(() => chevron.evaluate(el => getComputedStyle(el).opacity)).toBe('1')
+
+    // 收回去再移开:必须回到隐身。:focus-within 会把刚点过的那一行钉住不走(Chromium 点按钮同样给焦点),
+    // 同一个收着的控件因为点没点过而长得不一样 —— 用户实锤的「交互规范不一致」。现在走 :focus-visible,鼠标点不触发。
+    await bar.click()
+    await page.mouse.move(5, 5)
+    await expect(bar).toHaveAttribute('aria-expanded', 'false')
     await expect.poll(() => chevron.evaluate(el => getComputedStyle(el).opacity)).toBe('0')
     // 键盘可达性不能一起丢掉:**用键盘**回到这一行时(:focus-visible)仍然要浮现。
     // 必须真按 Tab —— 浏览器按"最后一次输入是不是键盘"来判定 focus-visible,
@@ -335,7 +339,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
     // 正是 agent 开跑的时刻(主进程在 turn 开始时广播、重试会覆盖),拿它当锚点 → 4 秒。
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     await page.evaluate(async () => {
       const store = (window as any).__chatStore
       await store.getState().newConversation('learner')
@@ -362,7 +366,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
     // 分割线自己就在扫光 + 报真实秒数,方框点点是同一件事说两遍。
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     const t0 = 1787018758000
     const live = [
       { id: 'u1', role: 'user', content: '查一下特征值分解,顺便做张卡片', timestamp: t0, messageKind: 'user' },
@@ -412,7 +416,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
   test('F15: 思考正文生成中自动贴底,用户上滑后交出控制权', async ({ page }) => {
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     const t0 = 1787018758000
     const line = (i: number) => `第 ${i} 行推理:先看条件,再看结论,最后检查边界。\n`
     const seed = (n: number) => Array.from({ length: n }, (_, i) => line(i + 1)).join('')
@@ -472,7 +476,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
   test('F17: 单条探索不折叠;全局 focus 开关能覆盖手动展开过的轮次', async ({ page }) => {
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     const t0 = 1787018758000
 
     // 评审存量 A:一条搜索折成"探索 · 1 搜索"是净亏 —— 收起态连搜了什么都没有。
@@ -531,7 +535,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
     // 评审 #8:thinkingMs=400 四舍五入成 0,和正上方"不足 1 秒不写秒数"的分割线自相矛盾。
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     const t0 = 1787018758000
     await page.evaluate(async (t0) => {
       const store = (window as any).__chatStore
@@ -574,7 +578,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
     // 步骤之间仍补一行标记，但**不能是带边框的气泡**。
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     const t0 = Date.now() - 2100
     const bar = page.locator('[data-testid="process-group-toggle"]')
 
@@ -634,7 +638,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
   test('F15: 重启恢复提示是产品状态卡，不冒充 AI 回答', async ({ page }) => {
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     const t0 = Date.now() - 5000
     await page.evaluate(async (t0) => {
       const store = (window as any).__chatStore
@@ -675,7 +679,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
     // 用户要求(2026-08-18):"只要有 AI 的内容就带,哪怕是发了 prompt 以后 AI 服务本身报错了"。
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
 
     const seed = async (messages: unknown[]) => {
       await page.evaluate(async (messages) => {
@@ -730,7 +734,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
   test('F7: 执行中只有一条分割线,且分割线上没有展开控件(交付物不切断过程)', async ({ page }) => {
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     // 执行中的一轮:思考 → 工具 → 交付物(artifact)→ 又一段思考,结论还没来
     await page.evaluate(async (html) => {
       const store = (window as any).__chatStore
@@ -762,7 +766,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
   test('F8: 纯空白的 assistant 消息既不画第二条分割线,也不留空气泡', async ({ page }) => {
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     // 真机实录:模型调工具前先吐了 "\n\n",被 flush 成一条 content='\n\n' 的 assistant 消息。
     // 它曾经占一条 final 段,把过程切成两截 —— 台面上是"空气泡 + 复制"再加一条无字的横线。
     await page.evaluate(async () => {
@@ -790,7 +794,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
   test('F9: AI 侧铺满整栏,用户气泡仍然收窄', async ({ page }) => {
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     const LONG_USER = '帮我把这段很长的问题原样保留下来,我要看它会不会一直撑到整栏那么宽,还是停在 85% 就收住'
     const LONG_AI = 'AI 的回答应当铺满整栏,读起来像一篇文章而不是一列细条,这样代码块表格和图卡都不会被挤扁。'
     await page.evaluate(async (texts) => {
@@ -828,7 +832,7 @@ test.describe('Focus 模式:turn 完成态收敛', () => {
   test('F10: 执行中思考行写「思考中」,不再重复一个"努力思考中"气泡', async ({ page }) => {
     await page.addInitScript({ content: MOCK_API })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    await page.waitForSelector('#root > *', { state: 'attached' })
     await page.evaluate(async () => {
       const store = (window as any).__chatStore
       await store.getState().newConversation('learner')

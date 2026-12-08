@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   checkGoal,
-  createGoal,
   parseCheckerResponse,
   compactTranscript,
   buildContinuationHint,
@@ -20,32 +19,8 @@ function makeLLM(reply: string | Error): GoalCheckerLLM {
 }
 
 function activeGoal(text = '完成单元测试'): ConversationGoal {
-  return createGoal(text)
+  return { text, maxTurns: 3, turnsUsed: 0, status: 'active', createdAt: Date.now() }
 }
-
-// createGoal --------------------------------------------------------------
-
-describe('createGoal', () => {
-  it('返回默认 maxTurns=8 / status=active / turnsUsed=0', () => {
-    const g = createGoal('修复登录 bug')
-    expect(g.text).toBe('修复登录 bug')
-    expect(g.maxTurns).toBe(8)
-    expect(g.turnsUsed).toBe(0)
-    expect(g.status).toBe('active')
-    expect(g.consecutiveBlocks).toBe(0)
-    expect(g.createdAt).toBeGreaterThan(0)
-  })
-
-  it('允许自定义 maxTurns', () => {
-    const g = createGoal('x', { maxTurns: 3 })
-    expect(g.maxTurns).toBe(3)
-  })
-
-  it('trim 输入文本', () => {
-    const g = createGoal('   带空格的目标  \n')
-    expect(g.text).toBe('带空格的目标')
-  })
-})
 
 // parseCheckerResponse ----------------------------------------------------
 
@@ -132,6 +107,19 @@ describe('compactTranscript', () => {
     ])
     expect(out).toContain('[user] hi')
     expect(out).toContain('[assistant] hello')
+  })
+
+  it('自带 maxChars 的消息（团队验收的证据）按自己的上限截，掉出条数窗口也照原顺序留着；其余照默认', () => {
+    const report = 'r'.repeat(3000)
+    const msgs = [
+      { role: 'toolResult:subagent', content: report, maxChars: 4000 },
+      ...Array.from({ length: 25 }, (_, i) => ({ role: 'assistant', content: `msg-${i}-${'x'.repeat(900)}` }))
+    ]
+    const out = compactTranscript(msgs)
+    expect(out.startsWith(`[toolResult:subagent] ${report}\n\n`)).toBe(true)
+    expect(out).not.toContain('msg-4-')
+    expect(out).toContain('msg-5-')
+    expect(out.match(/\[truncated\]/g)).toHaveLength(20)
   })
 })
 
@@ -256,11 +244,11 @@ describe('checkGoal 容错路径', () => {
 
 describe('buildContinuationHint', () => {
   it('包含目标 / 评估 reason / 已用轮次', () => {
-    const goal = { ...activeGoal('修复登录 bug'), turnsUsed: 3, maxTurns: 8 }
+    const goal = { ...activeGoal('修复登录 bug'), turnsUsed: 2, maxTurns: 3 }
     const hint = buildContinuationHint(goal, { ok: false, reason: '未跑测试' })
     expect(hint).toContain('修复登录 bug')
     expect(hint).toContain('未跑测试')
-    expect(hint).toContain('3/8')
+    expect(hint).toContain('2/3')
     expect(hint).toContain('Goal Checker')
   })
 

@@ -9,8 +9,13 @@
 import type { ConversationGoal } from './goal-checker'
 import { mutateConversationConfig, peekConversation } from './conversation-service'
 
-/** 与 Claude Code Stop hook 的 BLOCK_CAP 对齐（见 goal-checker.ts 的字段注释） */
-export const GOAL_MAX_TURNS = 8
+/**
+ * 没达成时最多自己接着做 3 次，还不行就停下来告诉主人（所有者 2026-11-21 定）。
+ * 以前这里写的是 8，循环里另有一条「连续 3 次判没达成就停」——每接着做一次都是因为刚被判了一次没达成，
+ * 所以后一条总是先到，8 从来没生效过（真机实测停在 3/8）。两条并成这一条。
+ * 以后想让「有进展」的目标多做几次，得先定义什么算有进展，再来动这个数。
+ */
+export const GOAL_MAX_TURNS = 3
 
 export function buildConversationGoal(text: string, now: number = Date.now()): ConversationGoal {
   return {
@@ -18,7 +23,6 @@ export function buildConversationGoal(text: string, now: number = Date.now()): C
     maxTurns: GOAL_MAX_TURNS,
     turnsUsed: 0,
     status: 'active',
-    consecutiveBlocks: 0,
     createdAt: now
   }
 }

@@ -4,7 +4,8 @@ import { SCHEDULER_BLOCKED_TOOL_NAMES } from '../../src/main/agent-runtime/sourc
 const state = vi.hoisted(() => ({
   productTools: [] as Array<{ name: string }>,
   executionTools: [] as Array<{ name: string }>,
-  mcpBuildCalls: [] as Array<{ serverFilter: unknown; conversationId?: string; source?: string }>
+  mcpBuildCalls: [] as Array<{ serverFilter: unknown; conversationId?: string; source?: string }>,
+  executionArgs: [] as unknown[][]
 }))
 
 vi.mock('../../src/main/openpipal-product-tools', () => ({
@@ -22,7 +23,7 @@ vi.mock('../../src/main/pi-mcp-bridge', () => ({
 }))
 
 vi.mock('../../src/main/agent-runtime/pi-core-execution-tools', () => ({
-  buildPiCoreExecutionTools: () => ({
+  buildPiCoreExecutionTools: (...args: unknown[]) => (state.executionArgs.push(args), {
     tools: state.executionTools,
     toolContext: {},
     executeCode: vi.fn(),
@@ -79,5 +80,19 @@ describe('scheduler pi-core tool surface', () => {
 
     expect(bundle.tools.map(tool => tool.name)).toEqual(['create_artifact', 'read', 'mcp_execute'])
     expect(bundle.tools.every(tool => tool.executionMode === 'sequential')).toBe(true)
+  })
+
+  it('hands the run identity (Pal + team) to the execution backend so the OS sandbox walls the same tenant', () => {
+    state.executionArgs = []
+    buildPiCoreHarnessTools({
+      source: 'scheduler',
+      workingDir: '/tmp',
+      overrides: { systemPrompt: '', conversationId: 'conversation-1', workspaceId: 'pal-1', teamId: 'team-1' }
+    })
+    buildPiCoreHarnessTools({ source: 'scheduler', workingDir: '/tmp', overrides: { systemPrompt: '' } })
+    expect(state.executionArgs).toEqual([
+      ['/tmp', {}, 'conversation-1', { workspaceId: 'pal-1', teamId: 'team-1' }],
+      ['/tmp', {}, undefined, { workspaceId: undefined, teamId: undefined }]
+    ])
   })
 })

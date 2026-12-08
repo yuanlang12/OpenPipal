@@ -1,17 +1,13 @@
 /**
- * Workspace Store — 右侧两个独立面板的状态
+ * Workspace Store — 对话右边那一块面板的状态。
  *
- * 两个面板完全独立开关：
- *   - Preview Panel（`open`）：摘要（pinned tab）+ 浏览器预览 tabs。内容入口。
- *   - Files Panel（`filesPanelOpen`）：Agent 的文件夹浏览器。纯文件树。
- *
- * tab 只存在于 Preview Panel 中；摘要作为一个特殊 id 的 pinned tab，不可关闭。
+ * 只有一块面板、一条标签栏（对标 Claude Code 2026-11 的侧边面板）：
+ *   - AI 做出来的成品自动开成一页；用户自己从「+」菜单（或快捷键）开成果 / 文件 / 浏览器 / 资料。
+ *   - 一页都没开时，面板里摆的就是那张菜单（activeTabId 为 ''）。
+ * 以前右边是两块各开各的面板（内容面板 + 文件面板），内容面板里还常驻一页「摘要」，2026-11-24 合并。
  */
 
 import { create } from 'zustand'
-
-/** 摘要 pinned tab 的 id — 不在 tabs[] 里，而是渲染层特殊处理 */
-export const SUMMARY_TAB_ID = '__summary__'
 
 /**
  * Sources pinned tab 的 id —— Cave 模式资料区。同样是渲染层特殊处理,不在 tabs[] 里
@@ -22,9 +18,18 @@ export const SOURCES_TAB_ID = '__sources__'
 export type WorkspaceTabKind =
   | 'artifact'   // 引用 artifactStore 里的 Artifact（含 questions 型，走统一管道）
   | 'file'       // 本地文件路径（per-agent outputs/ 或任意 allowed path）
-  | 'preview'    // 任意 URL / srcdoc iframe 预览
-  | 'visualizer' // 已完成的 visualizer（复用 visualizerStore）
-  | 'task'       // 任务详情（单任务面板）
+  | 'preview'    // 任意 URL / srcdoc 预览；url 和 srcdoc 都没有 = 一页空白浏览器，等用户输网址
+  | 'outputs'    // 这条对话的成果清单（每个面板只有一页）
+  | 'files'      // 工作目录的文件树（每个面板只有一页）
+  | 'sources'    // 用户给的资料（每个面板只有一页）
+
+/** 「+」菜单里能开的几样。浏览器开的是一页空白的 preview */
+export type WorkspaceTool = 'outputs' | 'files' | 'browser' | 'sources'
+
+/** 菜单项 → 要开的那一页；标题走 i18n，切语言时跟着变 */
+export function toolTab(tool: WorkspaceTool): Omit<WorkspaceTab, 'id'> {
+  return { kind: tool === 'browser' ? 'preview' : tool, title: '', titleKey: `shell.workspace.launcher.${tool}` }
+}
 
 export interface WorkspaceTab {
   id: string
@@ -38,13 +43,7 @@ export interface WorkspaceTab {
   filePath?: string
   url?: string
   srcdoc?: string
-  visualizerId?: string
-  taskId?: string
-  /** 图标名（lucide），为空用默认 */
-  icon?: string
 }
-
-export type SidebarSectionId = 'outputs' | 'tasks' | 'sources'
 
 /** 会话产物 tab 记忆的条目——只记 artifact 类 tab（file/preview 等本就跨会话保留，不在记忆范围）。 */
 export interface ArtifactTabMemoryEntry {
@@ -72,22 +71,15 @@ export interface ArtifactTabsMemoryRecord {
 }
 
 interface WorkspaceState {
-  /** Preview Panel（摘要 + 浏览器 tabs）是否可见 */
+  /** 面板是否可见 */
   open: boolean
-  /** Files Panel（Agent 文件夹浏览器）是否可见，独立开关 */
-  filesPanelOpen: boolean
-  /** Preview Panel 宽度（px） */
+  /** 面板宽度（px） */
   width: number
-  /** Files Panel 宽度（px） */
-  filesWidth: number
-  /** 摘要 tab 内各区块折叠状态 */
-  sectionCollapsed: Record<SidebarSectionId, boolean>
-  /** 当前打开的 tab 列表（不含摘要；摘要在渲染层特殊处理） */
+  /** 当前打开的 tab 列表 */
   tabs: WorkspaceTab[]
   /**
-   * 当前激活的 tab id。可能值：
-   *   - SUMMARY_TAB_ID（摘要）
-   *   - tabs[].id（某个浏览器/文件/artifact tab）
+   * 当前激活的 tab id：tabs[].id；一页都没开时为 ''（面板里摆「+」那张菜单）。
+   * 学习模式另有一页常驻的资料区（SOURCES_TAB_ID）。
    */
   activeTabId: string
   /**
@@ -114,6 +106,18 @@ interface WorkspaceState {
   /** 当前会话 id —— 由 chatStore 在会话切换时同步，用于给 visibilityMemory 定位 key */
   currentConversationId: string | null
   /**
+   * 窗口窄到放不下「对话 + 旁边的面板」并排（贴在别的应用旁边时只有 400 宽）。由 App 按窗口宽度同步。
+   * 窄窗的规矩：**只摆一栏**。面板不自动弹出（产物照常登记成标签页，标题栏的开关上有个数）；
+   * 用户自己点开时它占满整栏、对话那一栏让位，关掉回到对话。以前面板是固定宽度硬挤进来的，
+   * 400 宽的窗口里对话栏被挤成一条缝、输入框挤没（2026-11-18 真机截图：AI 一更新计划 / 一出成品就这样）。
+   */
+  narrow: boolean
+  /** 变窄时替用户收起来的面板——变宽后自动打开回来（不是用户关的，不该写进「他关过」的记忆里） */
+  reopenWhenWide: { panel: boolean }
+  /** 窄窗里左侧信息栏（Pal 信息 / 团队目录）开没开。宽窗用的是 appStore 里那个持久化的开关（默认开）；
+   *  窄窗不认它——默认开会让每条 Pal 对话一进来就被信息栏盖住。只在窄窗这一次里有效，不持久化。 */
+  narrowInspectorOpen: boolean
+  /**
    * "本轮别再弹"抑制：用户显式关面板（setOpen/togglePanel → false）时记下会话 id，
    * 该会话内后续产物完成的自动弹开（bridge 的 openTab auto 分支）被压制——
    * tab 照常登记，只是不抢开面板。任何显式打开（setOpen(true)/focusTab/用户点 openTab）
@@ -125,25 +129,28 @@ interface WorkspaceState {
 interface WorkspaceActions {
   setOpen: (open: boolean) => void
   togglePanel: () => void
-  setFilesPanelOpen: (open: boolean) => void
-  toggleFilesPanel: () => void
+  /** App 按窗口宽度同步：进窄窗时收起面板并记下来，回宽窗时打开回来 */
+  setNarrow: (narrow: boolean) => void
+  setNarrowInspectorOpen: (open: boolean) => void
   setWidth: (w: number) => void
-  setFilesWidth: (w: number) => void
-  toggleSection: (id: SidebarSectionId) => void
-  /** 直接设置某区块折叠态（区分 toggleSection 的取反语义，用于按上下文重置默认态） */
-  setSectionCollapsed: (id: SidebarSectionId, collapsed: boolean) => void
   /**
    * 打开或复用 tab。
-   * 去重规则：按 kind + 唯一字段（artifactId/filePath/url/visualizerId/taskId）匹配，
+   * 去重规则：按 kind + 唯一字段（artifactId/filePath/url）匹配；成果 / 文件 / 资料每个面板只有一页，
    * 已存在则直接激活，避免同文件多 tab。
    * openTab 会激活对应 tab 并确保 Preview Panel 展开（open: true，同时写入当前会话的显隐记忆）；
    * 但在 rehydrating 窗口内（会话切换重灌历史产物）只加 tab，不强开面板、不写记忆。
    */
   openTab: (tab: Omit<WorkspaceTab, 'id'> & { id?: string }, opts?: { auto?: boolean }) => string
   closeTab: (id: string) => void
+  /**
+   * 面板是为一件临时的事打开的（问卷），事办完了、又没有别的标签页 → 收起，把地方还给对话。
+   * 不是用户关的：不记「本轮别再弹」（否则交卷后这一轮做出来的成品就不自动打开了），显隐记忆改回关。
+   * 还有别的标签页时什么都不做。
+   */
+  collapseIfEmpty: () => void
   focusTab: (id: string) => void
-  /** 切回摘要 pinned tab */
-  focusSummary: () => void
+  /** 用户从「+」菜单 / 快捷键开一样东西：已经开着就切过去，面板没开就打开 */
+  openTool: (tool: WorkspaceTool) => string
   reorderTabs: (fromIdx: number, toIdx: number) => void
   clearAllTabs: () => void
   /** 进入/退出"重灌历史产物"窗口（见 rehydrating 字段注释） */
@@ -221,8 +228,9 @@ function findDuplicate(tabs: WorkspaceTab[], candidate: Omit<WorkspaceTab, 'id'>
       case 'artifact':   return t.artifactId === candidate.artifactId
       case 'file':       return t.filePath === candidate.filePath
       case 'preview':    return t.url === candidate.url && t.srcdoc === candidate.srcdoc
-      case 'visualizer': return t.visualizerId === candidate.visualizerId
-      case 'task':       return t.taskId === candidate.taskId
+      case 'outputs':
+      case 'files':
+      case 'sources':    return true
       default:           return false
     }
   })
@@ -230,66 +238,74 @@ function findDuplicate(tabs: WorkspaceTab[], candidate: Omit<WorkspaceTab, 'id'>
 
 export const useWorkspaceStore = create<WorkspaceState & WorkspaceActions>((set, get) => ({
   open: false,
-  filesPanelOpen: false,
   width: 480,
-  filesWidth: 240,
-  sectionCollapsed: { outputs: false, tasks: false, sources: true },
   tabs: [],
-  activeTabId: SUMMARY_TAB_ID,
+  activeTabId: '',
   rehydrating: false,
   visibilityMemory: {},
   artifactTabsMemory: {},
   currentConversationId: null,
   autoOpenSuppressedConvId: null,
+  narrow: false,
+  reopenWhenWide: { panel: false },
+  narrowInspectorOpen: false,
 
   setOpen: (open) => set(s => applyOpen(s, open)),
   togglePanel: () => set(s => applyOpen(s, !s.open)),
-  setFilesPanelOpen: (open) => set({ filesPanelOpen: open }),
-  toggleFilesPanel: () => set(s => ({ filesPanelOpen: !s.filesPanelOpen })),
+  setNarrow: (narrow) => set(s => {
+    if (s.narrow === narrow) return s
+    // 进窄窗：面板收起来，但不走 applyOpen —— 那会记成「用户关过」，以后这条对话的产物就不再自动打开了
+    if (narrow) return { narrow, open: false, narrowInspectorOpen: false, reopenWhenWide: { panel: s.open } }
+    return { narrow, open: s.open || s.reopenWhenWide.panel, narrowInspectorOpen: false, reopenWhenWide: { panel: false } }
+  }),
+  setNarrowInspectorOpen: (open) => set({ narrowInspectorOpen: open }),
   setWidth: (w) => set({ width: Math.max(320, Math.min(1200, w)) }),
-  setFilesWidth: (w) => set({ filesWidth: Math.max(180, Math.min(480, w)) }),
-  toggleSection: (id) => set(s => ({
-    sectionCollapsed: { ...s.sectionCollapsed, [id]: !s.sectionCollapsed[id] }
-  })),
-  setSectionCollapsed: (id, collapsed) => set(s => ({
-    sectionCollapsed: { ...s.sectionCollapsed, [id]: collapsed }
-  })),
 
   openTab: (input, opts) => {
     const { tabs, rehydrating } = get()
-    // auto = 产物完成的自动打开——"本轮别再弹"生效时只登记 tab，不抢开面板
-    const skipOpen = (s: WorkspaceState): boolean => rehydrating || (!!opts?.auto && autoSuppressed(s))
+    // auto = 产物完成的自动打开——"本轮别再弹"生效时只登记 tab，不抢开面板。
+    // 窄窗同理：自动打开会把对话整栏盖住（见 narrow）；登记成标签页，等回到宽窗再自己打开
+    const skipOpen = (s: WorkspaceState): boolean => rehydrating || (!!opts?.auto && (autoSuppressed(s) || s.narrow))
+    const deferred = (s: WorkspaceState): Partial<WorkspaceState> =>
+      !rehydrating && opts?.auto && s.narrow && !autoSuppressed(s) ? { reopenWhenWide: { ...s.reopenWhenWide, panel: true } } : {}
     const existing = findDuplicate(tabs, input)
     if (existing) {
-      set(s => ({ activeTabId: existing.id, ...(skipOpen(s) ? {} : applyOpen(s, true)) }))
+      set(s => ({ activeTabId: existing.id, ...(skipOpen(s) ? deferred(s) : applyOpen(s, true)) }))
       return existing.id
     }
     const id = input.id || uid()
     const tab: WorkspaceTab = { ...input, id } as WorkspaceTab
     set(s => {
       const nextTabs = [...s.tabs, tab]
-      return { tabs: nextTabs, activeTabId: id, ...(skipOpen(s) ? {} : applyOpen(s, true)), ...snapshotArtifactTabs(s, nextTabs) }
+      return { tabs: nextTabs, activeTabId: id, ...(skipOpen(s) ? deferred(s) : applyOpen(s, true)), ...snapshotArtifactTabs(s, nextTabs) }
     })
     return id
   },
 
   closeTab: (id) => set(s => {
-    if (id === SUMMARY_TAB_ID) return s // 摘要不可关
     const idx = s.tabs.findIndex(t => t.id === id)
     if (idx < 0) return s
     const nextTabs = s.tabs.filter(t => t.id !== id)
     let nextActive = s.activeTabId
     if (s.activeTabId === id) {
-      // 关闭的是当前激活 tab → 激活相邻浏览器 tab；没有则回到摘要
-      nextActive = nextTabs[Math.min(idx, nextTabs.length - 1)]?.id ?? SUMMARY_TAB_ID
+      // 关闭的是当前激活 tab → 激活相邻的；一页都不剩时面板里摆「+」那张菜单
+      nextActive = nextTabs[Math.min(idx, nextTabs.length - 1)]?.id ?? ''
     }
     return { tabs: nextTabs, activeTabId: nextActive, ...snapshotArtifactTabs(s, nextTabs) }
   }),
 
-  // 抑制位只在"用户显式打开"时解除——重灌窗口内的程序性 focus(切会话 reset 会调 focusSummary,
-  // 此刻 currentConversationId 仍指向被离开的会话)不得误清,否则切一次标签就把"刚关别弹"抹掉(评审实锤)
+  collapseIfEmpty: () => set(s => {
+    if (s.tabs.length > 0 || !s.open) return s
+    return {
+      open: false,
+      ...(s.currentConversationId ? { visibilityMemory: { ...s.visibilityMemory, [s.currentConversationId]: false } } : {})
+    }
+  }),
+
+  // 抑制位只在"用户显式打开"时解除——重灌窗口内的程序性 focus(此刻 currentConversationId
+  // 仍指向被离开的会话)不得误清,否则切一次标签就把"刚关别弹"抹掉(评审实锤)
   focusTab: (id) => set(s => ({ activeTabId: id, open: true, ...(s.rehydrating ? {} : { autoOpenSuppressedConvId: null }) })),
-  focusSummary: () => set(s => ({ activeTabId: SUMMARY_TAB_ID, open: true, ...(s.rehydrating ? {} : { autoOpenSuppressedConvId: null }) })),
+  openTool: (tool) => get().openTab(toolTab(tool)),
 
   reorderTabs: (fromIdx, toIdx) => set(s => {
     if (fromIdx === toIdx) return s
@@ -299,7 +315,7 @@ export const useWorkspaceStore = create<WorkspaceState & WorkspaceActions>((set,
     return { tabs: next, ...snapshotArtifactTabs(s, next) }
   }),
 
-  clearAllTabs: () => set(s => ({ tabs: [], activeTabId: SUMMARY_TAB_ID, ...snapshotArtifactTabs(s, []) })),
+  clearAllTabs: () => set(s => ({ tabs: [], activeTabId: '', ...snapshotArtifactTabs(s, []) })),
 
   rearmAutoOpen: () => set(s => (autoSuppressed(s) ? { autoOpenSuppressedConvId: null } : {})),
 
@@ -308,6 +324,8 @@ export const useWorkspaceStore = create<WorkspaceState & WorkspaceActions>((set,
   restoreOpenForConversation: (id, hasArtifacts) => set(s => {
     const remembered = s.visibilityMemory[id]
     const open = remembered !== undefined ? remembered : hasArtifacts
+    // 窄窗：切到一条有产物的对话也不把面板打开（会盖住对话）；记着，回到宽窗再开。不写显隐记忆——这不是用户的选择
+    if (s.narrow) return { open: false, currentConversationId: id, reopenWhenWide: { ...s.reopenWhenWide, panel: open } }
     return {
       open,
       currentConversationId: id,
@@ -362,10 +380,11 @@ export const useWorkspaceStore = create<WorkspaceState & WorkspaceActions>((set,
     // 基线：本次重灌的所有产物都算"处置过"（开或不开都是决定）；known 只增不减
     const known = new Set(remembered?.known ?? [])
     for (const a of rehydrated) known.add(a.id)
+    // 有产物 tab 时落在最后一个上（贴近旧行为：重灌逐个 openTab 后末位激活）；全关记忆 → 还开着的别的页，再没有就摆菜单
+    const fallback = nonArtifact.find(t => t.id === s.activeTabId) ?? nonArtifact[nonArtifact.length - 1]
     return {
       tabs: [...nonArtifact, ...artifactTabs],
-      // 有产物 tab 时落在最后一个上（贴近旧行为：重灌逐个 openTab 后末位激活）；全关记忆 → 摘要
-      activeTabId: artifactTabs.length ? artifactTabs[artifactTabs.length - 1].id : SUMMARY_TAB_ID,
+      activeTabId: artifactTabs.length ? artifactTabs[artifactTabs.length - 1].id : fallback?.id ?? '',
       artifactTabsMemory: { ...s.artifactTabsMemory, [convId]: { open: wanted, known: Array.from(known) } }
     }
   })

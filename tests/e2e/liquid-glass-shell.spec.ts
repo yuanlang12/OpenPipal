@@ -53,7 +53,10 @@ test('daylight glass shell keeps its pass-behind structure in real Electron', as
         candidate => !candidate.webContents.getURL().startsWith('devtools://')
       )
       if (!win) throw new Error('OpenPipal BrowserWindow not found')
-      win.setBounds({ x: 40, y: 40, width: size.width, height: size.height })
+      // 只改大小，留在窗口现在所在的那块屏上：以前写死 (40,40)，会把窗口挪到主屏上去
+      // （带着 OPENPIPAL_QA_WINDOW_BOUNDS 跑时窗口本来在副屏、不打扰正在用这台机器的人）
+      const current = win.getBounds()
+      win.setBounds({ x: current.x, y: current.y, width: size.width, height: size.height })
     }, { width, height })
 
   const sendStatus = (connected: boolean, appName: string): Promise<void> =>
@@ -78,6 +81,21 @@ test('daylight glass shell keeps its pass-behind structure in real Electron', as
 
     await setBounds(1240, 820)
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeGreaterThanOrEqual(1200)
+
+    // ── 窗口按钮：macOS 是系统的红绿灯，压在标题栏最左边；页面给它让位，侧栏开关排在它后面 ──
+    // 位置必须真的生效（frame:false 再显示按钮的那种开法不认自定义位置，会停在 x=9）；
+    // 绿色按钮是铺满 / 还原，不进系统全屏
+    if (process.platform === 'darwin') {
+      const buttons = await app.evaluate(({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows().find(candidate => !candidate.webContents.getURL().startsWith('devtools://'))
+        if (!win) throw new Error('OpenPipal BrowserWindow not found')
+        return { position: win.getWindowButtonPosition(), fullScreenable: win.isFullScreenable(), minimizable: win.isMinimizable(), closable: win.isClosable() }
+      })
+      expect(buttons).toEqual({ position: { x: 14, y: 13 }, fullScreenable: false, minimizable: true, closable: true })
+      // 本机三枚按钮从 x=14 排到 74；侧栏开关的左缘要在它右边留出空隙
+      const toggleLeft = await page.getByTestId('sidebar-toggle').evaluate(el => el.getBoundingClientRect().left)
+      expect(toggleLeft).toBeGreaterThanOrEqual(80)
+    }
 
     // 先跑一个真回合，让消息列表有东西可以从玻璃底下滚过去
     await page.locator('textarea').last().fill('Glass shell acceptance turn.')

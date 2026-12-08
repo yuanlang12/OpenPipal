@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect, useMemo, KeyboardEvent, Clipb
 import { Square, ArrowUp, X, FileText } from 'lucide-react'
 import { ModelControl, type ThinkingLevel } from './shared/ModelControl'
 import { PermissionTierControl } from './shared/PermissionTierControl'
+import { CloudComputerControl } from './shared/CloudComputerControl'
 import { useAppStore } from '../stores/appStore'
 import { useChatStore, type ContextUsageEntry, type ContextCumulativeStats } from '../stores/chatStore'
 import { extractPastedImages } from '../utils/pasteImages'
@@ -10,8 +11,9 @@ import { expandSkillMentions } from '../chat/skillRequest'
 import { useSkillMentions, type SkillInfo } from './shared/SkillMention'
 import { WorkingDirBar } from './shared/WorkingDirBar'
 import { useComposerFileIntake } from './shared/useComposerFileIntake'
+import { FigmaLinkInput, MaterialChip, MaterialMenuItems, useRoleMaterialKinds, useRoleMaterialPicker } from './shared/RoleMaterials'
 import { fmtSize } from '../utils/format'
-import type { FileAttachmentData, VoiceSessionState } from '../types'
+import type { FileAttachmentData, InitialAsset, VoiceSessionState } from '../types'
 import { PendingMessageStack } from './PendingMessageStack'
 import { VoiceCallInline } from './VoiceCallInline'
 import { useTranslation } from 'react-i18next'
@@ -77,7 +79,7 @@ function ContextRing({ promptTokens, contextWindow, budget, compacted }: {
  * useRealtimeVoice.ts 里另有一份 `interface Window { api: {...} }` 增强与 preload 的
  * OpenPipalAPI 冲突，整个渲染层的 window.api 因此塌成 any——推导出来的只会是 any。
  */
-type TodayUsageRow = { model: string; prompt: number; output: number; cacheRead: number; calls: number; cost: number }
+type TodayUsageRow = { model: string; builtin?: boolean; prompt: number; output: number; cacheRead: number; calls: number; cost: number }
 
 /** 今日按模型用量的 30s 展开级缓存——卡片每次 hover 都拉一遍 8MB 日志没有意义 */
 let todayUsageCache: { at: number; rows: TodayUsageRow[] } | undefined
@@ -137,7 +139,7 @@ function ContextUsageCard({ usage, stats }: ContextUsageCardProps) {
   const windowPct = (v: number): number => (usage.contextWindow > 0 ? (v / usage.contextWindow) * 100 : 0)
 
   return (
-    <div data-testid="context-usage-card" className="op-menu absolute bottom-full right-0 mb-2 w-72 p-3 text-xs z-50 text-left">
+    <div data-testid="context-usage-card" className="op-menu absolute bottom-full right-0 mb-2 w-72 p-3 text-sw-sm z-50 text-left">
       <div data-testid="context-usage-card-title" className="flex items-center justify-between font-medium mb-2">
         <span>{t('chat.input.contextCard.title', { used: formatTokens(usage.promptTokens), total: formatTokens(usage.contextWindow) })}</span>
         <span className="opacity-60">{usage.contextWindow > 0 ? Math.round((usage.promptTokens / usage.contextWindow) * 100) : 0}%</span>
@@ -189,7 +191,7 @@ function ContextUsageCard({ usage, stats }: ContextUsageCardProps) {
         <div data-testid="context-usage-today" className="flex flex-col gap-0.5">
           {(todayRows ?? []).slice(0, 5).map(row => (
             <div key={row.model} data-testid="context-usage-today-row" className="flex items-center justify-between">
-              <span className="truncate max-w-[9rem]">{row.model}</span>
+              <span className="truncate max-w-[9rem]">{row.builtin ? t('chat.modelControl.builtinModel') : row.model}</span>
               <span className="opacity-70 shrink-0">
                 {formatTokens(row.prompt)}{row.cost > 0 ? ` · ¥${row.cost.toFixed(3)}` : ''}
               </span>
@@ -258,6 +260,22 @@ export function InputBar({
   const [input, setInput] = useState('')
   const [images, setImages] = useState<string[]>([])
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  // 这个 Pal 在「+」里多出来的几类资料（文件夹、Figma 链接…），和它的起始页是同一份清单；没有清单的 Pal 点「+」照旧直接选文件。
+  // 自建 Pal 的对话不借内置 Pal 的清单
+  const setConversationBrief = useChatStore(s => s.setConversationBrief)
+  const materialKinds = useRoleMaterialKinds(activeWorkspaceId ? '' : roleName)
+  const [pendingMaterials, setPendingMaterials] = useState<InitialAsset[]>([])
+  const materials = useRoleMaterialPicker(asset => setPendingMaterials(prev => [...prev, asset]))
+  const [plusOpen, setPlusOpen] = useState(false)
+  const plusRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!plusOpen) return
+    const close = (e: MouseEvent): void => {
+      if (!plusRef.current?.contains(e.target as Node)) setPlusOpen(false)
+    }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [plusOpen])
 
   const [allSkills, setAllSkills] = useState<SkillInfo[]>([])
 
@@ -273,7 +291,7 @@ export function InputBar({
     value: input,
     onChange: setInput,
     textareaRef,
-    mirrorClassName: 'px-3 py-2.5 text-[13px] leading-relaxed text-surface-800'
+    mirrorClassName: 'px-3 py-2.5 text-sw-base leading-relaxed text-surface-800'
   })
 
   const [modelName, setModelName] = useState('')
@@ -351,7 +369,7 @@ export function InputBar({
       return
     }
 
-    const hasContent = trimmed || images.length > 0 || pendingFileAttachments.length > 0 || pendingMentions.length > 0 || pendingAnnotations.length > 0
+    const hasContent = trimmed || images.length > 0 || pendingFileAttachments.length > 0 || pendingMentions.length > 0 || pendingAnnotations.length > 0 || pendingMaterials.length > 0
     if (!hasContent) return
 
     // 文件不再注入消息内容——只传路径，AI 用自有工具读取
@@ -367,7 +385,15 @@ export function InputBar({
       : trimmed
 
     // 正文里的 /技能名 = 对这条消息的强调，就地换成标签（不写会话配置）
-    const withSkills = expandSkillMentions(defaultText, allSkills.map(s => s.name))
+    const skillsExpanded = expandSkillMentions(defaultText, allSkills.map(s => s.name))
+    // 新加的资料记在这条对话上（和起始页加的进同一处，之后每一轮都在）；消息里留一行，Pal 和回看的人都知道是这时候加的
+    let withSkills = skillsExpanded
+    if (pendingMaterials.length > 0) {
+      setConversationBrief({ roleName, initialAssets: pendingMaterials })
+      const line = t('chat.input.materialsAdded', { names: pendingMaterials.map(a => a.fileName).join('、') })
+      withSkills = skillsExpanded ? `${skillsExpanded}\n\n${line}` : line
+      setPendingMaterials([])
+    }
 
     // Phase 6: 如果有 Comment 选中的元素（可多选），把 <mentioned-element> 片段按加入顺序拼接 prepend 到消息；
     // 圈画评论同理——文字成 <canvas-annotation> 行、截图并入 images（模型按"随消息附图"提示对应）
@@ -439,7 +465,7 @@ export function InputBar({
   }
 
   // 流式中也能点 Send —— 会走 enqueue 分支挂到上方队列
-  const hasInputContent = input.trim().length > 0 || images.length > 0 || pendingFileAttachments.length > 0
+  const hasInputContent = input.trim().length > 0 || images.length > 0 || pendingFileAttachments.length > 0 || pendingMaterials.length > 0
   const canSend = hasInputContent
 
   return (
@@ -456,10 +482,14 @@ export function InputBar({
         isDragOver ? 'op-composer--drop' : ''
       }`}>
         {/* 已选附件/图片/pills — 容器内顶部 */}
-        {(images.length > 0 || pendingFileAttachments.length > 0 || pendingMentions.length > 0 || pendingAnnotations.length > 0) && (
+        <FigmaLinkInput figma={materials.figma} className="mx-3 mt-2.5" />
+        {(images.length > 0 || pendingFileAttachments.length > 0 || pendingMentions.length > 0 || pendingAnnotations.length > 0 || pendingMaterials.length > 0) && (
           <div className="px-3 pt-2.5 flex flex-wrap gap-1.5">
+            {pendingMaterials.map((asset, i) => (
+              <MaterialChip key={`r${i}`} asset={asset} onRemove={() => setPendingMaterials(prev => prev.filter((_, j) => j !== i))} />
+            ))}
             {pendingAnnotations.map((a, i) => (
-              <span key={`a${i}`} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 dark:bg-red-900/20 text-[10px] text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800" title={a.text}>
+              <span key={`a${i}`} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 dark:bg-red-900/20 text-sw-xs text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800" title={a.text}>
                 {a.image ? (
                   <img src={`data:image/jpeg;base64,${a.image}`} alt="" className="w-6 h-6 object-cover rounded-sm border border-red-200 dark:border-red-800" />
                 ) : (
@@ -476,14 +506,14 @@ export function InputBar({
               const domTail = dom.split(' > ').pop() || dom
               const label = text ? (text.length > 16 ? `${text.slice(0, 16)}…` : text) : (domTail || t('chat.input.selectedElement'))
               return (
-                <span key={`m${i}`} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-900/20 text-[10px] text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800" title={m}>
+                <span key={`m${i}`} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-900/20 text-sw-xs text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800" title={m}>
                   💬 {label}
                   <button onClick={() => removePendingMention(i)} className="ml-0.5 text-amber-300 hover:text-amber-500"><X className="w-2.5 h-2.5" /></button>
                 </span>
               )
             })}
             {pendingFileAttachments.map((file, i) => (
-              <span key={`f${i}`} data-testid="input-file-chip" className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-100 text-[10px] text-surface-500">
+              <span key={`f${i}`} data-testid="input-file-chip" className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-100 text-sw-xs text-surface-500">
                 <FileText className="w-3 h-3" />
                 {file.fileName}
                 <span className="text-surface-300">({fmtSize(file.sizeBytes)})</span>
@@ -517,7 +547,7 @@ export function InputBar({
             onCompositionEnd={mentions.handleCompositionEnd}
             placeholder={t('chat.input.placeholder')}
             rows={1}
-            className={`relative w-full bg-transparent text-surface-800 text-[13px] px-3 py-2.5 resize-none outline-none placeholder:text-surface-300 leading-relaxed ${mentions.textareaClass}`}
+            className={`relative w-full bg-transparent text-surface-800 text-sw-base px-3 py-2.5 resize-none outline-none placeholder:text-surface-300 leading-relaxed ${mentions.textareaClass}`}
             style={{ minHeight: '36px', maxHeight: '160px', overflowY: 'hidden', ...mentions.textareaStyle }}
           />
           {mentions.popup}
@@ -527,16 +557,30 @@ export function InputBar({
             缺定位祖先时会锚到更外层容器、整个弹到视窗外。
             这一排的控件统一 32px 高（h-8）：+ / 麦克风 / 权限档 / 模型 / 停止 / 发送，新加的也照这个来 */}
         <div className="relative flex items-center px-2 pb-2 gap-1 min-w-0">
-          {/* 左侧："+" 直接开文件选择器；技能改成输入框里打 `/` 唤起快捷指令面板 */}
-          <button
-            data-testid="inputbar-plus-btn"
-            onClick={handleFileUpload}
-            title={t('chat.input.uploadFileOrImage')}
-            aria-label={t('chat.input.uploadFileOrImage')}
-            className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-surface-400 hover:text-surface-600 hover:bg-surface-100 transition-colors"
-          >
-            <span className="text-[16px] leading-none font-light">+</span>
-          </button>
+          {/* 左侧："+" 直接开文件选择器；这个 Pal 有自己的几类资料时先开菜单（和它的起始页同一份）。
+              技能改成输入框里打 `/` 唤起快捷指令面板 */}
+          <div className="relative shrink-0" ref={plusRef}>
+            <button
+              data-testid="inputbar-plus-btn"
+              onClick={() => { if (materialKinds.length > 0) setPlusOpen(open => !open); else void handleFileUpload() }}
+              disabled={materials.uploading}
+              title={t(materialKinds.length > 0 ? 'chat.preflow.addResourcesTitle' : 'chat.input.uploadFileOrImage')}
+              aria-label={t(materialKinds.length > 0 ? 'chat.preflow.addResourcesTitle' : 'chat.input.uploadFileOrImage')}
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-surface-400 hover:text-surface-600 hover:bg-surface-100 transition-colors disabled:opacity-40"
+            >
+              <span className="text-sw-lg leading-none font-light">+</span>
+            </button>
+            {plusOpen && (
+              <div data-testid="inputbar-plus-menu" className="op-menu absolute bottom-full left-0 mb-2 min-w-[220px] py-1 z-50 animate-fade-in">
+                <MaterialMenuItems
+                  kinds={materialKinds}
+                  itemClassName="w-full text-left px-3 py-1.5 text-sw-sm flex items-center gap-2 hover:bg-surface-100 transition-colors text-ink-primary dark:text-surface-600"
+                  onPickFiles={() => { setPlusOpen(false); void handleFileUpload() }}
+                  onPickKind={kind => { setPlusOpen(false); void materials.pick(kind) }}
+                />
+              </div>
+            )}
+          </div>
 
           {/* 内联语音控件 —— 空闲显示麦克风，通话中原地变紧凑控件（替代顶部长条） */}
           <VoiceCallInline
@@ -549,12 +593,15 @@ export function InputBar({
             onHangup={() => onHangupVoice?.()}
           />
 
+          {/* 云电脑开关：开着时 AI 的命令和文件在云电脑上（本对话一台 / 团队话题用团队那台） */}
+          <CloudComputerControl />
+
           {/* 右侧：思考开关 + 模型 + 发送/停止 */}
           <div className="flex-1" />
 
           {/* 权限档位：只给档案声明了 permission-tier: allowed 的 Agent（内置编码助手、从它复制的 Pal）。
               别的 Agent 不该被迫理解"工具风险分级"这个概念，而且主进程那侧是同一道门（agent-overrides.ts），界面藏起来不等于关掉 */}
-          {tierAllowed && <PermissionTierControl className="[&>button]:h-8 [&>button]:rounded-lg [&>button]:text-[12px]" />}
+          {tierAllowed && <PermissionTierControl className="[&>button]:h-8 [&>button]:rounded-lg [&>button]:text-sw-sm" />}
 
           {/* 模型+思考深度合一控件；会话内选模型=会话专属，重置行=跟随全局 */}
           {effectiveModelName && (

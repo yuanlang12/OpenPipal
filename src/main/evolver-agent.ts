@@ -26,7 +26,8 @@ import { createHardBoundaryHook } from './pi-security'
 import { getBuiltInSkillsDir } from './openpipal-skill-sources'
 import { formatDialogue } from './dialogue-format'
 import { getWorkspaceName } from './agent-workspace-store'
-import { getConversationPinnedPreset } from './conversation-store'
+import { readTeam } from './team-store'
+import { peekConversation } from './conversation-service'
 import type { RuleWriterInput } from './hooks/rule-writer'
 import type { EvolverTaskCandidate } from './evolver-task-migration'
 import { buildEvolverTools } from './evolver-tools'
@@ -116,7 +117,7 @@ async function runEvolver(
   userMessage: string,
   cwd: string,
   taskCandidates: EvolverTaskCandidate[],
-  scope: { assignedRoot: string; workspaceId?: string; conversationId?: string }
+  scope: { assignedRoot: string; workspaceId?: string; teamId?: string; conversationId?: string }
 ): Promise<{ success: boolean; error?: string }> {
   const systemPrompt = buildEvolverPrompt(skillName)
   if (!systemPrompt) {
@@ -127,7 +128,8 @@ async function runEvolver(
   // 独立 Agent 的会话常固定在某个预设上，全局默认可能是另一家端点——那家一断，后台就"Connection error"
   // 而前台好好的（2026-09-08 实撞）。预设读会话文件（换模型时渲染层当场写盘），四种后台活同一条路。
   // 失败结论带上模型 id，用户一眼看出是哪家没连上。
-  const pinnedPreset = scope.conversationId ? getConversationPinnedPreset(scope.conversationId) : undefined
+  // 走 conversation-service：旧的 getConversationPinnedPreset 只认旧格式 JSON 文件，新格式会话永远读到 undefined
+  const pinnedPreset = scope.conversationId ? peekConversation(scope.conversationId)?.config?.modelPresetId : undefined
   const route = resolveConversationModelConfig(pinnedPreset)
   if (route.danglingPresetId) console.warn(`[Evolver] 会话预设 ${route.danglingPresetId} 已不存在，回退全局默认`)
   const mc = route.config
@@ -158,6 +160,7 @@ async function runEvolver(
       workingDir: cwd,
       assignedRoot: scope.assignedRoot,
       workspaceId: scope.workspaceId,
+      teamId: scope.teamId,
     }),
     onPayload: createModelPayloadAdapter(),
   })
@@ -325,14 +328,18 @@ export async function evolverSetRule(input: RuleWriterInput): Promise<{ success:
   const previous = input.previousError
     ? `\nPrevious error (the file you wrote last time failed to load — fix exactly this):\n${input.previousError}\n`
     : ''
-  // 独立智能体里提的规则写进它自己的目录：位置即范围，只在跑它时装，文件里不用再判 workspaceId
+  // 独立智能体 / 项目里提的规则写进它自己的目录：位置即范围，只在跑它（这个项目的对话）时装，文件里不用再判是谁
   const agentName = input.workspaceId ? (getWorkspaceName(input.workspaceId) || input.workspaceId) : undefined
-  const scope = input.workspaceId
-    ? `\nRequested inside standalone Agent "${agentName}". The rules directory is this Agent's own hooks/ folder:
+  const projectName = input.teamId ? `${readTeam(input.teamId)?.name || input.teamId}${input.channel ? ` › ${input.channel}` : ''}` : undefined
+  const scope = projectName
+    ? `\nRequested inside project "${projectName}". The rules directory is this project's own rules/ folder:
+rules written there apply only to conversations in this project. Do not add teamId guards and do not append the project's name to the description.\n`
+    : input.workspaceId
+      ? `\nRequested inside standalone Agent "${agentName}". The rules directory is this Agent's own hooks/ folder:
 rules written there apply only to this Agent. Do not add workspaceId guards and do not append the Agent's name to the description.\n`
-    : ''
+      : ''
   const userMessage = `Skill: set-rule
-Rules directory (the hooks/ folder itself; write one <name>.ts per rule directly in it): ${input.rulesDir}
+Rules directory (write one <name>.ts per rule directly in it): ${input.rulesDir}
 Description: ${input.description}
 Details: ${input.details}
 Role: ${input.roleName || 'general'}
@@ -342,8 +349,9 @@ Type declarations for 'openpipal/hooks' (authoritative; nothing else may be impo
 \`\`\`ts
 ${readHookAuthorTypes()}
 \`\`\``
-  // workspaceId 必须给：租户边界把 agents/ 下的一切都当别人的，没有它写手在独立智能体目录里一个文件也写不出来
-  return runEvolver('set-rule', userMessage, input.rulesDir, [], { assignedRoot: input.rulesDir, workspaceId: input.workspaceId, conversationId: input.conversationId })
+  // workspaceId / teamId 必须给：租户边界把 agents/、teams/ 下的一切都当别人的，没有它写手在独立智能体 / 项目目录里一个文件也写不出来
+  // （项目的 rules/ 对项目里的对话不可写，只有 assignedRoot 就是它的这个写手能写，见 pi-security writesAssignedTeamRules）
+  return runEvolver('set-rule', userMessage, input.rulesDir, [], { assignedRoot: input.rulesDir, workspaceId: input.workspaceId, teamId: input.teamId, conversationId: input.conversationId })
 }
 
 function readHookAuthorTypes(): string {

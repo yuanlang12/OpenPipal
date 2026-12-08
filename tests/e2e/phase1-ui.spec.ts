@@ -137,7 +137,7 @@ window.api = {
 async function setup(page: Page) {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   // App 启动停在 WelcomePage(messages 为空)——bootstrapChat 建会话 + 塞一条初始消息
   // 把 WelcomePage 挤掉,让 ChatPanel 挂载。
   await bootstrapChat(page, {
@@ -147,28 +147,71 @@ async function setup(page: Page) {
 }
 
 // ============================================================
-// 1.5 骨架屏
+// 1.5 启动外壳
 // ============================================================
-test.describe('1.5 骨架屏', () => {
-  test('初始化期间显示骨架屏', async ({ page }) => {
+test.describe('1.5 启动外壳', () => {
+  test('初始化期间显示启动外壳，数据到齐后由真界面原位接替', async ({ page }) => {
     await page.addInitScript({ content: MOCK_SLOW_INIT })
     await page.goto('/')
 
-    // 骨架屏应该立刻可见
-    const skeleton = page.locator('[data-testid="skeleton"]')
-    await expect(skeleton).toBeVisible({ timeout: 3000 })
-    await page.screenshot({ path: `${ARTIFACTS_DIR}/skeleton-visible.png` })
+    // 外壳写在 index.html 里，不等脚本：页面一出来就在。它和真界面同版面（标题栏 / 侧栏 / 内容列），
+    // 不是以前那张和落地页对不上的骨架图，也不闪烁
+    const shell = page.locator('#boot-shell')
+    await expect(shell).toBeVisible({ timeout: 3000 })
+    await expect(shell.locator('.op-titlebar')).toHaveCount(1)
+    await expect(shell.locator('.op-sidebar')).toHaveCount(1)
+    await expect(page.locator('.animate-pulse')).toHaveCount(0)
+    await page.screenshot({ path: `${ARTIFACTS_DIR}/boot-shell-visible.png` })
 
-    // 骨架屏有 animate-pulse
-    const cls = await skeleton.getAttribute('class')
-    expect(cls).toContain('animate-pulse')
-
-    // 等待初始化完成后骨架屏消失
+    // 初始化完成：真界面挂上，外壳整块移除（不是藏起来）
     await page.waitForSelector('textarea', { timeout: 5000 })
-    await expect(skeleton).not.toBeVisible()
+    await expect(shell).toHaveCount(0)
+    await expect(page.locator('html.op-booting')).toHaveCount(0)
 
-    await page.screenshot({ path: `${ARTIFACTS_DIR}/skeleton-gone.png` })
-    console.log('[1.5] 骨架屏测试 - 通过')
+    await page.screenshot({ path: `${ARTIFACTS_DIR}/boot-shell-gone.png` })
+    console.log('[1.5] 启动外壳测试 - 通过')
+  })
+})
+
+
+// ============================================================
+// 1.6 窗口变窄时自动收起的侧栏，变宽后自动展开回来
+// ============================================================
+test.describe('1.6 侧栏跟着窗口宽度走', () => {
+  test('窄到 420 以下自动收成图标条；变宽后自己展开回来（以前只收不放，从挂靠回到独立窗口后每次都得手动点开）', async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 760 })
+    await setup(page)
+    const sidebar = page.getByTestId('sidebar')
+    await expect(sidebar).toHaveClass(/w-60/)
+    await page.setViewportSize({ width: 400, height: 760 })
+    await expect(sidebar).toHaveClass(/w-12/)
+    await page.setViewportSize({ width: 1100, height: 760 })
+    await expect(sidebar).toHaveClass(/w-60/)
+  })
+
+  test('用户自己收起的不动：变窄再变宽，还是收起的', async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 760 })
+    await setup(page)
+    const sidebar = page.getByTestId('sidebar')
+    await page.getByTestId('sidebar-toggle').click()
+    await expect(sidebar).toHaveClass(/w-12/)
+    await page.setViewportSize({ width: 400, height: 760 })
+    await page.setViewportSize({ width: 1100, height: 760 })
+    await page.waitForTimeout(200)
+    await expect(sidebar).toHaveClass(/w-12/)
+  })
+
+  test('窄窗里用户手动展开过：之后变宽不会被再折腾（保持展开）', async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 760 })
+    await setup(page)
+    const sidebar = page.getByTestId('sidebar')
+    await page.setViewportSize({ width: 400, height: 760 })
+    await expect(sidebar).toHaveClass(/w-12/)
+    await page.getByTestId('sidebar-toggle').click()
+    await expect(sidebar).toHaveClass(/w-60/)
+    await page.setViewportSize({ width: 1100, height: 760 })
+    await page.waitForTimeout(200)
+    await expect(sidebar).toHaveClass(/w-60/)
   })
 })
 

@@ -24,7 +24,8 @@ window.__mockBus = {
 window.__mockCalls = [];
 window.__todayUsageRows = [
   { model: 'glm-5.3', prompt: 123000, output: 8000, cacheRead: 110000, calls: 24, cost: 0.0421 },
-  { model: 'ds-flash', prompt: 900, output: 100, cacheRead: 0, calls: 1, cost: 0 }
+  { model: 'ds-flash', prompt: 900, output: 100, cacheRead: 0, calls: 1, cost: 0 },
+  { model: '内置模型', builtin: true, prompt: 500, output: 50, cacheRead: 0, calls: 1, cost: 0 }
 ];
 
 window.api = {
@@ -92,7 +93,7 @@ window.api = {
 async function setup(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.waitForSelector('textarea', { timeout: 10000 })
   await page.evaluate(async () => {
     const store = (window as any).__chatStore
@@ -158,9 +159,11 @@ test.describe('上下文用量信息卡 (context usage card)', () => {
     await expect(card.locator('[data-testid="context-usage-hit"]')).toContainText('最近 75.0%')
     await expect(card.locator('[data-testid="context-usage-hit"]')).toContainText('50.0%')
 
-    // 今日用量：两行模型 + token + 成本
+    // 今日用量：每个模型一行 + token + 成本
     const rows = card.locator('[data-testid="context-usage-today-row"]')
-    await expect(rows).toHaveCount(2)
+    await expect(rows).toHaveCount(3)
+    // 内置服务商的模型主进程已经并成一行、带 builtin 位：界面只显示「内置模型」
+    await expect(rows.nth(2)).toContainText('内置模型')
     await expect(rows.first()).toContainText('glm-5.3')
     await expect(rows.first()).toContainText('123.0k')
     await expect(rows.first()).toContainText('¥0.042')

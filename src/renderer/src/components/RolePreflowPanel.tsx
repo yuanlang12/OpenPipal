@@ -15,11 +15,13 @@ import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react
 import { useTranslation } from 'react-i18next'
 import { extractPastedImages } from '../utils/pasteImages'
 import {
-  X, Plus, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Check, Search, Image as ImageIcon, FolderGit2, FileCode, Link2,
-  Layers, FileText, Presentation, Clapperboard, LayoutTemplate, Frame, Bot, ArrowRight, Mail, GitBranch, Palette, Folder
+  X, Plus, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Check, Search, FolderGit2, Link2,
+  Layers, FileText, Presentation, Clapperboard, LayoutTemplate, Frame, ArrowRight, Mail, GitBranch, Palette, Folder
 } from 'lucide-react'
-import type { InitialAsset } from '../types'
+import type { FileAttachmentData, InitialAsset } from '../types'
 import { RoleAvatar, type RoleAvatarRole } from './shared/RoleAvatar'
+import { FigmaLinkInput, MaterialMenuItems, useRoleMaterialPicker } from './shared/RoleMaterials'
+import { fmtSize } from '../utils/format'
 import { ModelControl, type ThinkingLevel } from './shared/ModelControl'
 import { WorkingDirBar } from './shared/WorkingDirBar'
 import { PermissionTierControl } from './shared/PermissionTierControl'
@@ -32,7 +34,6 @@ import {
   getPreflowOptionChoices,
   localizePreflowFieldValue,
   resolvePreflowManifest,
-  type PreflowField,
   type PreflowManifest,
 } from '../i18n/preflowManifest'
 
@@ -44,8 +45,6 @@ export interface PreflowSubmitData {
   initialAssets: InitialAsset[]
   /** 用户直接在前置页输入框写的首条消息；有值则提交后直接开聊 */
   initialMessage?: string
-  /** 前置页输入框粘贴的剪贴板图片（base64，无 data: 前缀）——随首条消息一起发出 */
-  initialImages?: string[]
   /** 前置页选中的模型预设 id（会话专属，不碰全局）——未选则缺省，会话跟随全局默认 */
   modelPresetId?: string
 }
@@ -71,13 +70,19 @@ interface Props {
   onSkip: () => void
   /** 点击历史产物 → 打开原会话 */
   onOpenConversation?: (conversationId: string) => void
-}
-
-const CONTEXT_BUTTON_META: Record<string, { icon: any; category: InitialAsset['category'] }> = {
-  brand:      { icon: FolderGit2, category: 'brand' },
-  screenshot: { icon: ImageIcon,  category: 'refs'  },
-  codebase:   { icon: FileCode,   category: 'kits'  },
-  figma:      { icon: Link2,      category: 'refs' }
+  /**
+   * 输入框的附件（图片 / 文件）。状态和进料规则都在欢迎页手里——和对话页是同一份，整窗拖放也只挂在那一处；
+   * 这一页只管摆出来、能删、能再加。以前这里自己只接「粘贴图片」，拖进来的文件被欢迎页收走却不显示也不发出。
+   */
+  attachments: {
+    images: string[]
+    addImage: (base64: string) => void
+    removeImage: (index: number) => void
+    files: FileAttachmentData[]
+    removeFile: (index: number) => void
+    pickFiles: () => Promise<void>
+    addFilePath: (filePath: string) => void
+  }
 }
 
 /** 模板卡迷你示意图 — 按选项文案启发式匹配 */
@@ -214,8 +219,8 @@ function TypeCardVisual({ kind }: { kind: TypeVisual }) {
     return (
       <div className="w-full h-14 rounded-md bg-white dark:bg-surface-100 border border-border dark:border-surface-200 p-1.5 flex gap-1.5 items-stretch">
         <div className="flex-1 flex flex-col justify-center">
-          <div className="text-[13px] leading-none font-serif text-ink-primary dark:text-surface-600">Aa</div>
-          <div className="text-[9px] leading-tight text-ink-tertiary">Aa</div>
+          <div className="text-sw-base leading-none font-serif text-ink-primary dark:text-surface-600">Aa</div>
+          <div className="text-sw-xs leading-tight text-ink-tertiary">Aa</div>
         </div>
         <div className="flex flex-col gap-0.5 w-1/2">
           <div className="flex-1 rounded-sm bg-surface-700" />
@@ -241,11 +246,14 @@ type BuiltInInputPrompt =
   | { kind: 'role-system-manage'; name: string }
 
 const dropdownBtnCls = 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border dark:border-surface-400 bg-white dark:bg-surface-50 hover:border-surface-400 dark:hover:border-surface-300 transition-colors text-left'
-const menuCls = 'absolute bottom-full left-0 mb-1.5 min-w-[220px] op-menu py-1 z-50 animate-fade-in'
+// 输入卡底行的菜单一律**往下**展开。以前往上弹：这一页的输入卡离页面顶只有两百来像素，菜单一高就伸到
+// 滚动区外面、被裁掉——顶上几项看不见也点不到（2026-11-18 所有者截图：「+」菜单的头两项被标题栏盖住）。
+// 往上超出去的部分是滚不到的；往下超出的部分会把这一页撑长，总能滚到。太长时菜单自己滚。
+const menuCls = 'absolute top-full left-0 mt-1.5 min-w-[220px] max-h-[min(60vh,420px)] overflow-y-auto op-menu py-1 z-50 animate-fade-in'
 const fanArrowCls = 'absolute top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-white dark:bg-surface-50 border border-border dark:border-surface-200 shadow-sm flex items-center justify-center text-ink-tertiary hover:text-[#586B3F] hover:border-[#A8BB87] active:scale-95 transition-all'
-const menuItemCls = 'w-full text-left px-3 py-1.5 text-[12px] flex items-center gap-2 hover:bg-surface-100 transition-colors text-ink-primary dark:text-surface-600'
+const menuItemCls = 'w-full text-left px-3 py-1.5 text-sw-sm flex items-center gap-2 hover:bg-surface-100 transition-colors text-ink-primary dark:text-surface-600'
 
-/** 输入卡底行的下拉：小标签 + ChevronDown + 当前值 触发上弹菜单。设计系统/模板/模型三处共用同一版式 */
+/** 输入卡底行的下拉：小标签 + ChevronDown + 当前值，点开往下展开菜单（方向见 menuCls）。设计系统/模板/模型三处共用同一版式 */
 function PreflowDropdown({
   open, onToggle, triggerTestId, menuTestId, label, value, valueClassName, triggerExtra, menuClassName, children
 }: {
@@ -264,7 +272,7 @@ function PreflowDropdown({
     <div className="relative">
       <button onClick={onToggle} data-testid={triggerTestId} className={dropdownBtnCls} {...triggerExtra}>
         <span className="text-left">
-          <span className="flex items-center gap-1 text-[10px] text-ink-tertiary">{label} <ChevronDown className="w-3 h-3" /></span>
+          <span className="flex items-center gap-1 text-sw-xs text-ink-tertiary">{label} <ChevronDown className="w-3 h-3" /></span>
           <span className={valueClassName}>{value}</span>
         </span>
       </button>
@@ -273,7 +281,7 @@ function PreflowDropdown({
   )
 }
 
-export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, manifest, onSubmit, onSkip, onOpenConversation }: Props) {
+export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, manifest, onSubmit, onSkip, onOpenConversation, attachments }: Props) {
   const tierAllowed = useAppStore(s => s.agents).find(a => a.id === roleName)?.permissionTier === 'allowed'
   const { t, i18n } = useTranslation()
   const locale = i18n.resolvedLanguage === 'en' || i18n.language.startsWith('en') ? 'en' : 'zh-CN'
@@ -295,7 +303,6 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
     return init
   })
   const [assets, setAssets] = useState<InitialAsset[]>([])
-  const [uploading, setUploading] = useState(false)
   // 模板卡 hover 只是视觉预览（浮起），不改选值——曾经 onMouseEnter 直接 setFieldValue，
   // 鼠标在提交前扫过别的卡会静默覆盖用户点选的模板
   const [hoverType, setHoverType] = useState<string | null>(null)
@@ -333,12 +340,10 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
   // 弹出菜单（同时只开一个）/ Figma 内嵌输入
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null)
   const menuRootRef = useRef<HTMLDivElement>(null)
-  const [figmaUrlOpen, setFigmaUrlOpen] = useState(false)
-  const [figmaUrl, setFigmaUrl] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  // 粘贴的剪贴板图片（base64，无 data: 前缀）——与聊天 InputBar 同一管道，随首条消息发出
-  const [images, setImages] = useState<string[]>([])
-  const handlePaste = (e: ClipboardEvent) => extractPastedImages(e, (b64) => setImages(prev => [...prev, b64]))
+  // 粘贴：图片和从访达复制的文件都接（与对话页同一管道）
+  const { images, files } = attachments
+  const handlePaste = (e: ClipboardEvent) => extractPastedImages(e, attachments.addImage, { onFilePath: attachments.addFilePath })
 
   const allowSkip = manifest.allowSkip !== false
   const showProjectName = manifest.projectName?.enabled === true
@@ -450,48 +455,8 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
     setFieldValues(v => ({ ...v, [id]: value }))
   }
 
-  const handleContextClick = async (kind: string): Promise<void> => {
-    const meta = CONTEXT_BUTTON_META[kind]
-    if (!meta) return
-    setOpenMenu(null)
-    if (kind === 'figma') { setFigmaUrlOpen(true); return }
-    try {
-      setUploading(true)
-      // 代码库 = 选文件夹，只登记路径引用（渐进式披露：agent 用 ls/read 按需读，不拷贝不解压）
-      const accept = kind === 'screenshot' ? 'image' : kind === 'codebase' ? 'folder' : 'any'
-      const paths = await window.api.openFileDialog?.(accept)
-      if (!paths || paths.length === 0) return
-      for (const p of paths) {
-        if (kind === 'codebase') {
-          const folderName = p.replace(/\/+$/, '').split('/').pop() || p
-          setAssets(prev => [...prev, { category: meta.category, fileName: folderName, path: p, sourceType: 'codebase' }])
-          continue
-        }
-        const asset = await window.api.uploadAssetToCategory?.(p, meta.category)
-        if (asset) setAssets(prev => [...prev, asset as InitialAsset])
-      }
-    } catch (err: any) {
-      console.error('上传失败:', err)
-    } finally {
-      setUploading(false)
-    }
-  }
-
-  const handleFigmaSubmit = (): void => {
-    const url = figmaUrl.trim()
-    if (!url) { setFigmaUrlOpen(false); return }
-    if (!/figma\.com\/(file|design|proto)\//i.test(url)) {
-      console.warn('Figma URL 格式可能不对:', url)
-    }
-    let fileName = 'figma-link'
-    try {
-      const m = url.match(/figma\.com\/(?:file|design|proto)\/[^/]+\/([^?/]+)/i)
-      if (m && m[1]) fileName = decodeURIComponent(m[1]).slice(0, 60)
-    } catch { /* ignore */ }
-    setAssets(prev => [...prev, { category: 'refs', fileName: `${fileName} (Figma)`, path: url, sourceType: 'figma' }])
-    setFigmaUrl('')
-    setFigmaUrlOpen(false)
-  }
+  const materials = useRoleMaterialPicker(asset => setAssets(prev => [...prev, asset]))
+  const uploading = materials.uploading
 
   const removeAsset = async (path: string): Promise<void> => {
     try {
@@ -536,7 +501,6 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
       roleBrief,
       initialAssets: [...dsAssets, ...roleSystemAssets, ...assets],
       initialMessage: (overrideMessage ?? input).trim() || undefined,
-      initialImages: images.length ? images : undefined,
       modelPresetId: selectedModelPresetId
     })
   }
@@ -568,8 +532,8 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
         <div className="flex items-center gap-2 mb-8">
           {role
             ? <RoleAvatar role={role} size={28} imgClassName="w-7 h-7 rounded-lg object-cover" />
-            : <span className="w-7 h-7 rounded-lg bg-surface-100 dark:bg-surface-50 grid place-items-center text-sm">{roleIcon}</span>}
-          <span className="text-[14px] font-semibold text-ink-primary dark:text-surface-700">{roleDisplayName}</span>
+            : <span className="w-7 h-7 rounded-lg bg-surface-100 dark:bg-surface-50 grid place-items-center text-sw-base">{roleIcon}</span>}
+          <span className="text-sw-base font-semibold text-ink-primary dark:text-surface-700">{roleDisplayName}</span>
         </div>
 
         {/* 衬线大标题 */}
@@ -581,12 +545,16 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
         </h1>
 
         {/* 输入卡 */}
-        <div className="relative z-10 bg-white dark:bg-surface-50 border border-surface-100 rounded-2xl shadow-sm" ref={menuRootRef}>
+        {/* 层级两头都得顾：平时 z-10——下面目录条里的权限档位菜单是往上弹进这张卡的地盘的，它靠把自己抬到 z-20
+            盖过这张卡（见 WorkingDirBar；tier-menu-shot.spec.ts 钉着）。**这张卡自己的菜单打开时**抬到 z-30——
+            菜单往下展开会盖到模板卡片上，那排卡片的左右箭头是 z-20，不抬的话箭头会从菜单上面透出来
+            （2026-11-18 真机截图）。用 :has 认「里面有打开的菜单」，不用每个菜单各报一次状态。 */}
+        <div className="relative z-10 has-[.op-menu]:z-30 bg-white dark:bg-surface-50 border border-surface-100 rounded-2xl shadow-sm" ref={menuRootRef}>
           {/* 已传资产 chips */}
           {assets.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-4 pt-3">
               {assets.map(a => (
-                <span key={a.path} className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] bg-surface-50 dark:bg-surface-100 text-ink-secondary dark:text-surface-300">
+                <span key={a.path} className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-sw-xs bg-surface-50 dark:bg-surface-100 text-ink-secondary dark:text-surface-300">
                   {a.sourceType === 'figma' ? <Link2 className="w-3 h-3" /> : a.sourceType === 'codebase' ? <FolderGit2 className="w-3 h-3" /> : <FileText className="w-3 h-3" />}
                   <span className="max-w-[160px] truncate">{a.fileName}</span>
                   <button onClick={() => removeAsset(a.path)} className="ml-0.5 text-surface-300 hover:text-red-500"><X className="w-3 h-3" /></button>
@@ -602,16 +570,24 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
               onChange={e => setProjectName(e.target.value)}
               placeholder={displayManifest.projectName?.placeholder || t('chat.preflow.projectNamePlaceholder')}
               data-testid="preflow-project-name"
-              className="w-full px-5 pt-3 text-[12px] bg-transparent outline-none text-ink-secondary placeholder:text-surface-300"
+              className="w-full px-5 pt-3 text-sw-sm bg-transparent outline-none text-ink-secondary placeholder:text-surface-300"
             />
           )}
 
-          {images.length > 0 && (
+          {(images.length > 0 || files.length > 0) && (
             <div className="flex items-center gap-1.5 px-5 pt-3 flex-wrap">
+              {files.map((file, i) => (
+                <span key={`f${i}`} data-testid="preflow-file-chip" className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-sw-xs bg-surface-50 dark:bg-surface-100 text-ink-secondary dark:text-surface-300">
+                  <FileText className="w-3 h-3" />
+                  <span className="max-w-[160px] truncate">{file.fileName}</span>
+                  <span className="text-surface-300">({fmtSize(file.sizeBytes)})</span>
+                  <button onClick={() => attachments.removeFile(i)} className="ml-0.5 text-surface-300 hover:text-red-500"><X className="w-3 h-3" /></button>
+                </span>
+              ))}
               {images.map((img, i) => (
                 <div key={`i${i}`} className="relative group">
                   <img src={`data:image/jpeg;base64,${img}`} alt="" className="w-10 h-10 object-cover rounded border border-border dark:border-surface-200" />
-                  <button onClick={() => setImages(prev => prev.filter((_, j) => j !== i))} className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-surface-600 text-white rounded-full flex items-center justify-center text-[8px] opacity-0 group-hover:opacity-100 transition-opacity">×</button>
+                  <button onClick={() => attachments.removeImage(i)} className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-surface-600 text-white rounded-full flex items-center justify-center text-[8px] opacity-0 group-hover:opacity-100 transition-opacity">×</button>
                 </div>
               ))}
             </div>
@@ -629,15 +605,15 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
             placeholder={tplPlaceholder || displayManifest.inputPlaceholder || t('chat.preflow.inputPlaceholder')}
             rows={2}
             data-testid="preflow-input"
-            className="w-full px-5 pt-4 pb-2 text-[15px] text-ink-primary placeholder:text-surface-400 bg-transparent resize-none outline-none"
+            className="w-full px-5 pt-4 pb-2 text-sw-base text-ink-primary placeholder:text-surface-400 bg-transparent resize-none outline-none"
           />
 
           <div className="flex items-center gap-2 px-3.5 pb-3.5 pt-1 flex-wrap">
-            {/* + 号：4 类资料 */}
+            {/* + 号：文件或图片 + 这个 Pal 的几类资料（和对话页同一份菜单） */}
             <div className="relative">
               <button
                 onClick={() => setOpenMenu(m => m === 'plus' ? null : 'plus')}
-                disabled={uploading || !manifest.contextButtons?.length}
+                disabled={uploading}
                 data-testid="preflow-plus-btn"
                 title={t('chat.preflow.addResourcesTitle')}
                 className="w-9 h-9 rounded-lg border border-border dark:border-surface-200 flex items-center justify-center text-ink-tertiary hover:text-brand-500 hover:border-brand-300 transition-colors disabled:opacity-40 bg-white dark:bg-surface-50"
@@ -646,27 +622,12 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
               </button>
               {openMenu === 'plus' && (
                 <div className={menuCls} data-testid="preflow-plus-menu">
-                  {(displayManifest.contextButtons || []).map(entry => {
-                    // 字符串 = 内置文案；对象 = 同一上传通道、角色自定义文案（teacher 不说"品牌资产"）
-                    const kind = typeof entry === 'string' ? entry : entry.kind
-                    const meta = CONTEXT_BUTTON_META[kind]
-                    if (!meta) return null
-                    const label = (typeof entry === 'object' && entry.label) || t(`chat.preflow.context.${kind}.label`)
-                    const subtitle = (typeof entry === 'object' && entry.subtitle) || t(`chat.preflow.context.${kind}.subtitle`)
-                    const Icon = meta.icon
-                    return (
-                      <button key={kind} onClick={() => handleContextClick(kind)} className={`${menuItemCls} py-2`}>
-                        <Icon className="w-4 h-4 text-brand-500 shrink-0" strokeWidth={1.75} />
-                        <span className="min-w-0">
-                          <span className="block text-[12px] font-medium">{label}</span>
-                          <span className="block text-[10px] text-ink-tertiary truncate">{subtitle}</span>
-                        </span>
-                      </button>
-                    )
-                  })}
-                  <div className="px-3 pt-1.5 pb-1 text-[10px] text-surface-400 border-t border-surface-100 mt-1">
-                    {t('chat.preflow.uploadedReusableHint')}
-                  </div>
+                  <MaterialMenuItems
+                    kinds={displayManifest.contextButtons || []}
+                    itemClassName={menuItemCls}
+                    onPickFiles={() => { setOpenMenu(null); void attachments.pickFiles() }}
+                    onPickKind={kind => { setOpenMenu(null); void materials.pick(kind) }}
+                  />
                 </div>
               )}
             </div>
@@ -681,7 +642,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                 menuTestId="preflow-ds-menu"
                 label={t('chat.preflow.designSystem.label')}
                 value={selectedDs ? selectedDs.name : t('chat.preflow.designSystem.noUse')}
-                valueClassName={`block text-[12px] font-medium ${selectedDs ? 'text-ink-primary dark:text-surface-700' : 'text-surface-400'}`}
+                valueClassName={`block text-sw-sm font-medium ${selectedDs ? 'text-ink-primary dark:text-surface-700' : 'text-surface-400'}`}
               >
                 {dsList.map(d => (
                   <button key={d.path} onClick={() => { setSelectedDsPath(d.path); setOpenMenu(null) }} className={menuItemCls}>
@@ -731,7 +692,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                           : t('chat.preflow.roleSystems.allAuto', { count: roleSystems.length }))
                       : (roleSystems.find(s => s.path === roleSystemChoice)?.name || t('chat.preflow.roleSystems.auto'))
                 }
-                valueClassName={`block text-[12px] font-medium ${
+                valueClassName={`block text-sw-sm font-medium ${
                   roleSystemChoice !== 'none' && roleSystems.length > 0 ? 'text-ink-primary dark:text-surface-700' : 'text-surface-400'
                 }`}
               >
@@ -788,7 +749,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                 menuTestId="preflow-tpl-menu"
                 label={displayCardsField?.title || cardsField.title}
                 value={hoverTypeLabel ?? currentTypeLabel ?? t('chat.preflow.template.none')}
-                valueClassName={`block text-[12px] font-medium ${
+                valueClassName={`block text-sw-sm font-medium ${
                   hoverType && hoverType !== currentType
                     ? 'text-ink-tertiary dark:text-surface-400' /* hover 预览态：联动显示但未提交，灰字示意 */
                     : currentType ? 'text-ink-primary dark:text-surface-700' : 'text-surface-400'
@@ -804,7 +765,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                         <Icon className="w-3.5 h-3.5 text-brand-500 shrink-0 mt-0.5" strokeWidth={1.75} />
                         <span className="flex-1 min-w-0">
                           <span className="block truncate">{meta.label}</span>
-                          {meta.subtitle && <span className="block text-[10px] text-surface-400 truncate">{meta.subtitle}</span>}
+                          {meta.subtitle && <span className="block text-sw-xs text-surface-400 truncate">{meta.subtitle}</span>}
                         </span>
                         {currentType === meta.value && <Check className="w-3.5 h-3.5 text-brand-500 shrink-0 mt-0.5" />}
                       </button>
@@ -849,7 +810,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
               onClick={() => handleStart()}
               disabled={uploading}
               data-testid="preflow-start-btn"
-              title={input.trim() ? t('chat.preflow.actions.startConversation') : t('chat.preflow.actions.saveBrief')}
+              title={input.trim() || images.length || files.length ? t('chat.preflow.actions.startConversation') : t('chat.preflow.actions.saveBrief')}
               className="w-11 h-11 rounded-xl flex items-center justify-center bg-brand-500 text-ink-on-accent hover:bg-brand-600 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <ArrowUp className="w-5 h-5" />
@@ -873,33 +834,12 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
           )
           : <div className="mb-8" />}
 
-        {/* Figma URL 内嵌输入 */}
-        {figmaUrlOpen && (
-          <div className="rounded-lg border border-brand-300 bg-white/60 dark:bg-surface-50 p-3 mb-6 -mt-4">
-            <div className="text-xs font-medium text-ink-secondary dark:text-surface-300 mb-2">{t('chat.preflow.figma.pasteLink')}</div>
-            <div className="flex gap-2 flex-wrap">
-              <input
-                type="url"
-                autoFocus
-                value={figmaUrl}
-                onChange={e => setFigmaUrl(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') { e.preventDefault(); handleFigmaSubmit() }
-                  if (e.key === 'Escape') { setFigmaUrl(''); setFigmaUrlOpen(false) }
-                }}
-                placeholder="https://www.figma.com/file/..."
-                className="flex-1 min-w-[min(14rem,100%)] px-3 py-2 text-sm rounded-md border border-border dark:border-surface-100 bg-white dark:bg-surface-50 text-ink-primary placeholder:text-surface-300 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
-              />
-              <button onClick={handleFigmaSubmit} className="px-3 py-2 text-sm rounded-md bg-brand-500 hover:bg-brand-600 text-ink-on-accent">{t('chat.preflow.actions.add')}</button>
-              <button onClick={() => { setFigmaUrl(''); setFigmaUrlOpen(false) }} className="px-2 py-2 text-sm rounded-md text-ink-tertiary hover:bg-surface-100 dark:hover:bg-surface-50">{t('chat.preflow.actions.cancel')}</button>
-            </div>
-          </div>
-        )}
+        <FigmaLinkInput figma={materials.figma} className="mb-6 -mt-4" />
 
         {/* 扇形模板轮盘：一次展示 5 张，超过 5 个模板时左右箭头整盘循环切换 */}
         {cardsField && cardOptions.length > 0 && (
           <div className="mb-2">
-            <p className="text-center text-[13px] text-ink-tertiary dark:text-surface-400 mb-4">{t('chat.preflow.template.startFrom')}</p>
+            <p className="text-center text-sw-base text-ink-tertiary dark:text-surface-400 mb-4">{t('chat.preflow.template.startFrom')}</p>
             <div className="relative max-w-full mx-auto">
               {fanWheel && (
                 <button onClick={() => fanFlip(-1)} data-testid="preflow-fan-prev" title={t('chat.preflow.template.previous')} className={`${fanArrowCls} left-1`}>
@@ -932,7 +872,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                         <div className="rounded-lg bg-surface-50 dark:bg-surface-100 p-2 mb-2">
                           <TypeCardVisual kind={visualFor(meta.label)} />
                         </div>
-                        <div className={`text-[12px] leading-snug font-semibold break-words ${currentType === meta.value ? 'text-brand-600 dark:text-brand-300' : 'text-ink-primary dark:text-surface-600'}`}>
+                        <div className={`text-sw-sm leading-snug font-semibold break-words ${currentType === meta.value ? 'text-brand-600 dark:text-brand-300' : 'text-ink-primary dark:text-surface-600'}`}>
                           {meta.label}
                         </div>
                       </button>
@@ -955,7 +895,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
             <button
               onClick={onSkip}
               data-testid="preflow-blank-link"
-              className="inline-flex items-center gap-1 text-[13px] text-ink-tertiary hover:text-ink-primary dark:hover:text-surface-700 transition-colors"
+              className="inline-flex items-center gap-1 text-sw-base text-ink-tertiary hover:text-ink-primary dark:hover:text-surface-700 transition-colors"
             >
               {t('chat.preflow.template.blankConversation')} <ArrowRight className="w-3.5 h-3.5" />
             </button>
@@ -970,8 +910,8 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
               const choices = getPreflowOptionChoices(field, displayField)
               return (
               <div key={field.id}>
-                <label className="block text-sm font-medium text-ink-primary dark:text-surface-600 mb-1">{displayField.title}</label>
-                {displayField.subtitle && <p className="text-xs text-ink-tertiary mb-2">{displayField.subtitle}</p>}
+                <label className="block text-sw-base font-medium text-ink-primary dark:text-surface-600 mb-1">{displayField.title}</label>
+                {displayField.subtitle && <p className="text-sw-sm text-ink-tertiary mb-2">{displayField.subtitle}</p>}
                 {field.kind === 'text-options' && (
                   <div className="flex flex-wrap gap-2">
                     {choices.map(choice => {
@@ -990,7 +930,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                               handleFieldChange(field.id, opt)
                             }
                           }}
-                          className={`px-3 py-1.5 text-sm rounded-lg border transition-all ${
+                          className={`px-3 py-1.5 text-sw-base rounded-lg border transition-all ${
                             selected
                               ? 'border-brand-300 bg-brand-500/[0.08] text-brand-600'
                               : 'border-border dark:border-surface-100 bg-white dark:bg-surface-50 text-ink-secondary dark:text-surface-300 hover:border-surface-300'
@@ -1008,7 +948,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                     onChange={e => handleFieldChange(field.id, e.target.value)}
                     placeholder={displayField.placeholder}
                     rows={3}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-border dark:border-surface-100 bg-white dark:bg-surface-50 resize-none focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+                    className="w-full px-3 py-2 text-sw-base rounded-lg border border-border dark:border-surface-100 bg-white dark:bg-surface-50 resize-none focus:outline-none focus:ring-2 focus:ring-brand-500/30"
                   />
                 )}
               </div>
@@ -1030,7 +970,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                   key={key}
                   onClick={() => setLibTab(key)}
                   data-testid={`preflow-lib-tab-${key}`}
-                  className={`px-3 py-1.5 rounded-lg text-[13px] font-medium transition-colors ${
+                  className={`px-3 py-1.5 rounded-lg text-sw-base font-medium transition-colors ${
                     libTabEffective === key ? 'bg-white dark:bg-surface-50 shadow-sm text-ink-primary dark:text-surface-700 border border-surface-100' : 'text-ink-tertiary hover:text-ink-primary dark:hover:text-surface-600'
                   }`}
                 >
@@ -1045,7 +985,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                   onChange={e => setLibQuery(e.target.value)}
                   placeholder={t('chat.preflow.actions.search')}
                   data-testid="preflow-lib-search"
-                  className="w-44 max-w-[40vw] pl-8 pr-3 py-1.5 text-[12px] rounded-lg border border-surface-100 bg-white dark:bg-surface-50 outline-none focus:border-brand-300 placeholder:text-surface-400 text-ink-primary"
+                  className="w-44 max-w-[40vw] pl-8 pr-3 py-1.5 text-sw-sm rounded-lg border border-surface-100 bg-white dark:bg-surface-50 outline-none focus:border-brand-300 placeholder:text-surface-400 text-ink-primary"
                 />
               </div>
             </div>
@@ -1069,17 +1009,17 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                       </div>
                     )}
                     <span className="flex-1 min-w-0">
-                      <span className="block text-[13px] font-medium text-ink-primary dark:text-surface-700 truncate">{stripDcSuffix(item.title)}</span>
-                      <span className="block text-[11px] text-ink-tertiary truncate">{item.conversationTitle}</span>
+                      <span className="block text-sw-base font-medium text-ink-primary dark:text-surface-700 truncate">{stripDcSuffix(item.title)}</span>
+                      <span className="block text-sw-xs text-ink-tertiary truncate">{item.conversationTitle}</span>
                     </span>
-                    <span className="text-[11px] text-surface-400 shrink-0">
+                    <span className="text-sw-xs text-surface-400 shrink-0">
                       {dateLabels[item.id]}
                     </span>
                   </button>
                 )
               })}
               {libTabEffective === 'products' && libProducts.length === 0 && (
-                <div className="px-3 py-6 text-center text-[12px] text-surface-400">
+                <div className="px-3 py-6 text-center text-sw-sm text-surface-400">
                   {t(libQuery ? 'chat.preflow.empty.artifactMatches' : 'chat.preflow.empty.artifacts')}
                 </div>
               )}
@@ -1095,12 +1035,12 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                     <Layers className="w-4 h-4 text-brand-500" strokeWidth={1.75} />
                   </div>
                   <span className="flex-1 min-w-0">
-                    <span className="block text-[13px] font-medium text-ink-primary dark:text-surface-700 truncate">{d.name}</span>
-                    <span className="block text-[11px] text-surface-400 truncate">{d.path}</span>
+                    <span className="block text-sw-base font-medium text-ink-primary dark:text-surface-700 truncate">{d.name}</span>
+                    <span className="block text-sw-xs text-surface-400 truncate">{d.path}</span>
                   </span>
                   <button
                     onClick={(e) => { e.stopPropagation(); setSelectedDsPath(d.path) }}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors shrink-0 ${
+                    className={`px-2.5 py-1 rounded-md text-sw-xs font-medium transition-colors shrink-0 ${
                       selectedDsPath === d.path
                         ? 'bg-brand-500/[0.08] text-brand-600 cursor-default'
                         : 'border border-border dark:border-surface-200 text-ink-secondary dark:text-surface-300 hover:border-brand-300'
@@ -1111,7 +1051,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                 </div>
               ))}
               {libTabEffective === 'systems' && dsSelectorEnabled && libSystems.length === 0 && (
-                <div className="px-3 py-6 text-center text-[12px] text-surface-400">
+                <div className="px-3 py-6 text-center text-sw-sm text-surface-400">
                   {t('chat.preflow.designSystem.empty')}
                 </div>
               )}
@@ -1128,14 +1068,14 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                     <Folder className="w-4 h-4 text-brand-500" strokeWidth={1.75} />
                   </div>
                   <span className="flex-1 min-w-0">
-                    <span className="block text-[13px] font-medium text-ink-primary dark:text-surface-700 truncate">{s.name}</span>
-                    <span className="block text-[11px] text-surface-400 truncate">{s.description || s.path}</span>
+                    <span className="block text-sw-base font-medium text-ink-primary dark:text-surface-700 truncate">{s.name}</span>
+                    <span className="block text-sw-xs text-surface-400 truncate">{s.description || s.path}</span>
                   </span>
                   <ChevronRight className="w-4 h-4 text-surface-300 shrink-0" />
                 </button>
               ))}
               {libTabEffective === 'systems' && !dsSelectorEnabled && libRoleSystems.length === 0 && (
-                <div className="px-3 py-6 text-center text-[12px] text-surface-400">
+                <div className="px-3 py-6 text-center text-sw-sm text-surface-400">
                   {displayManifest.systemsEmptyHint || t('chat.preflow.empty.systems')}
                 </div>
               )}
@@ -1150,7 +1090,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                       textareaRef.current?.focus()
                     }}
                     data-testid="preflow-create-system"
-                    className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-surface-300 dark:border-surface-200 text-[13px] font-medium text-brand-600 dark:text-brand-300 hover:border-brand-300 hover:bg-surface-50 dark:hover:bg-surface-100 transition-colors"
+                    className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-surface-300 dark:border-surface-200 text-sw-base font-medium text-brand-600 dark:text-brand-300 hover:border-brand-300 hover:bg-surface-50 dark:hover:bg-surface-100 transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     {displayManifest.systemsCreate.label || t('chat.preflow.roleSystems.createTeachingStyle')}
@@ -1172,7 +1112,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
             <div className="w-8 h-8 rounded-md bg-brand-500/[0.08] dark:bg-surface-100 flex items-center justify-center shrink-0">
               <Folder className="w-4 h-4 text-brand-500" strokeWidth={1.75} />
             </div>
-            <span className="flex-1 min-w-0 text-[16px] font-semibold text-ink-primary dark:text-surface-700 truncate">
+            <span className="flex-1 min-w-0 text-sw-lg font-semibold text-ink-primary dark:text-surface-700 truncate">
               {systemsTabLabel} · {previewArchive.name}
             </span>
             <button
@@ -1184,7 +1124,7 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
                 setInput(t('chat.preflow.roleSystems.managePrompt', { name }))
                 requestAnimationFrame(() => textareaRef.current?.focus())
               }}
-              className="px-3.5 py-1.5 rounded-lg text-[13px] font-medium bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors shrink-0"
+              className="px-3.5 py-1.5 rounded-lg text-sw-base font-medium bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors shrink-0"
             >
               {t('chat.preflow.roleSystems.manage')}
             </button>
@@ -1214,11 +1154,11 @@ export function RolePreflowPanel({ roleName, roleIcon, roleDisplayName, role, ma
             <div className="w-8 h-8 rounded-md bg-brand-500/[0.08] dark:bg-surface-100 flex items-center justify-center shrink-0">
               <Layers className="w-4 h-4 text-brand-500" strokeWidth={1.75} />
             </div>
-            <span className="flex-1 min-w-0 text-[16px] font-semibold text-ink-primary dark:text-surface-700 truncate">{previewDs.name}</span>
+            <span className="flex-1 min-w-0 text-sw-lg font-semibold text-ink-primary dark:text-surface-700 truncate">{previewDs.name}</span>
             <button
               data-testid="preflow-ds-preview-use"
               onClick={() => { setSelectedDsPath(previewDs.path); setPreviewDs(null) }}
-              className="px-3.5 py-1.5 rounded-lg text-[13px] font-medium bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors shrink-0"
+              className="px-3.5 py-1.5 rounded-lg text-sw-base font-medium bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors shrink-0"
             >
               {t('chat.preflow.actions.useThis')}
             </button>

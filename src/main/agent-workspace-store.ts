@@ -93,6 +93,11 @@ export interface WorkspaceMeta {
   category?: string
   sourceConversationId?: string
   triggers?: WorkspaceTrigger[]
+  /**
+   * 这个 Pal 是哪个插件带来的（应用自己的 Pal，见 plugin-pals.ts）。有它就不是「我的 Pal」：
+   * 不进 Pal 列表和各处选择器、不能拉进团队，跟着插件装卸
+   */
+  plugin?: string
   createdAt: number
   updatedAt: number
 }
@@ -285,8 +290,9 @@ export function createWorkspace(data: {
   description: string
   category?: string
   sourceConversationId?: string
-  /** 只给迁移用（模板并入 Pal 时 id 不变，老会话 / 任务里的引用照样认得出） */
+  /** 只给迁移和插件自带的 Pal 用（id 要稳定：老会话 / 任务里的引用照样认得出；插件的 Pal 按「插件名 + 文件名」定） */
   id?: string
+  plugin?: string
 }): WorkspaceMeta {
   ensureDir(WORKSPACES_DIR)
   const now = Date.now()
@@ -297,6 +303,7 @@ export function createWorkspace(data: {
     description: data.description,
     ...(data.category ? { category: data.category } : {}),
     sourceConversationId: data.sourceConversationId,
+    ...(data.plugin ? { plugin: data.plugin } : {}),
     createdAt: now,
     updatedAt: now
   }
@@ -329,6 +336,8 @@ export function listWorkspaces(): WorkspaceSummary[] {
 
     try {
       const meta: WorkspaceMeta = JSON.parse(readFileSync(mp, 'utf-8'))
+      // 插件带来的 Pal 属于那个应用，不算「我的 Pal」
+      if (meta.plugin) continue
       const memDir = join(WORKSPACES_DIR, entry.name, 'memory')
 
       let memoryCount = 0
@@ -410,25 +419,10 @@ export function deleteWorkspace(id: string): boolean {
   return true
 }
 
-/** 改 Pal 的名字（meta.json）；团队改名时默认命名的组长跟着改 */
-export function renameWorkspace(id: string, name: string): boolean {
-  const meta = readWorkspaceMeta(id)
-  const next = name.trim()
-  if (!meta || !next) return false
-  writeFileSync(metaPath(id), JSON.stringify({ ...meta, name: next, updatedAt: Date.now() }, null, 2))
-  return true
-}
-
 export function writeAgentMd(id: string, content: string): void {
   const path = agentMdPath(id)
   writeFileSync(path, content)
   // 更新 meta.updatedAt
-  touchMeta(id)
-}
-
-export function writeMeMd(id: string, content: string): void {
-  if (!content) return
-  writeFileSync(meMdPath(id), content)
   touchMeta(id)
 }
 

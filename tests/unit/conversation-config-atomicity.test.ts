@@ -55,7 +55,7 @@ describe('conversation config read-modify-write', () => {
     const config = getConversation(ID)?.config
     expect(goal?.text).toBe('把周报写完')
     expect(config?.goal?.text).toBe('把周报写完')
-    expect(config?.goal?.maxTurns).toBe(8)
+    expect(config?.goal?.maxTurns).toBe(3)
     // 并发那一份没有被过期快照盖掉
     expect(config?.projectName).toBe('季度复盘')
   })

@@ -133,7 +133,7 @@ export function OnboardingOverlay(): JSX.Element | null {
           data-testid="onboarding-skip"
           onClick={() => void finish()}
           aria-label={t('onboarding.skipAriaLabel')}
-          className="absolute right-5 top-4 text-[12px] text-surface-400 hover:text-surface-600 transition-colors"
+          className="absolute right-5 top-4 text-sw-sm text-surface-400 hover:text-surface-600 transition-colors"
         >
           {t('onboarding.actions.skip')}
         </button>
@@ -150,7 +150,7 @@ export function OnboardingOverlay(): JSX.Element | null {
           >
             {titles[cur.key]}
           </h1>
-          <p key={`d${step}`} className="animate-fade-in mt-2.5 mx-auto max-w-[52ch] text-[13.5px] leading-relaxed text-surface-500">
+          <p key={`d${step}`} className="animate-fade-in mt-2.5 mx-auto max-w-[52ch] text-sw-base leading-relaxed text-surface-500">
             {descs[cur.key]}
           </p>
           {cta && (
@@ -158,7 +158,7 @@ export function OnboardingOverlay(): JSX.Element | null {
               key={`c${step}`}
               data-testid="onboarding-step-cta"
               onClick={cta.onClick}
-              className="animate-fade-in inline-flex items-center gap-1 mt-3.5 pl-3.5 pr-2.5 h-8 rounded-full border border-surface-200 text-[12.5px] font-medium text-surface-600 hover:text-surface-800 hover:bg-surface-50 dark:hover:bg-surface-100 transition-colors"
+              className="animate-fade-in inline-flex items-center gap-1 mt-3.5 pl-3.5 pr-2.5 h-8 rounded-full border border-surface-200 text-sw-sm font-medium text-surface-600 hover:text-surface-800 hover:bg-surface-50 dark:hover:bg-surface-100 transition-colors"
             >
               {cta.label}
               <ArrowUpRight className="w-3.5 h-3.5" />
@@ -205,14 +205,14 @@ export function OnboardingOverlay(): JSX.Element | null {
           <button
             data-testid="onboarding-next"
             onClick={next}
-            className="w-full h-11 rounded-full bg-surface-900 text-surface-0 text-[14px] font-medium hover:bg-surface-800 active:scale-[0.99] transition"
+            className="w-full h-11 rounded-full bg-surface-900 text-surface-0 text-sw-base font-medium hover:bg-surface-800 active:scale-[0.99] transition"
           >
             {isLast ? t('onboarding.actions.start') : t('onboarding.actions.next')}
           </button>
           <button
             data-testid="onboarding-back"
             onClick={back}
-            className={`w-full h-11 rounded-full bg-surface-100 text-surface-600 text-[14px] font-medium hover:bg-surface-200 active:scale-[0.99] transition ${
+            className={`w-full h-11 rounded-full bg-surface-100 text-surface-600 text-sw-base font-medium hover:bg-surface-200 active:scale-[0.99] transition ${
               step === 0 ? 'invisible' : ''
             }`}
           >
@@ -224,9 +224,9 @@ export function OnboardingOverlay(): JSX.Element | null {
   )
 }
 
-/* ────────── 插画积木:全代码 mock,颜色一律走 token ────────── */
+/* ────────── 插画积木:全代码 mock,颜色一律走 token。WhatsNewDialog 的四张图也用这几块 ────────── */
 
-function Scene({ active, children }: { active: boolean; children: React.ReactNode }): JSX.Element {
+export function Scene({ active, children }: { active: boolean; children: React.ReactNode }): JSX.Element {
   return (
     <div
       className={`absolute inset-0 transition-all duration-500 ease-out ${
@@ -249,7 +249,7 @@ function Chrome(): JSX.Element {
   )
 }
 
-function Win({ className, children }: { className: string; children?: React.ReactNode }): JSX.Element {
+export function Win({ className, children }: { className: string; children?: React.ReactNode }): JSX.Element {
   return (
     <div className={`absolute rounded-[10px] bg-surface-0 dark:bg-surface-100 shadow-xl border border-surface-200/70 overflow-hidden flex flex-col ${className}`}>
       <Chrome />
@@ -258,12 +258,12 @@ function Win({ className, children }: { className: string; children?: React.Reac
   )
 }
 
-function Ln({ className = '' }: { className?: string }): JSX.Element {
+export function Ln({ className = '' }: { className?: string }): JSX.Element {
   return <div className={`h-1.5 rounded-full bg-surface-200 dark:bg-surface-300 ${className}`} />
 }
 
 /** OpenPipal 侧栏面板的缩影:两条气泡 + 输入胶囊 */
-function PanelBody(): JSX.Element {
+export function PanelBody(): JSX.Element {
   return (
     <div className="flex-1 min-h-0 p-2 flex flex-col gap-1.5">
       <div className="self-start w-3/4 h-4 rounded-lg rounded-bl-sm bg-surface-100 dark:bg-surface-200" />

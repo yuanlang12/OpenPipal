@@ -3,9 +3,12 @@
  *
  * 提供:主题模式切换 / 强调色 / 背景 / 前景 / 对比度 / 字体 / 半透明侧边栏 /
  *      Diff 颜色 / UI 字号 / 减少动效 / 复制主题字符串 / 导入主题字符串 / 重置默认
+ *
+ * 常用的（语言、主题、字号、阅读密度、动效）摆在上面；配色种子、字体、主题字符串
+ * 是少数人才动的，收进默认折起的「自定义配色」——能力一项不少，只是不再一进来就铺满一屏。
  */
 import { useState, useRef } from 'react'
-import { Copy, Check, RotateCcw, AlertCircle, Palette } from 'lucide-react'
+import { Copy, Check, RotateCcw, AlertCircle, ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAppStore, ThemeMode } from '../stores/appStore'
 import { useThemeStore } from '../stores/themeStore'
@@ -16,6 +19,8 @@ import { resolveSystemLocale } from '../../../shared/i18n/contract'
 import { getBrowserPreferredLanguages } from '../i18n'
 import { AnchoredMenu } from './shared/AnchoredMenu'
 import { useLocale } from '../i18n/LocaleProvider'
+import { Button, Collapse, PageHeader } from './ui'
+import { Segmented, SettingGroup, SettingRow, Switch } from './settingsControls'
 
 const THEME_MODE_OPTIONS: { value: ThemeMode; labelKey: string }[] = [
   { value: 'light', labelKey: 'settings.appearance.theme.modes.light' },
@@ -71,6 +76,8 @@ export function AppearanceSettings() {
   const [importText, setImportText] = useState('')
   const [importError, setImportError] = useState<string | null>(null)
   const [copyState, setCopyState] = useState<'idle' | 'copied'>('idle')
+  // 「自定义配色」每次进来都是折起的，不记住
+  const [customOpen, setCustomOpen] = useState(false)
 
   const handleCopy = async () => {
     try {
@@ -105,192 +112,171 @@ export function AppearanceSettings() {
   }
 
   return (
-    <div className="space-y-6 max-w-2xl">
-      <div className="flex items-center gap-2 pb-2 border-b border-border">
-        <Palette className="w-4 h-4 text-brand-500" />
-        <h2 className="text-sm font-semibold text-ink-primary">{t('settings.appearance.title')}</h2>
-      </div>
+    <div>
+      <PageHeader title={t('settings.appearance.title')} />
 
-      <LanguageSettings />
+      <div className="space-y-6">
+        <SettingGroup>
+          <LanguageSettings />
 
-      {/* 主题模式 */}
-      <Section
-        title={t('settings.appearance.theme.title')}
-        description={t('settings.appearance.theme.description')}
-      >
-        <div className="flex gap-1.5">
-          {THEME_MODE_OPTIONS.map(opt => (
-            <button
-              key={opt.value}
-              onClick={() => setAppTheme(opt.value)}
-              className={`flex-1 text-sw-sm py-1.5 rounded-lg border transition-colors ${
-                appTheme === opt.value
-                  ? 'bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 border-brand-200 dark:border-brand-700'
-                  : 'bg-surface-secondary text-ink-secondary border-border hover:border-border-heavy'
-              }`}
-            >
-              {t(opt.labelKey)}
-            </button>
-          ))}
-        </div>
-        <p className="text-sw-xs text-ink-tertiary mt-2">
-          {t('settings.appearance.theme.effective', {
-            theme: t(`settings.appearance.theme.effectiveValues.${variant}`),
-          })}
-        </p>
-      </Section>
-
-      {/* 浅色主题配色 */}
-      <VariantSection
-        title={t('settings.appearance.variants.lightTitle')}
-        variantKey="light"
-        variant={theme.light}
-        onUpdate={(patch) => updateVariant('light', patch)}
-      />
-
-      {/* 深色主题配色 */}
-      <VariantSection
-        title={t('settings.appearance.variants.darkTitle')}
-        variantKey="dark"
-        variant={theme.dark}
-        onUpdate={(patch) => updateVariant('dark', patch)}
-      />
-
-      {/* 全局偏好 */}
-      <Section
-        title={t('settings.appearance.uiScale.title')}
-        description={t('settings.appearance.uiScale.description')}
-      >
-        <div className="flex items-center gap-3">
-          <input
-            data-testid="ui-font-scale"
-            type="range"
-            min={0.8}
-            max={1.5}
-            step={0.05}
-            value={theme.uiZoom}
-            onChange={(e) => setUiZoom(parseFloat(e.target.value))}
-            className="flex-1 accent-brand-500"
-          />
-          <span className="text-sw-sm text-ink-secondary w-20 text-right tabular-nums">
-            {Math.round(14 * theme.uiZoom * CHAT_DENSITY_TOKENS[theme.chatDensity].contentScale)}px · {Math.round(theme.uiZoom * 100)}%
-          </span>
-        </div>
-      </Section>
-
-      <Section
-        title={t('settings.appearance.readingDensity.title')}
-        description={t('settings.appearance.readingDensity.description')}
-      >
-        <div
-          className="grid grid-cols-3 gap-2"
-          role="radiogroup"
-          aria-label={t('settings.appearance.readingDensity.ariaLabel')}
-        >
-          {CHAT_DENSITY_OPTIONS.map(opt => {
-            const selected = theme.chatDensity === opt.value
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                data-testid={`chat-density-${opt.value}`}
-                onClick={() => setChatDensity(opt.value)}
-                className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                  selected
-                    ? 'border-brand-300 bg-brand-50 dark:border-brand-600 dark:bg-brand-900/30'
-                    : 'border-border bg-surface-secondary hover:border-border-heavy'
-                }`}
-              >
-                <span className={`block text-sw-sm font-medium ${selected ? 'text-brand-700 dark:text-brand-300' : 'text-ink-primary'}`}>
-                  {t(`settings.appearance.readingDensity.options.${opt.key}.label`)}
+          {/* 主题模式 */}
+          <SettingRow
+            label={t('settings.appearance.theme.title')}
+            description={
+              <>
+                {t('settings.appearance.theme.description')}
+                <span className="mt-0.5 block text-ink-tertiary">
+                  {t('settings.appearance.theme.effective', {
+                    theme: t(`settings.appearance.theme.effectiveValues.${variant}`),
+                  })}
                 </span>
-                <span className="mt-0.5 block text-sw-xs text-ink-tertiary">
-                  {t(`settings.appearance.readingDensity.options.${opt.key}.description`)}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-      </Section>
-
-      <Section
-        title={t('settings.appearance.reducedMotion.title')}
-        description={t('settings.appearance.reducedMotion.description')}
-      >
-        <div className="flex gap-1.5">
-          {REDUCED_MOTION_OPTIONS.map(opt => (
-            <button
-              key={opt.value}
-              onClick={() => setReducedMotion(opt.value)}
-              className={`flex-1 text-sw-sm py-1.5 rounded-lg border transition-colors ${
-                theme.reducedMotion === opt.value
-                  ? 'bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 border-brand-200 dark:border-brand-700'
-                  : 'bg-surface-secondary text-ink-secondary border-border hover:border-border-heavy'
-              }`}
-            >
-              {t(opt.labelKey)}
-            </button>
-          ))}
-        </div>
-      </Section>
-
-      {/* 主题字符串导入导出 */}
-      <Section
-        title={t('settings.appearance.themeString.title')}
-        description={t('settings.appearance.themeString.description')}
-      >
-        <div className="space-y-2">
-          <div className="flex gap-2">
-            <button
-              onClick={handleCopy}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 text-sw-sm py-2 rounded-lg border border-border bg-surface-secondary text-ink-secondary hover:border-border-heavy transition-colors"
-            >
-              {copyState === 'copied' ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-success" />
-                  <span className="text-success">{t('settings.appearance.themeString.copied')}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  {t('settings.appearance.themeString.copyCurrent')}
-                </>
-              )}
-            </button>
-            <button
-              onClick={handleReset}
-              className="inline-flex items-center justify-center gap-1.5 text-sw-sm py-2 px-4 rounded-lg border border-border bg-surface-secondary text-ink-secondary hover:border-border-heavy transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              {t('settings.appearance.themeString.resetDefault')}
-            </button>
-          </div>
-          <textarea
-            value={importText}
-            onChange={(e) => {
-              setImportText(e.target.value)
-              if (importError) setImportError(null)
-            }}
-            placeholder={t('settings.appearance.themeString.placeholder')}
-            rows={3}
-            className="w-full text-sw-sm font-mono px-3 py-2 rounded-lg border border-border bg-surface-primary text-ink-primary placeholder:text-ink-tertiary focus:outline-none focus:border-border-focus resize-none"
-          />
-          {importError && (
-            <p className="text-sw-xs text-danger flex items-center gap-1">
-              <AlertCircle className="w-3 h-3" /> {importError}
-            </p>
-          )}
-          <button
-            onClick={handleImport}
-            disabled={!importText.trim()}
-            className="w-full text-sw-sm py-2 rounded-lg bg-brand-500 text-ink-on-accent hover:bg-brand-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              </>
+            }
           >
-            {t('settings.appearance.themeString.import')}
+            <Segmented
+              value={appTheme}
+              onChange={setAppTheme}
+              options={THEME_MODE_OPTIONS.map(opt => ({ value: opt.value, label: t(opt.labelKey) }))}
+            />
+          </SettingRow>
+
+          {/* 全局偏好 */}
+          <SettingRow
+            label={t('settings.appearance.uiScale.title')}
+            description={t('settings.appearance.uiScale.description')}
+          >
+            <input
+              data-testid="ui-font-scale"
+              type="range"
+              min={0.8}
+              max={1.5}
+              step={0.05}
+              value={theme.uiZoom}
+              onChange={(e) => setUiZoom(parseFloat(e.target.value))}
+              className="w-36 accent-brand-500"
+            />
+            <span className="min-w-20 shrink-0 whitespace-nowrap text-right text-sw-sm tabular-nums text-ink-secondary">
+              {Math.round(14 * theme.uiZoom * CHAT_DENSITY_TOKENS[theme.chatDensity].contentScale)}px · {Math.round(theme.uiZoom * 100)}%
+            </span>
+          </SettingRow>
+
+          <SettingRow
+            stacked
+            label={t('settings.appearance.readingDensity.title')}
+            description={t('settings.appearance.readingDensity.description')}
+          >
+            <Segmented
+              radio
+              fill
+              ariaLabel={t('settings.appearance.readingDensity.ariaLabel')}
+              value={theme.chatDensity}
+              onChange={setChatDensity}
+              options={CHAT_DENSITY_OPTIONS.map(opt => ({
+                value: opt.value,
+                testId: `chat-density-${opt.value}`,
+                label: t(`settings.appearance.readingDensity.options.${opt.key}.label`),
+                description: t(`settings.appearance.readingDensity.options.${opt.key}.description`),
+              }))}
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t('settings.appearance.reducedMotion.title')}
+            description={t('settings.appearance.reducedMotion.description')}
+          >
+            <Segmented
+              value={theme.reducedMotion}
+              onChange={setReducedMotion}
+              options={REDUCED_MOTION_OPTIONS.map(opt => ({ value: opt.value, label: t(opt.labelKey) }))}
+            />
+          </SettingRow>
+        </SettingGroup>
+
+        {/* 自定义配色：配色种子 / 字体 / 主题字符串，默认折起 */}
+        <SettingGroup>
+          <button
+            type="button"
+            onClick={() => setCustomOpen(o => !o)}
+            aria-expanded={customOpen}
+            data-testid="appearance-custom-colors-toggle"
+            className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-fast ease-smooth hover:bg-[var(--sw-list-hover)] focus-visible:outline-none focus-visible:bg-[var(--sw-list-hover)]"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block text-sw-base text-ink-primary">{t('settings.appearance.customColors.title')}</span>
+              <span className="mt-0.5 block text-sw-sm text-ink-secondary">{t('settings.appearance.customColors.description')}</span>
+            </span>
+            <ChevronRight
+              className={`h-4 w-4 shrink-0 text-ink-tertiary transition-transform duration-fast ease-smooth ${customOpen ? 'rotate-90' : ''}`}
+            />
           </button>
-        </div>
-      </Section>
+        </SettingGroup>
+
+        <Collapse open={customOpen}>
+          <div className="space-y-6">
+            {/* 浅色主题配色 */}
+            <VariantSection
+              title={t('settings.appearance.variants.lightTitle')}
+              variantKey="light"
+              variant={theme.light}
+              onUpdate={(patch) => updateVariant('light', patch)}
+            />
+
+            {/* 深色主题配色 */}
+            <VariantSection
+              title={t('settings.appearance.variants.darkTitle')}
+              variantKey="dark"
+              variant={theme.dark}
+              onUpdate={(patch) => updateVariant('dark', patch)}
+            />
+
+            {/* 主题字符串导入导出 */}
+            <SettingGroup title={t('settings.appearance.themeString.title')}>
+              <SettingRow stacked description={t('settings.appearance.themeString.description')}>
+                <textarea
+                  value={importText}
+                  onChange={(e) => {
+                    setImportText(e.target.value)
+                    if (importError) setImportError(null)
+                  }}
+                  placeholder={t('settings.appearance.themeString.placeholder')}
+                  rows={3}
+                  className="op-input resize-none font-mono text-sw-sm"
+                />
+                {importError && (
+                  <p className="mt-1.5 flex items-center gap-1 text-sw-sm text-danger">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" /> {importError}
+                  </p>
+                )}
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    onClick={handleCopy}
+                    icon={copyState === 'copied' ? <Check className="text-success" /> : <Copy />}
+                  >
+                    {copyState === 'copied' ? (
+                      <span className="text-success">{t('settings.appearance.themeString.copied')}</span>
+                    ) : (
+                      t('settings.appearance.themeString.copyCurrent')
+                    )}
+                  </Button>
+                  <Button size="sm" onClick={handleReset} icon={<RotateCcw />}>
+                    {t('settings.appearance.themeString.resetDefault')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    className="ml-auto"
+                    onClick={handleImport}
+                    disabled={!importText.trim()}
+                  >
+                    {t('settings.appearance.themeString.import')}
+                  </Button>
+                </div>
+              </SettingRow>
+            </SettingGroup>
+          </div>
+        </Collapse>
+      </div>
     </div>
   )
 }
@@ -319,9 +305,20 @@ function LanguageSettings(): JSX.Element {
     : t('settings.language.options.english')
 
   return (
-    <Section
-      title={t('settings.language.title')}
-      description={t('settings.language.description')}
+    <SettingRow
+      label={t('settings.language.title')}
+      description={
+        <>
+          {t('settings.language.description')}
+          <span className="mt-0.5 block text-ink-tertiary" aria-live="polite">
+            {t('settings.language.systemDetected', { locale: localeLabel(systemLocale) })}
+            {' · '}
+            {t('settings.language.effectiveLocale', { locale: localeLabel(locale) })}
+            {' · '}
+            {t('settings.language.appliesImmediately')}
+          </span>
+        </>
+      }
     >
       <select
         value={pendingPreference ?? preference}
@@ -330,7 +327,7 @@ function LanguageSettings(): JSX.Element {
         }}
         aria-label={t('settings.language.preferenceLabel')}
         aria-busy={pendingPreference !== null}
-        className="w-full rounded-lg border border-border bg-surface-primary px-3 py-2 text-sw-sm text-ink-primary focus:outline-none focus:border-border-focus"
+        className="op-input w-auto max-w-full"
       >
         {LOCALE_OPTIONS.map(option => (
           <option key={option.value} value={option.value}>
@@ -338,34 +335,7 @@ function LanguageSettings(): JSX.Element {
           </option>
         ))}
       </select>
-      <div className="mt-2 space-y-0.5 text-sw-xs text-ink-tertiary" aria-live="polite">
-        <p>{t('settings.language.systemDetected', { locale: localeLabel(systemLocale) })}</p>
-        <p>{t('settings.language.effectiveLocale', { locale: localeLabel(locale) })}</p>
-        <p>{t('settings.language.appliesImmediately')}</p>
-      </div>
-    </Section>
-  )
-}
-
-function Section({
-  title,
-  description,
-  children,
-}: {
-  title: string
-  description?: string
-  children: React.ReactNode
-}) {
-  return (
-    <div>
-      <div className="mb-2">
-        <h3 className="text-sw-sm font-medium text-ink-primary">{title}</h3>
-        {description && (
-          <p className="text-sw-xs text-ink-tertiary mt-0.5">{description}</p>
-        )}
-      </div>
-      {children}
-    </div>
+    </SettingRow>
   )
 }
 
@@ -389,24 +359,23 @@ function VariantSection({
   }
 
   return (
-    <div className="rounded-xl border border-border p-4 space-y-3">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <h3 className="text-sw-sm font-medium text-ink-primary">{title}</h3>
+    <SettingGroup
+      title={
+        <span className="flex items-center gap-2">
+          {title}
           {isActive && (
-            <span className="text-sw-xs px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300">
+            <span className="rounded-full bg-[var(--sw-list-active)] px-1.5 py-0.5 text-sw-xs font-medium text-ink-secondary">
               {t('settings.appearance.variants.current')}
             </span>
           )}
-        </div>
-        <button
-          onClick={handleResetVariant}
-          className="text-sw-xs text-ink-tertiary hover:text-ink-secondary transition-colors"
-        >
+        </span>
+      }
+      actions={
+        <Button variant="ghost" size="sm" onClick={handleResetVariant}>
           {t('settings.appearance.variants.resetPreset')}
-        </button>
-      </div>
-
+        </Button>
+      }
+    >
       <ColorRow
         label={t('settings.appearance.variants.accent')}
         value={variant.accent}
@@ -423,73 +392,60 @@ function VariantSection({
         onChange={(v) => onUpdate({ ink: v })}
       />
 
-      <Row label={t('settings.appearance.variants.contrast')}>
-        <div className="flex items-center gap-3 flex-1">
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={variant.contrast}
-            onChange={(e) => onUpdate({ contrast: parseInt(e.target.value, 10) })}
-            className="flex-1 accent-brand-500"
-          />
-          <span className="text-sw-sm text-ink-secondary w-10 text-right tabular-nums">
-            {variant.contrast}
-          </span>
-        </div>
-      </Row>
+      <SettingRow label={t('settings.appearance.variants.contrast')}>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={1}
+          value={variant.contrast}
+          onChange={(e) => onUpdate({ contrast: parseInt(e.target.value, 10) })}
+          className="w-36 accent-brand-500"
+        />
+        <span className="min-w-10 shrink-0 whitespace-nowrap text-right text-sw-sm tabular-nums text-ink-secondary">
+          {variant.contrast}
+        </span>
+      </SettingRow>
 
-      <Row label={t('settings.appearance.variants.uiFont')}>
+      <SettingRow label={t('settings.appearance.variants.uiFont')}>
         <FontInput
           value={variant.fonts.ui}
           presets={UI_FONT_PRESETS}
           onChange={(v) => onUpdate({ fonts: { ...variant.fonts, ui: v } })}
         />
-      </Row>
+      </SettingRow>
 
-      <Row label={t('settings.appearance.variants.monoFont')}>
+      <SettingRow label={t('settings.appearance.variants.monoFont')}>
         <FontInput
           value={variant.fonts.mono}
           presets={MONO_FONT_PRESETS}
           onChange={(v) => onUpdate({ fonts: { ...variant.fonts, mono: v } })}
         />
-      </Row>
+      </SettingRow>
 
-      <Row label={t('settings.appearance.variants.translucentSidebar')}>
-        <Toggle
+      <SettingRow label={t('settings.appearance.variants.translucentSidebar')}>
+        <Switch
           checked={!variant.sidebarOpaque}
           onChange={(v) => onUpdate({ sidebarOpaque: !v })}
           label={t('settings.appearance.variants.translucentSidebar')}
         />
-      </Row>
+      </SettingRow>
 
-      <Row label={t('settings.appearance.variants.diffColors')}>
-        <div className="flex gap-2 flex-1">
-          <ColorSwatch
-            value={variant.semantic.diffAdded ?? DEFAULT_THEME[variantKey].semantic.diffAdded ?? '#04B84C'}
-            onChange={(v) =>
-              onUpdate({ semantic: { ...variant.semantic, diffAdded: v } })
-            }
-          />
-          <ColorSwatch
-            value={variant.semantic.diffRemoved ?? DEFAULT_THEME[variantKey].semantic.diffRemoved ?? '#FA423E'}
-            onChange={(v) =>
-              onUpdate({ semantic: { ...variant.semantic, diffRemoved: v } })
-            }
-          />
-        </div>
-      </Row>
-    </div>
-  )
-}
-
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-center gap-3">
-      <span className="text-sw-sm text-ink-secondary w-24 shrink-0">{label}</span>
-      <div className="flex-1 min-w-0">{children}</div>
-    </div>
+      <SettingRow label={t('settings.appearance.variants.diffColors')}>
+        <ColorSwatch
+          value={variant.semantic.diffAdded ?? DEFAULT_THEME[variantKey].semantic.diffAdded ?? '#04B84C'}
+          onChange={(v) =>
+            onUpdate({ semantic: { ...variant.semantic, diffAdded: v } })
+          }
+        />
+        <ColorSwatch
+          value={variant.semantic.diffRemoved ?? DEFAULT_THEME[variantKey].semantic.diffRemoved ?? '#FA423E'}
+          onChange={(v) =>
+            onUpdate({ semantic: { ...variant.semantic, diffRemoved: v } })
+          }
+        />
+      </SettingRow>
+    </SettingGroup>
   )
 }
 
@@ -503,21 +459,19 @@ function ColorRow({
   onChange: (hex: string) => void
 }) {
   return (
-    <Row label={label}>
-      <div className="flex items-center gap-2 flex-1">
-        <ColorSwatch value={value} onChange={onChange} />
-        <input
-          type="text"
-          value={value.toUpperCase()}
-          onChange={(e) => {
-            const v = e.target.value
-            if (/^#[0-9a-fA-F]{0,8}$/.test(v)) onChange(v)
-          }}
-          maxLength={9}
-          className="text-sw-sm font-mono px-2 py-1 rounded border border-border bg-surface-primary text-ink-primary w-24 focus:outline-none focus:border-border-focus uppercase"
-        />
-      </div>
-    </Row>
+    <SettingRow label={label}>
+      <ColorSwatch value={value} onChange={onChange} />
+      <input
+        type="text"
+        value={value.toUpperCase()}
+        onChange={(e) => {
+          const v = e.target.value
+          if (/^#[0-9a-fA-F]{0,8}$/.test(v)) onChange(v)
+        }}
+        maxLength={9}
+        className="op-input op-input-sm w-24 font-mono uppercase"
+      />
+    </SettingRow>
   )
 }
 
@@ -531,10 +485,12 @@ function ColorSwatch({
   const { t } = useTranslation()
   const ref = useRef<HTMLInputElement>(null)
   return (
-    <div className="relative">
+    <div className="relative shrink-0">
+      {/* 色块的颜色就是用户选的值（数据），不是界面配色 */}
       <button
+        type="button"
         onClick={() => ref.current?.click()}
-        className="w-7 h-7 rounded-md border border-border-heavy"
+        className="block h-7 w-7 rounded-md border border-border-heavy focus-visible:outline-none focus-visible:shadow-[var(--op-focus-ring)]"
         style={{ backgroundColor: value }}
         aria-label={t('settings.appearance.variants.selectColorAriaLabel')}
       />
@@ -543,7 +499,7 @@ function ColorSwatch({
         type="color"
         value={value}
         onChange={(e) => onChange(e.target.value.toUpperCase())}
-        className="absolute inset-0 opacity-0 pointer-events-none"
+        className="pointer-events-none absolute inset-0 opacity-0"
       />
     </div>
   )
@@ -562,7 +518,7 @@ function FontInput({
   const inputRef = useRef<HTMLInputElement>(null)
 
   return (
-    <div>
+    <div className="w-48 max-w-full">
       <input
         ref={inputRef}
         type="text"
@@ -574,7 +530,7 @@ function FontInput({
         data-testid="font-input"
         aria-haspopup="listbox"
         aria-expanded={showDropdown}
-        className="w-full text-sw-sm px-2 py-1 rounded border border-border bg-surface-primary text-ink-primary focus:outline-none focus:border-border-focus"
+        className="op-input op-input-sm"
         style={{ fontFamily: `"${value}", system-ui, sans-serif` }}
       />
       {/* 外观页在设置面板的 overflow-y-auto 里，absolute 浮层滚到下半屏会被裁掉；
@@ -597,7 +553,7 @@ function FontInput({
                 onChange(p)
                 setShowDropdown(false)
               }}
-              className="w-full text-left text-sw-sm px-3 py-1.5 hover:bg-surface-secondary text-ink-secondary"
+              className="w-full px-3 py-1.5 text-left text-sw-sm text-ink-secondary hover:bg-[var(--sw-list-hover)] hover:text-ink-primary"
               style={{ fontFamily: `"${p}", system-ui, sans-serif` }}
             >
               {p}
@@ -606,32 +562,5 @@ function FontInput({
         </AnchoredMenu>
       )}
     </div>
-  )
-}
-
-function Toggle({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean
-  onChange: (v: boolean) => void
-  label: string
-}) {
-  return (
-    <button
-      onClick={() => onChange(!checked)}
-      className={`w-9 h-5 rounded-full transition-colors relative ${
-        checked ? 'bg-brand-500' : 'bg-surface-200'
-      }`}
-      aria-pressed={checked}
-      aria-label={label}
-    >
-      <div
-        className={`absolute top-0.5 w-4 h-4 bg-white rounded-full transition-transform ${
-          checked ? 'translate-x-4' : 'translate-x-0.5'
-        }`}
-      />
-    </button>
   )
 }

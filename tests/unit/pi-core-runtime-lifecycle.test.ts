@@ -98,6 +98,11 @@ vi.mock('../../src/main/agent-runtime/openpipal-prompt-core', () => ({
   resolveOpenPipalWorkingDirectory: () => ({ workingDir: '/tmp', disabledTools: [] })
 }))
 
+// 提示词装配在这里是假的（上面那个 mock），命令行工具名单用不上：别为它去探测本机装了哪些命令
+vi.mock('../../src/main/cli-registry', () => ({
+  warmCliCache: async () => undefined
+}))
+
 vi.mock('../../src/main/agent-runtime/pi-core-skills', () => ({
   loadPiCoreSkillCatalog: () => state.loadSkills()
 }))

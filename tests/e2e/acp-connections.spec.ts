@@ -108,7 +108,7 @@ window.api.onAcpStatusChanged = (cb) => window.__mockBus.on('acp-status-changed'
 async function openConnectionsTab(page: Page, extra = ''): Promise<void> {
   await page.addInitScript({ content: BASE_API + extra })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.waitForSelector('textarea', { timeout: 10000 })
   await page.getByRole('button', { name: '设置' }).first().click()
   await page.getByRole('button', { name: '连接', exact: true }).click()

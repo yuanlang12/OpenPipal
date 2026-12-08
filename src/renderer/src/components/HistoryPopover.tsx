@@ -2,7 +2,6 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Clock, Search, X, Trash2, ChevronRight } from 'lucide-react'
 import { useChatStore, ConversationSummary } from '../stores/chatStore'
-import { useAgentStore } from '../stores/agentStore'
 import { useAppStore } from '../stores/appStore'
 import { useConversationGroups } from '../hooks/useConversationGroups'
 import { getConversationDisplayTitle } from '../utils/conversationDisplayTitle'
@@ -25,7 +24,6 @@ export function HistoryPopover() {
   const isThinking = useChatStore(s => s.isThinking)
   const activeView = useAppStore(s => s.activeView)
   const setActiveView = useAppStore(s => s.setActiveView)
-  const workspaces = useAgentStore(s => s.workspaces)
 
   const [open, setOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -36,7 +34,6 @@ export function HistoryPopover() {
 
   const { teams: teamThreads, groups, external: acpConversations } = useConversationGroups(debouncedQuery)
   const teamItems = teamThreads.flatMap(g => g.channels.flatMap(l => l.items))
-  const workspaceMap = new Map(workspaces.map(w => [w.id, { icon: w.icon, name: w.name }]))
 
   // ACP 外部会话默认折叠；搜索时自动展开（有匹配却藏着会让人以为搜不到），
   // 清空搜索后回到用户手动设定的状态而不是无条件收起
@@ -110,14 +107,14 @@ export function HistoryPopover() {
             status={statusForConversation(conv.id)}
             animated={conv.id === activeConversationId}
             size={18}
-            className="text-xs"
+            className="text-sw-sm"
           />
         </span>
-        <span className="text-[12px] truncate flex-1">{getConversationDisplayTitle(conv, t)}</span>
+        <span className="text-sw-sm truncate flex-1">{getConversationDisplayTitle(conv, t)}</span>
         <div className="opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
           {confirmDeleteId === conv.id ? (
             <span onClick={(e) => { e.stopPropagation(); deleteConversation(conv.id); setConfirmDeleteId(null) }}
-              className="text-[10px] text-red-500 px-1 cursor-pointer">{t('shell.history.confirmDelete')}</span>
+              className="text-sw-xs text-red-500 px-1 cursor-pointer">{t('shell.history.confirmDelete')}</span>
           ) : (
             <Trash2 className="w-3 h-3 text-surface-300 hover:text-red-400 cursor-pointer"
               aria-label={t('shell.history.deleteConversation')}
@@ -126,8 +123,8 @@ export function HistoryPopover() {
         </div>
       </div>
       <div className="flex items-center gap-2 mt-0.5 pl-5">
-        <span className="text-[10px] text-surface-300">{t('shell.history.messageCount', { count: conv.messageCount })}</span>
-        <span className="text-[10px] text-surface-300">{formatConversationTime(conv.updatedAt)}</span>
+        <span className="text-sw-xs text-surface-300">{t('shell.history.messageCount', { count: conv.messageCount })}</span>
+        <span className="text-sw-xs text-surface-300">{formatConversationTime(conv.updatedAt)}</span>
       </div>
     </button>
   )
@@ -137,7 +134,7 @@ export function HistoryPopover() {
       <button
         onClick={() => setOpen(v => !v)}
         title={t('shell.history.title')}
-        className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[13px] text-surface-500 hover:bg-sidebar-hover dark:hover:bg-surface-50 transition-colors"
+        className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-sw-base text-surface-500 hover:bg-sidebar-hover dark:hover:bg-surface-50 transition-colors"
       >
         <Clock className="w-4 h-4" />
         <span className="hidden sm:inline">{t('shell.history.shortTitle')}</span>
@@ -152,7 +149,7 @@ export function HistoryPopover() {
               <input
                 type="text" value={searchQuery} onChange={e => handleSearch(e.target.value)}
                 placeholder={t('shell.history.searchPlaceholder')} autoFocus
-                className="w-full pl-7 pr-3 py-1.5 text-[12px] rounded-md bg-surface-50 border border-surface-100 text-surface-600 placeholder:text-surface-300 focus:outline-none focus:border-brand-300 focus:ring-1 focus:ring-brand-100 transition-colors"
+                className="w-full pl-7 pr-3 py-1.5 text-sw-sm rounded-md bg-surface-50 border border-surface-100 text-surface-600 placeholder:text-surface-300 focus:outline-none focus:border-brand-300 focus:ring-1 focus:ring-brand-100 transition-colors"
               />
               {searchQuery && (
                 <button
@@ -170,7 +167,7 @@ export function HistoryPopover() {
           <div className="flex-1 overflow-y-auto p-1.5">
             {groups.length === 0 && acpConversations.length === 0 && teamItems.length === 0 ? (
               <div className="text-center py-8">
-                <p className="text-[11px] text-surface-300">
+                <p className="text-sw-xs text-surface-300">
                   {t(debouncedQuery ? 'shell.history.noMatches' : 'shell.history.noConversations')}
                 </p>
               </div>
@@ -179,7 +176,7 @@ export function HistoryPopover() {
                 {teamItems.length > 0 && (
                   <div className="mb-1">
                     <div className="px-2 pt-2 pb-1">
-                      <span className="text-[10px] font-semibold text-surface-300 uppercase tracking-wider">{t('shell.history.teams')}</span>
+                      <span className="text-sw-xs font-semibold text-surface-300 uppercase tracking-wider">{t('shell.history.teams')}</span>
                     </div>
                     {teamItems.map(renderConvRow)}
                   </div>
@@ -187,7 +184,7 @@ export function HistoryPopover() {
                 {groups.map(({ label, items }) => (
                   <div key={label} className="mb-1">
                     <div className="px-2 pt-2 pb-1">
-                      <span className="text-[10px] font-semibold text-surface-300 uppercase tracking-wider">{formatGroupLabel(label)}</span>
+                      <span className="text-sw-xs font-semibold text-surface-300 uppercase tracking-wider">{formatGroupLabel(label)}</span>
                     </div>
                     {items.map(renderConvRow)}
                   </div>
@@ -199,7 +196,7 @@ export function HistoryPopover() {
                       className="w-full flex items-center gap-1 px-2 pt-2 pb-1 text-surface-300 hover:text-surface-500 transition-colors"
                     >
                       <ChevronRight className={`w-3 h-3 transition-transform ${acpOpen ? 'rotate-90' : ''}`} />
-                      <span className="text-[10px] font-semibold uppercase tracking-wider">
+                      <span className="text-sw-xs font-semibold uppercase tracking-wider">
                         {t('shell.history.acpSessions', { count: acpConversations.length })}
                       </span>
                     </button>

@@ -58,7 +58,7 @@ export function AgentSwitcher() {
     agent.kind === 'builtin' ? builtinDisplayName(t, agent.id, agent.name) : agent.name
 
   const rowClass = (active: boolean) =>
-    `w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] text-left transition-colors ${
+    `w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-sw-base text-left transition-colors ${
       active
         ? 'text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-900/30'
         : 'text-surface-600 hover:bg-sidebar-hover dark:hover:bg-surface-50'
@@ -70,10 +70,10 @@ export function AgentSwitcher() {
         onClick={() => setOpen(v => !v)}
         aria-label={t('shell.agentSwitcher.menuLabel')}
         aria-expanded={open}
-        className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[13px] font-medium text-surface-700 hover:bg-sidebar-hover dark:hover:bg-surface-50 transition-colors max-w-[200px]"
+        className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sw-base font-medium text-surface-700 hover:bg-sidebar-hover dark:hover:bg-surface-50 transition-colors max-w-[200px]"
       >
         {activeAgent
-          ? <AgentAvatar agent={activeAgent} status={activeRoleStatus} animated size={20} className="text-sm leading-none shrink-0" />
+          ? <AgentAvatar agent={activeAgent} status={activeRoleStatus} animated size={20} className="text-sw-base leading-none shrink-0" />
           : <RoleAvatar role={{ name: roleName, avatarDataUrl: currentRole?.avatarDataUrl }} status={activeRoleStatus} animated size={20} className="shrink-0" />}
         <span className="truncate">
           {activeAgent
@@ -89,7 +89,7 @@ export function AgentSwitcher() {
         <div data-testid="agent-switcher-menu" className="op-menu absolute left-0 top-full mt-1 w-64 max-h-[70vh] overflow-y-auto z-50 p-1.5">
           {/* 内置 */}
           <div className="px-2 pt-1 pb-1">
-            <span className="text-[10px] font-semibold text-surface-300 uppercase tracking-wider">
+            <span className="text-sw-xs font-semibold text-surface-300 uppercase tracking-wider">
               {t('shell.agentSwitcher.builtins')}
             </span>
           </div>
@@ -106,12 +106,12 @@ export function AgentSwitcher() {
 
           {/* 我的 Pal */}
           <div className="px-2 pt-2.5 pb-1">
-            <span className="text-[10px] font-semibold text-surface-300 uppercase tracking-wider">
+            <span className="text-sw-xs font-semibold text-surface-300 uppercase tracking-wider">
               {t('shell.navigation.myAgents')}
             </span>
           </div>
           {mine.length === 0 ? (
-            <div className="px-2.5 py-2 text-[12px] text-surface-300">
+            <div className="px-2.5 py-2 text-sw-sm text-surface-300">
               {t('shell.agentSwitcher.noIndependentAgents')}
             </div>
           ) : (
@@ -119,7 +119,7 @@ export function AgentSwitcher() {
               const active = isActive(agent)
               return (
                 <button key={agent.id} onClick={() => { void select(agent) }} className={rowClass(active)} data-agent-kind={agent.kind} data-agent-id={agent.id}>
-                  <AgentAvatar agent={agent} size={16} className="text-sm leading-none shrink-0" />
+                  <AgentAvatar agent={agent} size={16} className="text-sw-base leading-none shrink-0" />
                   <span className="truncate flex-1">{agent.name}</span>
                   {active && <Check className="w-3.5 h-3.5 shrink-0" />}
                 </button>

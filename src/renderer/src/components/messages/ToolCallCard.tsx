@@ -3,13 +3,15 @@ import { Check, X, Wrench, ChevronDown, Eye } from 'lucide-react'
 import { ChatMessage } from '../../types'
 import { useArtifactStore } from '../../stores/artifactStore'
 import { useChatStore } from '../../stores/chatStore'
-import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { stripDcSuffix } from '../../utils/format'
 import { isLegacyQuestionWithoutPayload } from '../../chat/questionsPending'
-import { formatToolResultForDisplay } from '../../chat/toolResultDisplay'
+import { formatToolResultForDisplay, summarizeToolResult } from '../../chat/toolResultDisplay'
 import { useTranslation } from 'react-i18next'
 
 import { toolLabel } from '../../chat/toolPhrases'
+import { PreviewRow } from './TurnOutputsCard'
+import { isSceneSourceArtifact, referencedMaterialIds } from '../artifacts/dcRuntime'
+import { openArtifactPreview } from '../../utils/openInWorkspace'
 
 function isToolSuccess(content: string): boolean {
   return content.includes('成功') || content.includes('✅')
@@ -94,7 +96,7 @@ function VisualizerEmbed({ html, preferredHeight }: { html: string; preferredHei
 export function ToolCallCard({ message, isLastStreaming = false }: { message: ChatMessage; isLastStreaming?: boolean }) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
-  const { artifacts, setActive } = useArtifactStore()
+  const artifacts = useArtifactStore(state => state.artifacts)
   const name = message.toolName || ''
   const artifactForMessage = message.artifactRef
     ? artifacts.find(artifact => artifact.id === message.artifactRef?.id)
@@ -104,7 +106,8 @@ export function ToolCallCard({ message, isLastStreaming = false }: { message: Ch
   const displayContent = formatToolResultForDisplay(name, message.content, t)
   const displayName = toolLabel(name, t)
   const success = isToolSuccess(message.content)
-  const isError = message.content.includes('失败') || message.content.includes('❌') || message.content.includes('error') || message.content.includes('Error')
+  // 有 Agent 循环的判定就用它；没有这个字段的旧消息仍按文字猜（「测试失败基线」这类正常内容会被误标）
+  const isError = message.toolIsError ?? (message.content.includes('失败') || message.content.includes('❌') || message.content.includes('error') || message.content.includes('Error'))
   const args = message.toolArgs ? formatArgs(message.toolArgs) : []
   // 部署过渡期的新版问卷可能还没有锚点版本标记：只要当前 pending 状态或后续回答
   // 已证明题目存在，就不能把它冒充成“旧版内容丢失”。selector 返回 boolean，避免整条
@@ -125,6 +128,40 @@ export function ToolCallCard({ message, isLastStreaming = false }: { message: Ch
   // isLastStreaming 由 ChatPanel / ProcessGroup 统一算好往下传 —— 不在这里自己订阅
   // store:MessageBubble 的注释已经写过,每条消息各自订阅会让 memo 形同虚设。
   const running = !message.content && isLastStreaming
+
+  // AI 做出来的预览（网页 / 文档 / 图…）是成果：和轮尾成果卡里的文件同一个样——一行，名字 + 「打开」。
+  // 以前是一行过程（「创建预览 ✓ 已创建: 标题」）下面再挂一个通栏的「在工作空间打开」，一件东西占两行、
+  // 还和成果卡长得不一样。同一件预览改过几次会留下几条锚点：只有最后一条摆成果行，前面的是「改过一次」的记录。
+  const artifactId = name === 'create_artifact' ? message.artifactRef?.id : undefined
+  const isLatestAnchor = useChatStore(state => {
+    if (!artifactId) return false
+    for (let index = state.messages.length - 1; index >= 0; index -= 1) {
+      const candidate = state.messages[index]
+      if (candidate.toolName === 'create_artifact' && candidate.artifactRef?.id === artifactId) return candidate.id === message.id
+    }
+    return false
+  })
+  // 零件不是成果：被某一页引用的场景文件不摆成果行，留一行过程记录。场景通常先于用它的那一页写出来，
+  // 那一页到场之前先按「.jsx 场景源码」认——否则卡片会先冒出来、等那一页写完又消失
+  const generating = useChatStore(state => state.isStreaming)
+  const isMaterial = !!artifactId && (
+    referencedMaterialIds(artifacts).has(artifactId)
+    || (generating && isSceneSourceArtifact({ type: message.artifactRef?.type, title: message.artifactRef?.title }))
+  )
+  if (artifactId && isLatestAnchor && !isMaterial && message.content && !isError) {
+    return (
+      <div className="flex justify-start mb-msg animate-fade-in">
+        <div className="w-full max-w-msg [container-type:inline-size]">
+          <div className="overflow-hidden rounded-xl border border-border bg-surface-50 dark:bg-surface-50/60">
+            <PreviewRow
+              preview={{ id: artifactId, type: message.artifactRef?.type || '', title: message.artifactRef?.title || artifactDisplayTitle }}
+              testId="artifact-output"
+            />
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   // 可视化成品:图本身就是交付物,不在它头上再压一行工具卡头(对标官方——图卡直接落地)。
   // 只在 html 真的到了才裸奔:还在生成中的 create_visualizer 没有 visualizerHtml,
@@ -171,7 +208,7 @@ export function ToolCallCard({ message, isLastStreaming = false }: { message: Ch
           {!expanded && (
             message.content ? (
               <span className="text-chat-meta text-surface-400 truncate min-w-0 max-w-[40%]">
-                {displayContent.slice(0, 50)}
+                {summarizeToolResult(name, message.content, t).slice(0, 50)}
               </span>
             ) : (
               /* Phase B 流式协议:tool 还在 running(没结果),用 skeleton 占位提示"有结果会来" */
@@ -217,19 +254,10 @@ export function ToolCallCard({ message, isLastStreaming = false }: { message: Ch
           </div>
         )}
 
-        {/* Artifact: 在工作空间打开 */}
-        {name === 'create_artifact' && artifacts.length > 0 && (
+        {/* 没有锚点的旧记录：仍给一个「在工作空间打开」（有锚点的走上面的成果行，这里不重复） */}
+        {name === 'create_artifact' && !artifactId && artifacts.length > 0 && (
           <button
-            onClick={() => {
-              const latest = artifactForMessage
-              if (!latest) return
-              setActive(latest.id)
-              useWorkspaceStore.getState().openTab({
-                kind: 'artifact',
-                title: stripDcSuffix(latest.title) || t('chat.toolCard.artifactFallback'),
-                artifactId: latest.id
-              })
-            }}
+            onClick={() => { if (artifactForMessage) openArtifactPreview(artifactForMessage.id, t('chat.toolCard.artifactFallback')) }}
             className="mt-1 w-full flex items-center gap-2 rounded-lg px-3 py-2 bg-brand-50 dark:bg-brand-900/20 text-brand-600 dark:text-brand-400 hover:bg-brand-100 dark:hover:bg-brand-900/30 transition-colors"
           >
             <Eye className="w-3.5 h-3.5 shrink-0" />

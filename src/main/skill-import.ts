@@ -356,7 +356,7 @@ export function deleteUserSkill(name: string): { ok: true } | ({ ok: false } & M
 
   const userRoot = path.resolve(getUserSkillsDir())
   const target = path.resolve(meta.dir)
-  if (target !== userRoot && !target.startsWith(userRoot + path.sep)) {
+  if (!target.startsWith(userRoot + path.sep)) {
     return { ok: false, ...mainError('toolsHub.skills.errors.deleteUserOnly') }
   }
 

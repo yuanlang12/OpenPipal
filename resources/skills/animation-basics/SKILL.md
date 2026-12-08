@@ -1,6 +1,6 @@
 ---
 name: animation-basics
-description: 动画时间线运行时（./animations.jsx）的说明书——Stage/Sprite/三个 hook/四个图元/20 条缓动的全部接口与默认值、幕登记与剪辑台、EDL 写回产物、逐帧导出契约、对比板相框尺寸算法。判据：本次要做的是"动画/视频/motion 短片/产品演示片/讲解片"，或产物里出现 Stage·Sprite·useTime·useSprite 中任何一个，就必读。先读 dc-authoring（DC 格式与 x-import 协议归它管），再读这份。普通网页的 hover/入场动效不归这份管（见文末）。
+description: 动画时间线运行时（./animations.jsx）的说明书：Stage / Sprite、时间 hook、图元、配音配乐（AudioSprite）、缓动、剪辑台、逐帧导出。判据：要做动画 / 视频 / motion 短片 / 产品演示片 / 讲解片，或产物里出现 Stage·Sprite·useTime·useSprite 中任何一个，就必读；先读 dc-authoring，再读这份。普通网页的 hover / 入场动效不归这份管。
 ---
 
 # animation-basics
@@ -189,12 +189,12 @@ Object.assign(window, { DirectionA, DirectionB, DirectionC });
 
 ## 5. 能力全表
 
-运行时用**一条原子语句**暴露这 16 个名字，场景顶部解构取用：
+运行时用**一条原子语句**暴露这 17 个名字，场景顶部解构取用：
 
 ```
 Stage  Sprite  PlaybackBar  TimelineContext  SpriteContext
 useTime  useTimeline  useSprite
-TextSprite  ImageSprite  RectSprite  VideoSprite
+TextSprite  ImageSprite  RectSprite  VideoSprite  AudioSprite
 Easing  interpolate  animate  clamp
 ```
 
@@ -315,6 +315,34 @@ Easing  interpolate  animate  clamp
 **两个坑**：① 它读的是**舞台绝对时刻**，不是所在 `Sprite` 的 `localTime`——把它塞进一个 4 秒才开场的
 Beat 里，它照样从舞台 0 秒开始算位置。② **逐帧导出下不保证视频帧与 t 严格对齐**（解码器 seek 未必在
 两次 rAF 内落地）。要求逐帧精确的画面用图片序列或矢量绘制。
+
+### 5.4.1 `AudioSprite` —— 配音、配乐、音效（画面上不画任何东西）
+
+| 属性 | 默认 | 说明 |
+|---|---|---|
+| `src` | — | **只认 `uploads/文件名`**：本会话素材目录里的 mp3 / wav / m4a / aac / ogg / opus / flac |
+| `start` | 0 | 舞台绝对秒，从这一秒开始响 |
+| `end` | 片尾 | 舞台绝对秒，到这一秒停 |
+| `volume` | 1 | 0–1。配乐垫在配音底下一般给 0.2–0.4 |
+| `fadeIn` / `fadeOut` | 0 / 0 | 秒。淡出以 `end`（不写就是片尾）为终点——配乐盖到片尾时给 1–2 秒淡出 |
+| `offset` | 0 | 从素材的第几秒取起（只要一首歌的副歌就用它，不用另剪文件） |
+
+```jsx
+<Stage width={1280} height={720} duration={20}>
+  <AudioSprite src="uploads/music.mp3" volume={0.3} fadeOut={1.5} />
+  <AudioSprite src="uploads/voice-1.mp3" start={0.8} />
+  <Bg theme={theme} />
+  {/* …Beat… */}
+</Stage>
+```
+
+**直接写在 `Stage` 下**（和 `Bg` 一样在所有 Beat 之外），时间一律是舞台绝对秒。预览跟着播放头走：点播放才出声，
+暂停、拖进度条、循环、剪辑台改倍速或删段都对得上。**有声音的片子打开时不自动播**（别写 `autoplay`，预览每次重载都自己出声会很吵）。
+导出 mp4 时照这份声明混音，返回文本里有「带声音 Ns」——没有这几个字就是声音没进去。
+
+**声音从哪来**：用户随消息发的音频文件，或已连接的语音 / 音乐工具生成的文件——都先用 `bash` 复制进
+runtime-context 里那个「本会话图片资产目录」（音频也放这里），再写 `uploads/<文件名>`。
+**手上没有素材就不加 `AudioSprite`**：向用户要，或问要不要先用工具生成；不要编一个不存在的路径——导出会直接报错停下。
 
 ### 5.5 `Easing` —— 20 条曲线
 
@@ -452,6 +480,7 @@ clip 的名字取 `label`；不给就是按出表序号的"片段 N"（英文文
 18. **CSS `transition` / `@keyframes` 在这套系统里是错的**：相位由挂载时刻决定，scrub 与逐帧导出下不确定。
 19. **网络字体一律不用**（不写 `<link>` 拉字体）。理由与替代做法见 dc-authoring 的「字体」一节：
     用系统字体栈，或把字体以 `data:` URI 内联进 `helmet`。导出链路不内联网络字体，用户拿到的成品会落回替身。
+20. **`AudioSprite` 写进 Beat 里**，要等那一幕挂载才出声、才登记——预览头一遍和导出对不上。一律直接放 `Stage` 下。
 
 ---
 
@@ -570,6 +599,7 @@ scale = 相框宽 / 舞台宽          （相框宽 ≤ 舞台宽时；否则 sc
 - ❌ 薄壳 `from` 漏写 `./animations.jsx` 前缀或写错场景 id → 场景求值时 `Stage` 不在场。
 - ❌ 相框高度不扣播放条 → 画面缩一档、左右留深灰边。
 - ❌ Beat 不给 `label` → 用户在剪辑台上看到一排"片段 1/2/3"，认不出哪一幕。
+- ❌ 没拿到音频就先写个 `<AudioSprite src="uploads/bgm.mp3">` 占位 → 导出报「找不到声音素材」停下。
 
 ---
 

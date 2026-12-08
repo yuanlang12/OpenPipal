@@ -4,7 +4,7 @@
  * ④解析失败/非 edit-write 工具消息原样单条。
  */
 import { describe, it, expect } from 'vitest'
-import { buildProcessRenderItems, fileEditPath } from '../../src/renderer/src/chat/processRender'
+import { buildProcessRenderItems, fileEditPath, commandFailed } from '../../src/renderer/src/chat/processRender'
 import type { ChatMessage } from '../../src/renderer/src/types'
 
 let seq = 0
@@ -60,10 +60,33 @@ describe('buildProcessRenderItems', () => {
     expect((items[3] as any).items).toHaveLength(1) // 被叙述隔断,不并入前组
   })
 
-  it('既非 edit/write 也非探索类的工具消息保持单条', () => {
-    const msgs = [toolMsg('bash', { command: 'ls' }), toolMsg('execute_code', { code: '1+1' })]
+  it('既非 edit/write、探索类也非命令的工具消息保持单条', () => {
+    const msgs = [toolMsg('update_todos', {}), toolMsg('execute_code', { code: '1+1' })]
     const items = buildProcessRenderItems(msgs)
     expect(items.map(i => i.kind)).toEqual(['single', 'single'])
+  })
+
+  it('相邻的命令并成一组（一段活里连跑几条命令，台面上只占一行）；被别的步骤隔断则断开', () => {
+    const msgs = [
+      toolMsg('bash', { command: 'mkdir -p deliverable' }),
+      toolMsg('bash', { command: 'curl -L https://example.com/three.min.js -o three.min.js' }),
+      toolMsg('powershell', { command: 'Get-ChildItem' }),
+      toolMsg('update_todos', {}),
+      toolMsg('bash', { command: 'npm test' }),
+    ]
+    const items = buildProcessRenderItems(msgs)
+    expect(items.map(i => i.kind)).toEqual(['command-group', 'single', 'command-group'])
+    expect((items[0] as any).items).toHaveLength(3)
+    expect((items[2] as any).items).toHaveLength(1)
+  })
+
+  it('命令没成功：认两种退出码写法和工具自己报的错；成功的、还没出结果的不算', () => {
+    const bash = (content: string, extra: Record<string, unknown> = {}) => ({ ...toolMsg('bash', { command: 'x' }), content, ...extra }) as any
+    expect(commandFailed(bash('(no output)\n\nCommand exited with code 1'))).toBe(true)
+    expect(commandFailed(bash('curl: (22) error: 403\n[exit code: 22]'))).toBe(true)
+    expect(commandFailed(bash('boom', { toolIsError: true }))).toBe(true)
+    expect(commandFailed(bash('3 passed\n[exit code: 0]'))).toBe(false)
+    expect(commandFailed(bash(''))).toBe(false)
   })
 
   it('相邻探索步骤(读文件/找文件/搜网页)并成一组,文件与搜索分别计数', () => {
@@ -86,7 +109,7 @@ describe('buildProcessRenderItems', () => {
       toolMsg('read', { path: '/y.tsx' }),
     ]
     const items = buildProcessRenderItems(msgs)
-    expect(items.map(i => i.kind)).toEqual(['explore-group', 'single', 'explore-group'])
+    expect(items.map(i => i.kind)).toEqual(['explore-group', 'command-group', 'explore-group'])
     expect((items[0] as any).files).toBe(1)
     expect((items[2] as any).files).toBe(1)
   })

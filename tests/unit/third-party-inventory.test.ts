@@ -687,6 +687,37 @@ describe('third-party inventory', () => {
     )
   })
 
+  it('records a declared npm alias under its real package name', async () => {
+    const root = await createFixture({
+      lockMutation: lock => {
+        lock.packages['node_modules/seed'].dependencies = {
+          ...lock.packages['node_modules/seed'].dependencies,
+          'shared-next': 'npm:shared@2.0.0',
+        }
+        lock.packages['node_modules/shared-next'] = {
+          name: 'shared',
+          version: '2.0.0',
+          integrity: 'sha512-shared-next',
+          license: 'BSD-2-Clause',
+        }
+      },
+    })
+    const inventory = await generateInventory({ rootDir: root })
+    const aliased = inventory.packages.find(record => record.path === 'node_modules/shared-next')
+    expect(aliased).toMatchObject({ name: 'shared', version: '2.0.0', direct: false, runtimeDependency: true })
+  })
+
+  it('fails closed on a lock name mismatch that no package declares as an alias', async () => {
+    const root = await createFixture({
+      lockMutation: lock => {
+        lock.packages['node_modules/impostor'] = { name: 'shared', version: '1.0.0' }
+      },
+    })
+    await expect(generateInventory({ rootDir: root })).rejects.toThrow(
+      /Package name does not match its lock path: node_modules\/impostor/,
+    )
+  })
+
   it('fails closed before a lock package path can escape the inventory root', async () => {
     const root = await createFixture({
       lockMutation: lock => {

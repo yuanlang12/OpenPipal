@@ -6,7 +6,7 @@ import { dataPath } from './data-root'
  * agents/<uuid>/mark.json 与 teams/<uuid>/mark.json 的读写——文件式约定（文件存在即生效）的落盘一处。
  *
  * 从 agent-mark-store 里拆出来，是因为那边还管内置角色（走 role-manager，连着整个角色加载器），
- * 而团队 store 建成员时也要写这个文件：它只需要这个文件的格式与路径闸，不该把角色加载器整个拖进来。
+ * 而当初团队 store 建成员时也要写这个文件（2026-12-01 起项目里没有成员了）：它只需要这个文件的格式与路径闸，不该把角色加载器整个拖进来。
  */
 
 export type FileMarkScope = 'agent' | 'team'

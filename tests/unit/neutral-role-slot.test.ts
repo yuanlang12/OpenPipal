@@ -35,7 +35,7 @@ describe('Pal 会话的 role 槽位', () => {
     for (const file of ['src/main/conversation-store.ts', 'src/main/conversation-service.ts']) {
       expect(read(file), file).toContain('role: workspaceId ? DEFAULT_AGENT_ID : role,')
     }
-    expect(read('src/main/scheduler.ts')).toMatch(/const workspaceId = team \? team\.lead : task\.workspaceId\n[\s\S]{0,400}workspaceId \? DEFAULT_AGENT_ID : \(task\.role \|\| DEFAULT_AGENT_ID\)/)
+    expect(read('src/main/scheduler.ts')).toMatch(/const workspaceId = task\.workspaceId\n[\s\S]{0,400}workspaceId \? DEFAULT_AGENT_ID : \(task\.role \|\| DEFAULT_AGENT_ID\)/)
     expect(read('src/main/http-server.ts')).toMatch(/target\.kind === 'builtin' \? target\.id : DEFAULT_AGENT_ID/)
     const { existsSync } = require('node:fs') as typeof import('node:fs')
     expect(existsSync('src/shared/pal-contract.ts')).toBe(false)

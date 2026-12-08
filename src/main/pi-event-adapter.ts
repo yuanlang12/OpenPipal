@@ -4,6 +4,7 @@
  * 保持前端零改动——IPC 事件名和 SSE 格式完全不变。
  */
 
+import { Type } from 'typebox'
 import { StreamingJsonExtractor } from './streaming-json-extractor'
 import { compactSubagentCardData } from './tool-content-compactor'
 import { capToolResultText } from './context-window-policy'
@@ -20,8 +21,8 @@ export type { AgentEvent as OpenPipalAgentEvent } from './agent-runtime/events'
 import type { AgentEvent as PiAgentEvent } from '@earendil-works/pi-agent-core'
 
 // 需要流式提取 JSON 字段的工具
-// questions_v2:参数是 { title, questions:[{...}] } 嵌套结构,不能用扁平 StreamingJsonExtractor
-// (会被嵌套的 "title" key 污染),改用下方 extractStreamingQuestions 按括号深度增量提取完整问题对象。
+// questions_v2:参数是 { title, q1:{...}, q2:{...} }(旧写法 questions:[{...}]),题目是嵌套对象,不能用扁平
+// StreamingJsonExtractor(会被嵌套的 "title" key 污染),改用下方 extractStreamingQuestions 逐个顶层字段提取已写完的题。
 const STREAMING_TOOLS = new Set(['create_artifact', 'create_visualizer', 'questions_v2'])
 
 /** Empty/whitespace-only means "use the localized product default". */
@@ -30,58 +31,155 @@ export function normalizeQuestionsPanelTitle(value: unknown): string {
 }
 
 /**
- * 从（可能不完整的）questions_v2 工具参数 JSON 中增量提取「已成型的完整问题」。
+ * 问卷的题目一道一个顶层字段：q1、q2 … q10。
  *
- * 参数结构:{ "title": "...", "questions": [ {id,kind,title,...}, ... ] }。
- * 只返回在 questions 数组里、已闭合且能 JSON.parse 成功的顶层对象——尚未写完的最后一个问题
- * 被自然丢弃,直到它闭合的下一次调用才出现。title 只取 questions 数组之前的顶层 title,
- * 避免被问题对象内嵌套的 title 覆盖。
+ * 为什么不是一个 questions 数组（2026-11-22 探针，opencode go 上的 deepseek-v4.1-flash，每种形状 2 次）：
+ * 这家服务发工具参数时，顶层字符串一点点发，**顶层的数组 / 对象要整个写完才发**。题目放在一个数组里，
+ * 就是标题先到、骨架摆到最后、几道题一下全出来（94% 的时间一个字都不到）；一道一个顶层字段，就是写完一道到一道。
+ * 逐字流式的服务（OpenAI）两种写法没有差别。旧写法 questions 数组仍然收——只是在这类服务上不会一道道出。
+ */
+export const QUESTIONS_V2_SLOTS = 10
+const QUESTION_SLOT_KEY = /^q([1-9]\d?)$/
+
+/**
+ * questions_v2 的参数：标题 + 一道题一个顶层字段（q1…q10）。为什么不是一个数组，见上面 QUESTIONS_V2_SLOTS 的说明。
+ *
+ * 容错照旧：题目允许直接给字符串、对象字段全 Optional——否则 Pi 在 execute 之前就把整条调用拒了，
+ * execute 里的规范化（normalizeQuestionsV2Items）根本收不到参数。
+ * 字段说明只写在 q1 上，后面的写「字段同 q1」：这份参数表每次请求都要带，十道题各带一份说明太占地方。
+ */
+export function questionsV2Parameters() {
+  const doc = (described: boolean, description: string) => (described ? { description } : {})
+  const question = (described: boolean) => Type.Object({
+    id: Type.Optional(Type.String(doc(described, '字段 id（snake_case）— 答案 key'))),
+    kind: Type.Optional(Type.String(doc(described, '字段类型：text-options / svg-options / slider / freeform / multi-chip'))),
+    title: Type.Optional(Type.String(doc(described, '问题标题'))),
+    subtitle: Type.Optional(Type.String(doc(described, '问题副标题/提示'))),
+    allowAiDecision: Type.Optional(Type.Boolean(doc(described, '是否允许用户把这题交给 AI 代选。涉及个人风格写入、保存或删除等本人确认时必须设为 false'))),
+    options: Type.Optional(Type.Array(Type.Any(), doc(described, '选项数组。text-options/multi-chip 用字符串；svg-options 用 {value, label, svg}'))),
+    multi: Type.Optional(Type.Boolean(doc(described, 'text-options 多选'))),
+    min: Type.Optional(Type.Number()),
+    max: Type.Optional(Type.Number()),
+    step: Type.Optional(Type.Number()),
+    default: Type.Optional(Type.Any()),
+    placeholder: Type.Optional(Type.String(doc(described, 'freeform 占位提示'))),
+    attach: Type.Optional(Type.Boolean(doc(described, '这道题下方放文件上传位——当这道题的最准答案是一份原件（模板/作业/参考图）时设 true'))),
+    attachHint: Type.Optional(Type.String(doc(described, '上传位引导语（配合 attach），如"直接传几张学生作业照片，比文字描述准"')))
+  })
+  // 容错：直接给字符串时视为该问题的 title，其余字段用默认值（text-options + 是/否）
+  const slot = (n: number) => Type.Optional(Type.Union([question(n === 1), Type.String()], { description: n === 1 ? '第 1 题' : `第 ${n} 题，字段同 q1` }))
+  const slots = Object.fromEntries(Array.from({ length: QUESTIONS_V2_SLOTS }, (_, i) => [`q${i + 1}`, slot(i + 1)]))
+  return Type.Object({
+    title: Type.Optional(Type.String({ description: '可选的面板顶部标题，如 "关于音乐 App 首页设计的几个问题"；不传时 UI 使用本地化默认标题' })),
+    ...slots,
+    questions: Type.Optional(Type.Array(Type.Union([question(false), Type.String()]), { description: `只在题目超过 ${QUESTIONS_V2_SLOTS} 道时放多出来的那几道（也是旧写法，照样接受）。平时别用：有的模型服务要等整个数组写完才发，用户会盯着空白等到最后` }))
+  })
+}
+
+/** 模型传来的参数 → 一列还没规范化的题目：q1、q2…按题号在前，旧写法 questions 数组里的接在后面 */
+export function collectQuestionsV2Items(args: Record<string, unknown> | null | undefined): any[] {
+  const source = args || {}
+  const slots = Object.keys(source)
+    .map((key) => ({ value: source[key], n: Number(QUESTION_SLOT_KEY.exec(key)?.[1]) }))
+    .filter((slot) => slot.n > 0 && slot.value != null && slot.value !== '')
+    .sort((x, y) => x.n - y.n)
+    .map((slot) => slot.value)
+  let legacy: unknown = source.questions
+  // 容错：有的模型把数组 JSON-stringify 再传；parse 不了就原样交给规范化（它会摆一道「这份问卷坏了」的题）
+  if (typeof legacy === 'string' && legacy.trim()) {
+    try { legacy = JSON.parse(legacy) } catch { legacy = [legacy] }
+  }
+  return [...slots, ...(Array.isArray(legacy) ? legacy : [])]
+}
+
+/** 从 start 处的引号起，找这个 JSON 字符串的收尾引号；还没写完返回 -1 */
+function jsonStringEnd(raw: string, start: number): number {
+  for (let i = start + 1; i < raw.length; i++) {
+    if (raw[i] === '\\') i++
+    else if (raw[i] === '"') return i
+  }
+  return -1
+}
+
+/** 从 start 处起的一个 JSON 值写完了没有：写完返回它最后一个字符的位置，没写完返回 -1 */
+function jsonValueEnd(raw: string, start: number): number {
+  const first = raw[start]
+  if (first === '"') return jsonStringEnd(raw, start)
+  if (first === '{' || first === '[') {
+    let depth = 0
+    for (let i = start; i < raw.length; i++) {
+      const ch = raw[i]
+      if (ch === '"') {
+        i = jsonStringEnd(raw, i)
+        if (i < 0) return -1
+      } else if (ch === '{' || ch === '[') depth++
+      else if (ch === '}' || ch === ']') {
+        depth--
+        if (depth === 0) return i
+      }
+    }
+    return -1
+  }
+  // 数字 / true / false / null：看到后面的逗号或右括号才算写完
+  for (let i = start; i < raw.length; i++) {
+    if (raw[i] === ',' || raw[i] === '}') return i - 1
+  }
+  return -1
+}
+
+/** 一个还没闭合的数组里，已经闭合的那些对象元素（旧写法 questions 数组的增量提取） */
+function completedArrayObjects(raw: string, arrayStart: number): any[] {
+  const out: any[] = []
+  for (let i = arrayStart + 1; i < raw.length; i++) {
+    const ch = raw[i]
+    if (ch === ']') break
+    if (ch === '"') {
+      i = jsonStringEnd(raw, i)
+      if (i < 0) break
+    } else if (ch === '{') {
+      const end = jsonValueEnd(raw, i)
+      if (end < 0) break
+      try { out.push(JSON.parse(raw.slice(i, end + 1))) } catch { /* 非法，跳过 */ }
+      i = end
+    }
+  }
+  return out
+}
+
+/**
+ * 从（可能不完整的）questions_v2 工具参数 JSON 中增量提取「已经写完的题」。
+ *
+ * 逐个看顶层字段，只认值已经写完的：title、q1…q10（每个是一道题）、旧写法的 questions 数组
+ * （数组本身没闭合时，里面已经闭合的对象先拿出来）。还没写完的那一道自然不算，等它写完的下一次调用才出现。
+ * 题目对象里也有 title，所以标题只认顶层那个。
  *
  * 纯函数,无副作用,供单测直接验证。
  */
 export function extractStreamingQuestions(raw: string): { title?: string; questions: any[] } {
-  const questions: any[] = []
-  const qKeyIdx = raw.indexOf('"questions"')
-
-  // title:只在 questions 数组之前的片段里找顶层 title(避免命中问题对象的 title)
+  const args: Record<string, unknown> = {}
   let title: string | undefined
-  const titleScanEnd = qKeyIdx >= 0 ? qKeyIdx : raw.length
-  const titleMatch = /"title"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(raw.slice(0, titleScanEnd))
-  if (titleMatch) {
-    try { title = JSON.parse(`"${titleMatch[1]}"`) } catch { title = titleMatch[1] }
-  }
-
-  if (qKeyIdx < 0) return { title, questions }
-  const arrStart = raw.indexOf('[', qKeyIdx)
-  if (arrStart < 0) return { title, questions }
-
-  let depth = 0
-  let objStart = -1
-  let inStr = false
-  let esc = false
-  for (let i = arrStart + 1; i < raw.length; i++) {
-    const ch = raw[i]
-    if (inStr) {
-      if (esc) esc = false
-      else if (ch === '\\') esc = true
-      else if (ch === '"') inStr = false
-      continue
+  let i = raw.indexOf('{') + 1
+  while (i > 0 && i < raw.length) {
+    const keyStart = raw.indexOf('"', i)
+    const keyEnd = keyStart < 0 ? -1 : jsonStringEnd(raw, keyStart)
+    if (keyEnd < 0) break
+    let valueStart = keyEnd + 1
+    while (valueStart < raw.length && /[\s:]/.test(raw[valueStart])) valueStart++
+    if (valueStart >= raw.length) break
+    let key: string
+    try { key = JSON.parse(raw.slice(keyStart, keyEnd + 1)) } catch { break }
+    const valueEnd = jsonValueEnd(raw, valueStart)
+    if (valueEnd < 0) {
+      if (key === 'questions' && raw[valueStart] === '[') args.questions = completedArrayObjects(raw, valueStart)
+      break
     }
-    if (ch === '"') { inStr = true; continue }
-    if (ch === '{') {
-      if (depth === 0) objStart = i
-      depth++
-    } else if (ch === '}') {
-      depth--
-      if (depth === 0 && objStart >= 0) {
-        try { questions.push(JSON.parse(raw.slice(objStart, i + 1))) } catch { /* 未成型/非法,跳过 */ }
-        objStart = -1
-      }
-    } else if (ch === ']' && depth === 0) {
-      break // questions 数组闭合
-    }
+    try {
+      const value = JSON.parse(raw.slice(valueStart, valueEnd + 1))
+      if (key === 'title') { if (typeof value === 'string') title = value } else args[key] = value
+    } catch { /* 这个字段非法，跳过 */ }
+    i = valueEnd + 1
   }
-  return { title, questions }
+  return { title, questions: collectQuestionsV2Items(args) }
 }
 
 /**
@@ -248,7 +346,8 @@ export function normalizeQuestionsV2Items(rawQuestions: any[]): Record<string, a
 /** 无渲染层的落盘方（scheduler / ACP）从事件流还原出的一轮记录：助手正文段 + 工具轨迹，按事件顺序 */
 export type TranscriptEntry =
   | { kind: 'text'; content: string }
-  | { kind: 'tool'; toolName: string; toolCallId?: string; content: string; toolArgs?: string; searchResults?: string }
+  /** toolArgs = 下一轮回放给模型的入参；cardArgs = 工具结果自带的卡片数据（交接的成员过程和用量、开出来的任务…），两样不同才有 */
+  | { kind: 'tool'; toolName: string; toolCallId?: string; content: string; toolArgs?: string; cardArgs?: string; searchResults?: string }
   /** 规则文件写入后加载器的结论——桌面端由渲染层落成 inject-notice/hook，无渲染层的两条路在这里接住 */
   | { kind: 'hook'; notice: HookNotice }
 
@@ -267,8 +366,9 @@ export function hookNoticeToStoredMessage(notice: HookNotice, timestamp: number)
 
 /**
  * 从 agentChat 事件流收集这一轮的落盘素材（无渲染层的落盘方，如 scheduler / ACP 用）。
- * 助手正文按 text_flush 边界切段；Pi 在 tool 前后以及 message_end fallback 都可能发 text 事件
- * （streaming delta + fallback 完整文本），需要包含式去重——朴素 += 会把同段文本记两份。
+ * 助手正文按 text_flush 边界切段。message_end 的 fallback 全文只在本轮没流式出过正文时才发
+ * （PiEventAdapter.hasStreamedText），不会再和流式片段重复；这里只丢逐字相同的段（断流重连后模型把
+ * 工具前那句原样重写一遍）。曾经用"互相包含就丢"：先说一句"好的"、最终答案里也有"好的"，答案整段被丢。
  *
  * 工具轨迹同样收（口径同 chatStore 后台会话落盘：content=mcpResult /
  * toolArgs=modelToolArgs ?? mcpArgs，
@@ -279,6 +379,8 @@ export function createTranscriptCollector(): {
   feed: (event: { type: string; content?: unknown; [k: string]: unknown }) => void
   finish: () => string
   finishTranscript: () => TranscriptEntry[]
+  /** 这一轮中途断了：已经完整的部分，和还没说完的那一段（不并进去——它按中断的口径另记） */
+  finishInterrupted: () => { entries: TranscriptEntry[]; tail: string }
   finishRuntimeContext: () => { text: string; timestamp: number } | undefined
 } {
   const segments: string[] = []
@@ -288,7 +390,7 @@ export function createTranscriptCollector(): {
   const commit = (): void => {
     const s = currentSegment.trim()
     currentSegment = ''
-    if (!s || segments.some(existing => existing.includes(s) || s.includes(existing))) return
+    if (!s || segments.includes(s)) return
     segments.push(s)
     // 相邻正文段并进同一条助手消息——无工具的一轮落盘形状与只收文本时逐字节一致
     const last = entries[entries.length - 1]
@@ -323,14 +425,15 @@ export function createTranscriptCollector(): {
           : (searchResults || '')
         // 无名/无载荷的工具（纯截图/可视化事件另有通道）不落盘：既回放不出去，也会在会话列表里留空卡
         if (!event.name || (!content && !searchResults)) return
+        const modelArgs = typeof event.modelToolArgs === 'string' ? event.modelToolArgs : undefined
+        const cardArgs = typeof event.mcpArgs === 'string' ? event.mcpArgs : undefined
         entries.push({
           kind: 'tool',
           toolName: String(event.name),
           toolCallId: typeof event.toolCallId === 'string' ? event.toolCallId : undefined,
           content,
-          toolArgs: typeof event.modelToolArgs === 'string'
-            ? event.modelToolArgs
-            : (typeof event.mcpArgs === 'string' ? event.mcpArgs : undefined),
+          toolArgs: modelArgs ?? cardArgs,
+          ...(modelArgs && cardArgs && cardArgs !== modelArgs ? { cardArgs } : {}),
           searchResults
         })
       }
@@ -342,6 +445,11 @@ export function createTranscriptCollector(): {
     finishTranscript() {
       commit()
       return entries
+    },
+    finishInterrupted() {
+      const tail = currentSegment.trim()
+      currentSegment = ''
+      return { entries, tail }
     },
     finishRuntimeContext() {
       return runtimeContext
@@ -661,6 +769,23 @@ export class PiEventAdapter {
         break
       }
 
+      case 'tool_execution_update': {
+        // 只接子代理：它在里面干几分钟，外面得看得见它在干什么（2026-11-12 主人实锤"看不到执行过程"）。
+        // 别的工具的中途输出（bash 的滚动日志等）不走这条，免得刷屏。
+        if (piEvent.toolName !== 'subagent') break
+        const details = (piEvent.partialResult as any)?.details
+        const lastTool = details?.subagent?.lastTool
+        const args = lastTool?.args
+        const path = args && typeof args === 'object' ? (args.path ?? args.file_path) : undefined
+        events.push({
+          type: 'tool_progress', name: 'subagent', chars: 0, toolCallId: piEvent.toolCallId,
+          actor: typeof details?.actor === 'string' ? details.actor : undefined,
+          childTool: typeof lastTool?.name === 'string' ? lastTool.name : undefined,
+          path: typeof path === 'string' ? path : undefined
+        })
+        break
+      }
+
       case 'tool_execution_end': {
         const result = piEvent.result as any
 
@@ -746,7 +871,6 @@ export class PiEventAdapter {
           const finalText: string = sub.finalText || ''
           const cardData = JSON.stringify(compactSubagentCardData({
             profile: sub.profileName,
-            ...(sub.palId ? { palId: sub.palId } : {}),
             modelId: sub.modelId,
             usage: sub.usage,
             task: sub.task,
@@ -821,7 +945,11 @@ export class PiEventAdapter {
             mcpArgs: rawArgsJson,
             // browser_* 等工具把当前页面截图放在 details.screenshot(纯 base64)→ 透传给前端
             // ScreenshotCard 渲染(用户「不抢焦点,看截图」)。无截图时为 undefined,不影响其它工具。
-            screenshot: details?.screenshot
+            screenshot: details?.screenshot,
+            // 工具到底失败没有，以 Agent 循环的判定为准；卡片不必再从文字里猜（「测试失败基线」被误标红）
+            isError: piEvent.isError === true,
+            // edit 自己算好的改动对比，原样给卡片展示；和结果文本走同一个长度上限
+            diff: typeof details?.diff === 'string' ? capToolResultText(details.diff) : undefined
           })
         }
         // 带 details.artifact 的工具(create_artifact 已在上面单独处理)→ 额外发 artifact 事件,

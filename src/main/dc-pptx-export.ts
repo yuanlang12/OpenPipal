@@ -31,6 +31,7 @@ import path from 'path'
 import { homedir } from 'os'
 import { assembleOfflineDc, sanitizeName } from './dc-export'
 import { evalChecked, pollUntil, hideScrollbarsAndOverflow, setDeviceMetricsOverride, clipFromRect } from './dc-capture'
+import { loadHeadlessHtml } from './dc-headless'
 import { mainError, tMain } from './main-i18n'
 import { dataPath } from './data-root'
 import { zipDirectory } from './zip-archive'
@@ -597,7 +598,7 @@ export async function exportArtifactPptx(
     const w = win!
     // 关键顺序（真机验证过，见 dc-capture.ts 顶部注释）：loadURL 必须先完全 await 完成，
     // 再 attach CDP debugger + Page.enable——反过来会导致 Page.enable 无限期挂起。
-    await w.loadURL('data:text/html;base64,' + Buffer.from(html, 'utf8').toString('base64'))
+    await loadHeadlessHtml(w, html)
 
     const dbg = w.webContents.debugger
     try {

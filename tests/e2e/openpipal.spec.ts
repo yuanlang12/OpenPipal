@@ -87,7 +87,7 @@ window.api = {
 async function setupPage(page: Page) {
   await page.addInitScript({ content: MOCK_API_SCRIPT })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   // App 启动停在 WelcomePage(messages 为空)——bootstrapChat 建会话 + 塞一条初始消息
   // 把 WelcomePage 挤掉,让 ChatPanel 挂载。
   await bootstrapChat(page, {

@@ -58,6 +58,16 @@ describe('readUploadAsset', () => {
     expect(readUploadAsset(CONV, 'pasted-9999-0.png')).toBeNull()
   })
 
+  it("音频只在 kind='audio' 时读得出（默认仍只认图片：图片内联那条路不会把音频塞进页面）", () => {
+    const dir = path.join(TMP, '.openpipal', 'conversations', 'artifacts', CONV, 'uploads')
+    fs.writeFileSync(path.join(dir, '配音.mp3'), Buffer.from('ID3fake'))
+    expect(readUploadAsset(CONV, '配音.mp3')).toBeNull()
+    expect(readUploadAsset(CONV, '配音.mp3', 'audio')).toEqual({ base64: Buffer.from('ID3fake').toString('base64'), mime: 'audio/mpeg' })
+    // 反过来：kind='audio' 不读图片、不读别的扩展名
+    expect(readUploadAsset(CONV, 'pasted-1784600001000-0.png', 'audio')).toBeNull()
+    expect(readUploadAsset(CONV, '../../x.mp3', 'audio')).toBeNull()
+  })
+
   it('拒绝会话目录、uploads 目录和叶子文件的软链接，且不会写穿', () => {
     const root = path.join(TMP, '.openpipal', 'conversations', 'artifacts')
     const outside = path.join(TMP, 'outside')

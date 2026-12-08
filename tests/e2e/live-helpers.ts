@@ -81,15 +81,18 @@ export async function realModelConfig(): Promise<Record<string, unknown> | null>
 /**
  * 一直盯着聊天区，出现权限卡就点「允许」；`deny` 命中的卡点「拒绝」并记下来
  * （比如 `find /`——那是模型迷路的征兆，验收要抓的就是它，不能真让它搜全盘）。
+ * 一条对话里一轮接一轮驱动时，每轮结束要把 `stop.done` 置上：上一轮的循环还活着的话会抢着点下一轮的卡，
+ * 「这轮点拒绝」就不作数了（2026-09-29 云电脑上网名单验收撞上过：拒绝的卡被上一轮的循环点了允许）。
  */
 export async function drivePermissions(
   page: Page,
   log: string[],
   deadline: number,
   deny?: (cardText: string) => boolean,
-  denied: string[] = []
+  denied: string[] = [],
+  stop?: { done: boolean }
 ): Promise<void> {
-  while (Date.now() < deadline && !page.isClosed()) {
+  while (Date.now() < deadline && !page.isClosed() && !stop?.done) {
     try {
       const allow = page.getByRole('button', { name: '允许', exact: true }).first()
       if (await allow.count() > 0 && await allow.isVisible().catch(() => false)) {

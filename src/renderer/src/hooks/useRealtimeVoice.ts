@@ -111,13 +111,13 @@ function triggerVoiceMemoryExtraction(): void {
 }
 
 /** 把某段累积的 PCM16 存成 WAV(main 落盘),成功后把路径挂到对应语音消息(回听) */
-function saveSegmentAudio(itemId: string, role: 'user' | 'assistant', chunks: Uint8Array[]): void {
+function saveSegmentAudio(itemId: string, role: 'user' | 'assistant', chunks: Uint8Array[], sampleRate: number): void {
   if (!chunks.length) return
   const bytes = concatBytes(chunks)
   if (bytes.length === 0) return
   const convId = useChatStore.getState().activeConversationId
   if (!convId) return
-  window.api.saveVoiceAudio?.(convId, itemId, role, bytesToB64(bytes)).then((r: any) => {
+  window.api.saveVoiceAudio?.(convId, itemId, role, bytesToB64(bytes), sampleRate).then((r: any) => {
     if (r?.path) useChatStore.getState().setVoiceMessageAudio(itemId, r.path)
   })
 }
@@ -158,6 +158,8 @@ export function useRealtimeVoice() {
   // 回听:输出音频按 item_id 攒;输入音频在 speech_started→committed 窗口攒,关联到 user item
   const outputAudioRef = useRef<Map<string, Uint8Array[]>>(new Map())
   const inputAudioRef = useRef<Uint8Array[]>([])
+  // 两段音频的真实采样率(落盘写进 WAV 头):用户 = 麦克风降采样目标,AI = 服务商原样下发的播放采样率
+  const audioRatesRef = useRef({ user: 24000, assistant: 24000 })
   const inputCapturingRef = useRef(false)
   const pacingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
@@ -251,7 +253,7 @@ export function useRealtimeVoice() {
             }
             // 回听:把刚才说话窗口攒的 PCM16 关联到这个 user item 并落盘
             if (inputAudioRef.current.length) {
-              saveSegmentAudio(item.id, 'user', inputAudioRef.current)
+              saveSegmentAudio(item.id, 'user', inputAudioRef.current, audioRatesRef.current.user)
               inputAudioRef.current = []
             }
             inputCapturingRef.current = false
@@ -332,7 +334,7 @@ export function useRealtimeVoice() {
             // 回听:被打断的 AI 这段已播音频也存下来(否则 audio.done 不来,这段就丢了)
             const cutChunks = outputAudioRef.current.get(interruptedItemId)
             if (cutChunks?.length) {
-              saveSegmentAudio(interruptedItemId, 'assistant', cutChunks)
+              saveSegmentAudio(interruptedItemId, 'assistant', cutChunks, audioRatesRef.current.assistant)
               outputAudioRef.current.delete(interruptedItemId)
             }
             const cur = useChatStore.getState().messages.find((m) => m.voiceItemId === interruptedItemId)
@@ -407,7 +409,7 @@ export function useRealtimeVoice() {
           if (audioItemId) {
             const chunks = outputAudioRef.current.get(audioItemId)
             if (chunks?.length) {
-              saveSegmentAudio(audioItemId, 'assistant', chunks)
+              saveSegmentAudio(audioItemId, 'assistant', chunks, audioRatesRef.current.assistant)
               outputAudioRef.current.delete(audioItemId)
             }
           }
@@ -522,10 +524,10 @@ export function useRealtimeVoice() {
     // 启动音频引擎（先创建，但只在 session.updated 后才发送数据）
     try {
       // 采样率随后端定:OpenAI=24000,豆包同传=16000,豆包全双工=入16k/出24k(主进程在 startRealtime 结果里回传)
-      const engine = new AudioEngine({
-        sampleRate: (result as any).sampleRate || 24000,
-        outputSampleRate: (result as any).outputSampleRate || (result as any).sampleRate || 24000
-      })
+      const inRate: number = (result as any).sampleRate || 24000
+      const outRate: number = (result as any).outputSampleRate || inRate
+      audioRatesRef.current = { user: inRate, assistant: outRate }
+      const engine = new AudioEngine({ sampleRate: inRate, outputSampleRate: outRate })
       engine.onAudioData = (pcm16Base64: string) => {
         // 回听:用户说话窗口内同时攒一份输入音频(speech_started→speech_stopped 之间)
         if (inputCapturingRef.current) inputAudioRef.current.push(b64ToBytes(pcm16Base64))

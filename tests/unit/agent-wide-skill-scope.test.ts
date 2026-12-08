@@ -82,13 +82,19 @@ describe('独立 Pal 的技能作用域', () => {
     expect(names).not.toContain('mcp-wide')
     // 自己目录里的技能不受全局禁用名单管（own-thing 在名单里照样在）
     expect(names).toContain('own-thing')
-    expect(catalog.promptSection).toContain('<name>hook-creator</name>')
+    expect(catalog.promptSection).toContain('\n- hook-creator: ')
   })
 
   it('菜单（skill-manager）列的和 pi-core 装的是同一份', async () => {
     const menu = manager.listSkillsMeta('ws-1').filter((s) => s.enabled).map((s) => s.name).sort()
     const catalog = (await core.loadPiCoreSkillCatalog({ workspaceId: 'ws-1' })).skills.map((s) => s.name).sort()
     expect(catalog).toEqual(menu)
+  })
+
+  it('内置的「网页小游戏」做法对每个 Pal 可见（团队成员是独立 Pal，以前一条做法类技能都看不到）', () => {
+    expect(sources.isAgentWideSkillFile(join(process.cwd(), 'resources', 'skills', 'web-game', 'SKILL.md'))).toBe(true)
+    // 对照：设计角色专用的技能没有这个声明
+    expect(sources.isAgentWideSkillFile(join(process.cwd(), 'resources', 'skills', 'three-d-object', 'SKILL.md'))).toBe(false)
   })
 
   it('全局会话不受影响：narrow 照常可见', async () => {

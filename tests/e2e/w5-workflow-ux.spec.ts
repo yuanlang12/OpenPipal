@@ -96,7 +96,7 @@ window.api = {
 async function setup(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.evaluate(() => {
     ;(window as any).__chatStore?.setState?.({ activeConversationId: 'mock-conv' })
   })
@@ -122,54 +122,59 @@ const TODOS_CONTENT = JSON.stringify({
 })
 
 test.describe('W5 工作流 UX 轻件', () => {
-  test('T1 todos artifact → 渲染勾选清单(计数+三态)且无 share-btn', async ({ page }) => {
+  // 2026-11-18 起：AI 列的计划（update_todos）不再是工作区里的一个标签页，而是对话里这一轮过程最上面的一块。
+  // 理由：长任务里它才是「做到哪了」的答案，该在对话里；另开标签页会把右边的面板顶出来，窄窗下把对话挤没。
+  const planUpdate = (page: Page, done: number): Promise<void> => page.evaluate((doneCount) => {
+    const names = ['收集需求', '出设计方案', '交付验收']
+    const todos = names.map((content, index) => ({ content, status: index < doneCount ? 'completed' : index === doneCount ? 'in_progress' : 'pending' }))
+    const glyph = (status: string): string => status === 'completed' ? '☑' : status === 'in_progress' ? '◐' : '☐'
+    const bus = (window as unknown as { __mockBus: { emit: (...args: unknown[]) => void } }).__mockBus
+    bus.emit('tool-start', '', 'update_todos')
+    bus.emit('tool-end', '', 'update_todos', undefined, undefined, `任务清单已更新（${doneCount}/3 完成）：\n${todos.map(todo => `${glyph(todo.status)} ${todo.content}`).join('\n')}`)
+    bus.emit('artifact', '', { id: 'todos-mock-conv', type: 'todos', title: '任务清单', content: JSON.stringify({ todos }) })
+  }, done)
+  const startTurn = (page: Page, text: string): Promise<void> => page.evaluate((content) => {
+    const store = (window as unknown as { __chatStore: { getState(): { messages: unknown[] }; setState(patch: Record<string, unknown>): void } }).__chatStore
+    store.setState({ messages: [...store.getState().messages, { id: `u-${Date.now()}`, role: 'user', content, timestamp: Date.now() }], isStreaming: true })
+  }, text)
+
+  test('T1 AI 列的计划在执行中钉在输入框上方（计数 + 三态），不另开标签页', async ({ page }) => {
     await setup(page)
-    await emitArtifact(page, { id: 'todos-mock-conv', type: 'todos', title: '任务清单', content: TODOS_CONTENT })
+    await startTurn(page, '做一个方案')
+    await planUpdate(page, 1)
 
-    const todosView = page.getByTestId('artifact-todos')
-    await expect(todosView).toBeVisible({ timeout: 5000 })
-
+    const plan = page.getByTestId('plan-strip')
+    await expect(plan).toBeVisible({ timeout: 5000 })
+    await expect(page.getByTestId('plan-strip-text')).toHaveText('出设计方案')
+    await page.getByTestId('plan-strip-toggle').click()
     // done/total 计数:1 个 completed / 共 3
-    await expect(todosView).toContainText('1/3 已完成')
-
-    // 三项文本全渲染
-    await expect(todosView).toContainText('收集需求')
-    await expect(todosView).toContainText('出设计方案')
-    await expect(todosView).toContainText('交付验收')
-
-    // completed 项加删除线(视觉三态的可断言证据)
-    const doneItem = todosView.locator('span', { hasText: '收集需求' })
-    await expect(doneItem).toHaveClass(/line-through/)
-
-    // todos 无可分享格式 → share-btn 不出现
+    await expect(plan).toHaveAttribute('data-done', '1')
+    await expect(plan).toHaveAttribute('data-total', '3')
+    // 三项文本全渲染，三态各一
+    await expect(plan.locator('[data-status="completed"]')).toHaveText('收集需求')
+    await expect(plan.locator('[data-status="in_progress"]')).toHaveText('出设计方案')
+    await expect(plan.locator('[data-status="pending"]')).toHaveText('交付验收')
+    // 更新计划的那次调用不占一行；也没有顶出一个标签页
+    await expect(page.getByTestId('chat-scroll').getByText('更新任务清单')).toHaveCount(0)
+    await expect(page.getByTestId('artifact-todos')).toHaveCount(0)
+    await expect(page.getByTestId('workspace-panel')).toHaveCount(0)
     await expect(page.getByTestId('share-btn')).toHaveCount(0)
 
     await page.screenshot({ path: `${ARTIFACTS_DIR}/t1-todos-checklist.png`, fullPage: true })
   })
 
-  test('T1b todos 全部完成后自动退场，保留对话记录且同 id 可再次启用', async ({ page }) => {
+  test('T1b 计划全部完成后不占台面，对话记录保留；点开过程有一句「全部完成」；下一轮再列计划照常出现', async ({ page }) => {
     await setup(page)
-    const artifactId = 'todos-mock-conv'
-    await emitArtifact(page, { id: artifactId, type: 'todos', title: '任务清单', content: TODOS_CONTENT })
-    const todosTab = page.getByRole('button', { name: '任务清单 关闭标签', exact: true })
-    await expect(todosTab).toBeVisible()
+    await startTurn(page, '做一个方案')
+    await planUpdate(page, 1)
+    await expect(page.getByTestId('plan-strip')).toBeVisible()
 
-    const completedContent = JSON.stringify({
-      todos: [
-        { content: '收集需求', status: 'completed' },
-        { content: '出设计方案', status: 'completed' },
-        { content: '交付验收', status: 'completed' }
-      ]
-    })
-    await page.evaluate(({ artifactId, completedContent }) => {
-      const bus = (window as unknown as { __mockBus: { emit: (...args: unknown[]) => void } }).__mockBus
-      bus.emit('tool-start', '', 'update_todos')
-      bus.emit('tool-end', '', 'update_todos', undefined, undefined, '任务清单已更新（3/3 完成）')
-      bus.emit('artifact', '', { id: artifactId, type: 'todos', title: '任务清单', content: completedContent })
-    }, { artifactId, completedContent })
-
-    await expect(page.getByTitle('任务清单')).toHaveCount(0)
-    await expect(page.getByTestId('artifact-todos')).toHaveCount(0)
+    await planUpdate(page, 3)
+    await page.evaluate(() => (window as unknown as { __mockBus: { emit: (...args: unknown[]) => void } }).__mockBus.emit('stream-end', ''))
+    // 做完了、计划也做完了：台面上不留计划，输入框上方那一行也走了
+    await expect(page.getByTestId('plan-strip')).toHaveCount(0)
+    await expect(page.getByTestId('process-plan')).toHaveCount(0)
+    await expect(page.getByTestId('process-plan-unfinished')).toHaveCount(0)
     const retainedToolRecord = await page.evaluate(() => {
       const chatWindow = window as unknown as {
         __chatStore?: { getState?: () => { messages?: Array<{ toolName?: string; content?: string }> } }
@@ -180,27 +185,17 @@ test.describe('W5 工作流 UX 轻件', () => {
       )
     })
     expect(retainedToolRecord).toBe(true)
+    // 点开过程：一句「计划 3 项全部完成」
+    await page.getByTestId('process-group-toggle').last().click()
+    await expect(page.getByTestId('process-digest')).toContainText('计划 3 项全部完成')
 
-    // 防守路径：修改前已经进入内存的完成清单，也会被 workspace bridge 主动清扫。
-    await page.evaluate(({ artifactId, completedContent }) => {
-      const artifactWindow = window as unknown as {
-        __artifactStore?: { getState?: () => { addArtifact?: (artifact: Record<string, unknown>) => void } }
-      }
-      artifactWindow.__artifactStore?.getState?.().addArtifact?.({
-        id: artifactId,
-        type: 'todos',
-        title: '任务清单',
-        content: completedContent,
-        messageId: 'legacy-completed-todos',
-        createdAt: Date.now()
-      })
-    }, { artifactId, completedContent })
-    await expect(page.getByTitle('任务清单')).toHaveCount(0)
-
-    // update_todos 使用稳定 id；退场后若同一会话开始新计划，应再次打开而不是被旧去重状态吞掉。
-    await emitArtifact(page, { id: artifactId, type: 'todos', title: '任务清单', content: TODOS_CONTENT })
-    await expect(todosTab).toBeVisible()
-    await expect(page.getByTestId('artifact-todos')).toContainText('1/3 已完成')
+    // 同一条对话开始新的一轮、又列了计划：计划条照常出现（不会被上一轮「做完了」的状态吞掉）
+    await startTurn(page, '再做一版')
+    await planUpdate(page, 0)
+    const plan = page.getByTestId('plan-strip')
+    await expect(plan).toBeVisible()
+    await expect(plan).toHaveAttribute('data-done', '0')
+    await expect(page.getByTestId('workspace-panel')).toHaveCount(0)
   })
 
   test('T2 document artifact → share-btn 可见,点击路由到 PDF', async ({ page }) => {

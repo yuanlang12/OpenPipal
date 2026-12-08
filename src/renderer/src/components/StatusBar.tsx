@@ -1,4 +1,4 @@
-import { Bot, PanelLeft, PanelRight, FolderOpen } from 'lucide-react'
+import { Bot, PanelLeft, PanelRight } from 'lucide-react'
 import { TargetAppStatus } from '../types'
 import { useChatStore } from '../stores/chatStore'
 import { countDialogueMessages } from '../chat/messages'
@@ -7,6 +7,8 @@ import { useAppStore } from '../stores/appStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { getConversationDisplayTitle } from '../utils/conversationDisplayTitle'
+import { IconButton } from './ui'
 
 interface StatusBarProps {
   status: TargetAppStatus
@@ -24,9 +26,17 @@ export function StatusBar({ status }: StatusBarProps) {
   const workspacePanelOpen = useAppStore(s => s.workspacePanelOpen)
   const previewOpen = useWorkspaceStore(s => s.open)
   const previewTabsCount = useWorkspaceStore(s => s.tabs.length)
-  const filesPanelOpen = useWorkspaceStore(s => s.filesPanelOpen)
+  // 窄窗里左侧信息栏不认那个持久化的开关（默认开，会一进来就把对话盖住），用这一次窄窗里的临时状态
+  const narrowLayout = useWorkspaceStore(s => s.narrow)
+  const narrowInspectorOpen = useWorkspaceStore(s => s.narrowInspectorOpen)
+  const inspectorOpen = narrowLayout ? narrowInspectorOpen : workspacePanelOpen
   const isBrowser = (window as any).__OPENPIPAL_ENV__ === 'browser'
   const [saved, setSaved] = useState(false)
+  // 标题栏中间写「我现在在哪条对话里」：以前这里是空的，侧栏一收起（或者侧栏里那条滚出去了）就不知道在看哪条
+  const activeConversation = useChatStore(s => s.conversations.find(c => c.id === s.activeConversationId))
+  const conversationTitle = activeView === 'chat' && activeConversation && messageCount > 0
+    ? getConversationDisplayTitle(activeConversation, t)
+    : ''
 
   const handleSave = useCallback(async () => {
     if (!activeConversationId || creatingAgent) return
@@ -43,22 +53,27 @@ export function StatusBar({ status }: StatusBarProps) {
 
   return (
     <div className="flex items-center flex-1 px-3">
-      <div className="flex-1 flex items-center justify-center gap-3">
+      <div className="flex-1 min-w-0 flex items-center justify-center gap-3">
+        {conversationTitle && !status.connected && (
+          <span className="min-w-0 max-w-[60%] truncate text-sw-sm text-ink-secondary" data-testid="titlebar-conversation-title">
+            {conversationTitle}
+          </span>
+        )}
         {!isBrowser && status.connected && status.appName && (
           <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-brand-50 dark:bg-brand-900/30 border border-brand-100 dark:border-brand-800">
             <div className="w-1.5 h-1.5 rounded-full bg-brand-500" />
-            <span className="text-[11px] font-medium text-brand-700 dark:text-brand-300">{status.appName}</span>
+            <span className="text-sw-xs font-medium text-brand-700 dark:text-brand-300">{status.appName}</span>
           </div>
         )}
       </div>
 
-      {/* 右侧：保存为 Agent + 3 个独立开关 */}
+      {/* 右侧：保存为 Agent + 面板开关 */}
       {showSaveButton && (
         <button
           onClick={handleSave}
           disabled={creatingAgent}
           title={t('shell.statusBar.saveAsAgent')}
-          className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-surface-400 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-brand-50 dark:hover:bg-brand-900/20 transition-colors disabled:opacity-50"
+          className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-md text-sw-xs text-surface-400 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-brand-50 dark:hover:bg-brand-900/20 transition-colors disabled:opacity-50"
           style={{ WebkitAppRegion: 'no-drag' } as any}
         >
           {saved ? (
@@ -78,61 +93,36 @@ export function StatusBar({ status }: StatusBarProps) {
         </button>
       )}
 
-      {/* Agent Inspector 开关 — 仅 chat view + 是 Agent 会话时显示 */}
-      {activeView === 'chat' && activeWorkspaceId && (
-        <button
-          onClick={() => useAppStore.getState().setWorkspacePanelOpen(!workspacePanelOpen)}
-          className={[
-            'shrink-0 ml-1 p-1.5 rounded-md transition-colors',
-            workspacePanelOpen
-              ? 'bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400'
-              : 'text-surface-400 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-brand-50 dark:hover:bg-brand-900/20'
-          ].join(' ')}
-          style={{ WebkitAppRegion: 'no-drag' } as any}
-          title={t(workspacePanelOpen
-            ? 'shell.statusBar.collapseAgentInfo'
-            : 'shell.statusBar.expandAgentInfo')}
-        >
-          <PanelLeft className="w-3.5 h-3.5" />
-        </button>
-      )}
-
-      {/* Preview 面板开关 —— 摘要 + 浏览器预览 tabs，内容入口 */}
-      <button
-        onClick={() => useWorkspaceStore.getState().setOpen(!previewOpen)}
-        className={[
-          'shrink-0 ml-1 p-1.5 rounded-md transition-colors flex items-center gap-1',
-          previewOpen
-            ? 'bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400'
-            : 'text-surface-400 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-brand-50 dark:hover:bg-brand-900/20'
-        ].join(' ')}
-        style={{ WebkitAppRegion: 'no-drag' } as any}
-        title={t(previewOpen
-          ? 'shell.statusBar.collapseSummary'
-          : 'shell.statusBar.expandSummary')}
-      >
-        <PanelRight className="w-3.5 h-3.5" />
-        {previewTabsCount > 0 && (
-          <span className="text-[10px] leading-none font-medium">{previewTabsCount}</span>
+      {/* 右侧面板开关：同一个图标按钮部件，开着的垫一层底 */}
+      <div className="shrink-0 flex items-center gap-0.5 ml-1" style={{ WebkitAppRegion: 'no-drag' } as any}>
+        {/* Agent Inspector 开关 — 仅 chat view + 是 Agent 会话时显示 */}
+        {activeView === 'chat' && activeWorkspaceId && (
+          <IconButton
+            onClick={() => narrowLayout
+              ? useWorkspaceStore.getState().setNarrowInspectorOpen(!inspectorOpen)
+              : useAppStore.getState().setWorkspacePanelOpen(!inspectorOpen)}
+            active={inspectorOpen}
+            label={t(inspectorOpen ? 'shell.statusBar.collapseAgentInfo' : 'shell.statusBar.expandAgentInfo')}
+            icon={<PanelLeft strokeWidth={1.75} />}
+          />
         )}
-      </button>
 
-      {/* Files 面板开关 —— 纯 Agent 文件夹浏览器，独立开关 */}
-      <button
-        onClick={() => useWorkspaceStore.getState().toggleFilesPanel()}
-        className={[
-          'shrink-0 ml-1 p-1.5 rounded-md transition-colors',
-          filesPanelOpen
-            ? 'bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400'
-            : 'text-surface-400 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-brand-50 dark:hover:bg-brand-900/20'
-        ].join(' ')}
-        style={{ WebkitAppRegion: 'no-drag' } as any}
-        title={t(filesPanelOpen
-          ? 'shell.statusBar.collapseWorkspace'
-          : 'shell.statusBar.expandWorkspace')}
-      >
-        <FolderOpen className="w-3.5 h-3.5" />
-      </button>
+        {/* 侧边面板开关 —— 成品、成果、文件、浏览器、资料都在这一块里；开着几页就标个数 */}
+        <button
+          type="button"
+          data-testid="titlebar-panel-toggle"
+          onClick={() => useWorkspaceStore.getState().setOpen(!previewOpen)}
+          aria-pressed={previewOpen}
+          aria-label={t(previewOpen ? 'shell.statusBar.collapseSummary' : 'shell.statusBar.expandSummary')}
+          title={t(previewOpen ? 'shell.statusBar.collapseSummary' : 'shell.statusBar.expandSummary')}
+          className={`op-icon-btn ${previewTabsCount > 0 ? 'w-auto gap-1 px-1.5' : ''}`}
+        >
+          <PanelRight strokeWidth={1.75} />
+          {previewTabsCount > 0 && (
+            <span className="text-sw-xs leading-none font-medium">{previewTabsCount}</span>
+          )}
+        </button>
+      </div>
     </div>
   )
 }

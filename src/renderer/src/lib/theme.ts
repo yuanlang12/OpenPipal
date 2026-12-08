@@ -8,7 +8,6 @@ import type {
   ChatDensity,
   OpenPipalTheme,
   OpenPipalThemeVariant,
-  OpenPipalSemanticColors,
   ThemeVariantKey,
 } from '../types/theme'
 
@@ -21,12 +20,7 @@ const STRING_PREFIX = `${SCHEMA}:`
  * 获得更舒适的阅读节奏。
  */
 export const CHAT_DENSITY_TOKENS: Record<ChatDensity, {
-  body: string
-  reasoning: string
-  label: string
-  meta: string
-  small: string
-  /** 让全局 14px 基准与本档回答正文对齐。 */
+  /** 字号倍率：全局 14px 基准乘上它就是本档的正文字号（14 / 15 / 16px）。对话和界面共用同一把尺子（tokens.css），不再各档单列一组字号 */
   contentScale: number
   leading: string
   messageGap: string
@@ -34,17 +28,14 @@ export const CHAT_DENSITY_TOKENS: Record<ChatDensity, {
   userPaddingX: string
 }> = {
   compact: {
-    body: '14px', reasoning: '12px', label: '12px', meta: '11px', small: '10px',
     contentScale: 1,
     leading: '1.65', messageGap: '12px', userPaddingY: '10px', userPaddingX: '14px',
   },
   comfortable: {
-    body: '15px', reasoning: '13px', label: '13px', meta: '12px', small: '11px',
     contentScale: 15 / 14,
     leading: '1.7', messageGap: '16px', userPaddingY: '11px', userPaddingX: '14px',
   },
   relaxed: {
-    body: '16px', reasoning: '14px', label: '14px', meta: '12px', small: '11px',
     contentScale: 16 / 14,
     leading: '1.75', messageGap: '20px', userPaddingY: '13px', userPaddingX: '16px',
   },
@@ -84,14 +75,16 @@ export const DEFAULT_THEME: OpenPipalTheme = {
     contrast: 62,
     fonts: { ui: 'Geist', mono: 'Geist Mono' },
     sidebarOpaque: true,
+    // 暗色下四个状态色要在深底上分得开：以前 danger 和 warning 是同一个 #D9A57E，
+    // 「出错了」和「要你授权」两种状态点一个颜色（2026-11-18 暗色截图）。红 / 琥珀 / 绿 / 蓝各一个色相。
     semantic: {
-      success: '#A8BB87',
-      danger: '#D9A57E',
-      warning: '#D9A57E',
-      info: '#8FA8BC',
-      diffAdded: '#A8BB87',
-      diffRemoved: '#D9A57E',
-      skill: '#A8BB87',
+      success: '#9DBB7C',
+      danger: '#EC7F6B',
+      warning: '#E2B45E',
+      info: '#8FB0CC',
+      diffAdded: '#9DBB7C',
+      diffRemoved: '#EC7F6B',
+      skill: '#9DBB7C',
     },
   },
   uiZoom: 1,
@@ -259,11 +252,6 @@ export function applyTheme(theme: OpenPipalTheme, variant: ThemeVariantKey): voi
   // 分开保存让聊天正文不会被 density 重复放大。
   style.setProperty('--sw-content-scale', String(density.contentScale))
   style.setProperty('--sw-ui-text-scale', String(theme.uiZoom * density.contentScale))
-  style.setProperty('--sw-chat-body-base', density.body)
-  style.setProperty('--sw-chat-reasoning-base', density.reasoning)
-  style.setProperty('--sw-chat-label-base', density.label)
-  style.setProperty('--sw-chat-meta-base', density.meta)
-  style.setProperty('--sw-chat-small-base', density.small)
   style.setProperty('--sw-chat-leading', density.leading)
   style.setProperty('--sw-msg-gap-y', density.messageGap)
   style.setProperty('--sw-chat-user-padding-y', density.userPaddingY)
@@ -285,6 +273,12 @@ export function applyTheme(theme: OpenPipalTheme, variant: ThemeVariantKey): voi
   } else {
     root.removeAttribute('data-sw-reduced-motion')
   }
+
+  // 给下次启动留一份原样快照：index.html 的首屏脚本在那几兆脚本加载之前就把它照抄回 <html>，
+  // 首帧（启动外壳）用的就是用户自己的配色，不会先闪一下默认色。只存不算，读的一侧不认识主题结构。
+  try {
+    localStorage.setItem('openpipal-boot-style', style.cssText)
+  } catch { /* 存不下（隐私模式 / 满了）就算了，首帧退回默认主题 */ }
 }
 
 function applySemanticColor(

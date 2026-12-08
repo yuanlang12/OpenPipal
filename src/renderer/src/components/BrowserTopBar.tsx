@@ -30,7 +30,7 @@ export function BrowserTopBar() {
       <button
         onClick={handleNew}
         title={t('shell.navigation.newConversation')}
-        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[13px] font-medium bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors active:scale-[0.98]"
+        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sw-base font-medium bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors active:scale-[0.98]"
       >
         <Plus className="w-4 h-4" />
         <span className="hidden sm:inline">{t('shell.navigation.newShort')}</span>

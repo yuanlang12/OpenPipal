@@ -166,7 +166,7 @@ export function RoleArchiveViewer({ rootPath, initialFile = '风格.md' }: { roo
           >
             <ChevronRight className={`w-3 h-3 text-[#B5AF9E] shrink-0 transition-transform ${isCollapsed ? '' : 'rotate-90'}`} />
             <Folder className="w-3.5 h-3.5 text-[#6F864F] shrink-0" strokeWidth={1.75} />
-            <span className="text-[12.5px] text-ink-primary dark:text-surface-700 truncate">{e.name}</span>
+            <span className="text-sw-sm text-ink-primary dark:text-surface-700 truncate">{e.name}</span>
           </button>
           {!isCollapsed && (e.children || []).map(c => renderNode(c, rel, depth + 1))}
         </div>
@@ -190,7 +190,7 @@ export function RoleArchiveViewer({ rootPath, initialFile = '风格.md' }: { roo
           : IMG_RE.test(e.name) ? <ImageIcon className="w-3.5 h-3.5 text-[#B08968] shrink-0" strokeWidth={1.75} />
           : MD_RE.test(e.name) ? <FileText className="w-3.5 h-3.5 text-ink-tertiary shrink-0" strokeWidth={1.75} />
           : <File className="w-3.5 h-3.5 text-[#B5AF9E] shrink-0" strokeWidth={1.75} />}
-        <span className="text-[12.5px] truncate">{resolveFileDisplayLabel(prettyDocName(e.name), t)}</span>
+        <span className="text-sw-sm truncate">{resolveFileDisplayLabel(prettyDocName(e.name), t)}</span>
       </button>
     )
   }
@@ -200,7 +200,7 @@ export function RoleArchiveViewer({ rootPath, initialFile = '风格.md' }: { roo
       {/* 左：目录树。风格.md 是默认页并置顶；旧 SKILL.md 仅兼容展示 */}
       <div className="w-[240px] shrink-0 border-r border-[#EDEAE0] dark:border-surface-100 overflow-y-auto px-2 py-3" data-testid="archive-tree">
         {tree !== null && tree.length === 0 && (
-          <p className="px-2 text-[12px] text-[#B5AF9E]">{t('chat.roleArchive.empty')}</p>
+          <p className="px-2 text-sw-sm text-[#B5AF9E]">{t('chat.roleArchive.empty')}</p>
         )}
         {(tree || [])
           .slice()
@@ -214,14 +214,14 @@ export function RoleArchiveViewer({ rootPath, initialFile = '风格.md' }: { roo
       {/* 右：内容区（默认档案总览） */}
       <div className="flex-1 overflow-y-auto min-h-0" data-testid="archive-content">
         <div className="max-w-[680px] mx-auto px-8 py-6">
-          <div className="text-[12px] text-[#B5AF9E] mb-3">
+          <div className="text-sw-sm text-[#B5AF9E] mb-3">
             {selected === '风格.md'
               ? t('chat.roleArchive.personalReference')
               : selected === 'SKILL.md'
                 ? t('chat.roleArchive.legacyOverview')
                 : resolveFileDisplayLabel(prettyDocName(selected.split('/').pop() || selected), t)}
           </div>
-          {error && <p className="text-[13px] text-red-400">{error.detail || t('chat.roleArchive.readFailed')}</p>}
+          {error && <p className="text-sw-base text-red-400">{error.detail || t('chat.roleArchive.readFailed')}</p>}
           {docText !== null && (
             // prose-light = 聊天正文同一套 markdown 版式（表格边框/标题层级/列表行距），不裸奔
             <div onClickCapture={handleClickCapture} className="prose-light">
@@ -236,9 +236,9 @@ export function RoleArchiveViewer({ rootPath, initialFile = '风格.md' }: { roo
             />
           )}
           {!isMd && !isImg && (
-            <div className="text-[13px] text-ink-tertiary">
+            <div className="text-sw-base text-ink-tertiary">
               <p className="mb-1">{t('chat.roleArchive.unsupported')}</p>
-              <p className="text-[12px] text-[#B5AF9E]">{selected}{selectedEntry?.sizeBytes !== undefined ? ` · ${fmtSize(selectedEntry.sizeBytes)}` : ''}</p>
+              <p className="text-sw-sm text-[#B5AF9E]">{selected}{selectedEntry?.sizeBytes !== undefined ? ` · ${fmtSize(selectedEntry.sizeBytes)}` : ''}</p>
             </div>
           )}
         </div>

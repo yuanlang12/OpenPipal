@@ -11,6 +11,7 @@
 
 import { existsSync } from 'fs'
 import { join } from 'path'
+import { pathToFileURL } from 'url'
 import { app } from 'electron'
 
 export interface AcpAdapterLaunch {
@@ -38,4 +39,15 @@ export function resolveAcpAdapterLaunch(): AcpAdapterLaunch | null {
     args: [script],
     env: { ELECTRON_RUN_AS_NODE: '1' }
   }
+}
+
+/**
+ * 应用后端用自己的 Pal 时引的那个薄壳（openpipal-acp/src/pal-client.ts 打出来的单文件）。
+ * 给的是 file:// 地址：应用那头是 `await import(地址)`，Windows 上裸路径 import 不了。没带就返回 null。
+ */
+export function resolvePalClientUrl(): string | null {
+  const script = app.isPackaged
+    ? join(process.resourcesPath, 'acp', 'openpipal-pal.mjs')
+    : join(app.getAppPath(), 'openpipal-acp', 'dist', 'pal-client.js')
+  return existsSync(script) ? pathToFileURL(script).href : null
 }

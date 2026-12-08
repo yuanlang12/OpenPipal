@@ -178,11 +178,9 @@ describe('Agent Runtime boundary', () => {
       expect(source, file).not.toContain('@earendil-works/pi-coding-agent')
       const coreSpecifiers = [...source.matchAll(/(?:from\s+|import\()\s*['"](@earendil-works\/pi-agent-core[^'"]*)['"]/g)]
         .map((match) => match[1])
+      // Only the package root: Pi 1.0 has no /node entry (execution environments are ours).
       expect(
-        coreSpecifiers.every((specifier) => (
-          specifier === '@earendil-works/pi-agent-core'
-          || specifier === '@earendil-works/pi-agent-core/node'
-        )),
+        coreSpecifiers.every((specifier) => specifier === '@earendil-works/pi-agent-core'),
         `${file}: ${coreSpecifiers.join(', ')}`
       ).toBe(true)
       expect(source, file).not.toMatch(/(?:^|['"])\.\.?(?:\/\.\.)*\/node_modules\//m)
@@ -216,7 +214,13 @@ describe('Agent Runtime boundary', () => {
     }
   })
 
-  it('keeps pi-coding-agent out of the complete pi-core source graph', () => {
+  // Pi 1.0 removed pi-agent-core's execution tools, so read / write / edit / bash
+  // (and their truncation rules) come from the coding agent — through exactly one
+  // facade, and only those five modules.
+  it('takes pi-coding-agent into the pi-core source graph only through the tool facade', () => {
+    const facade = path.resolve('src/main/coding-agent-tools.ts')
+    const facadeImports = new Set(['read', 'write', 'edit', 'bash', 'truncate']
+      .map((tool) => `../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/${tool}.js`))
     const entry = path.resolve('src/main/agent-runtime/pi-core-runtime.ts')
     const pending = [{ file: entry, chain: [entry] }]
     const seen = new Set<string>()
@@ -238,6 +242,7 @@ describe('Agent Runtime boundary', () => {
       const specifiers = [...source.matchAll(/(?:from\s+|import\()\s*['"]([^'"]+)['"]/g)]
         .map((match) => match[1])
       for (const specifier of specifiers) {
+        if (file === facade && facadeImports.has(specifier)) continue
         if (specifier.includes('@earendil-works/pi-coding-agent') || specifier.includes('/node_modules/')) {
           forbidden.push(
             `${chain.map((item) => path.relative(process.cwd(), item)).join(' -> ')} -> ${specifier}`
@@ -249,6 +254,7 @@ describe('Agent Runtime boundary', () => {
     }
 
     expect(forbidden).toEqual([])
+    expect(seen.has(facade)).toBe(true)
     expect(seen.size).toBeGreaterThan(10)
   })
 

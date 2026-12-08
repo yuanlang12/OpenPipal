@@ -200,18 +200,15 @@
     --sw-text-2xl:      calc(var(--sw-text-2xl-base) * var(--sw-ui-text-scale));
     --sw-text-3xl:      calc(var(--sw-text-3xl-base) * var(--sw-ui-text-scale));
 
-    /* 聊天阅读 token。applyTheme() 会按“紧凑/舒适/宽松”覆盖基准值；
-     * --sw-ui-zoom 继续作为用户可调的字号倍率叠加在它们之上。 */
-    --sw-chat-body-base:       15px;
-    --sw-chat-reasoning-base:  13px;
-    --sw-chat-label-base:      13px;
-    --sw-chat-meta-base:       12px;
-    --sw-chat-small-base:      11px;
-    --sw-chat-text:       calc(var(--sw-chat-body-base) * var(--sw-ui-zoom));
-    --sw-chat-reasoning:  calc(var(--sw-chat-reasoning-base) * var(--sw-ui-zoom));
-    --sw-chat-label:      calc(var(--sw-chat-label-base) * var(--sw-ui-zoom));
-    --sw-chat-meta:       calc(var(--sw-chat-meta-base) * var(--sw-ui-zoom));
-    --sw-chat-small:      calc(var(--sw-chat-small-base) * var(--sw-ui-zoom));
+    /* 聊天阅读 token：和界面共用上面那一把尺子，不另起一套字号（所有者 2026-11-14：字号种类要少，多了页面显得散）。
+     * 以前这里是 15 / 13 / 13 / 12 / 11 另一组基准，和界面的 11 / 12 / 14 / 16 乘上阅读密度后只差零点几到一个像素，
+     * 同一屏上就有七八种大小。现在正文 = base，次要文字（过程、标签、时间）= sm，最小的标注 = xs。
+     * 阅读密度（紧凑 / 舒适 / 宽松）只改 --sw-ui-text-scale 这一个倍率，四档字一起变。 */
+    --sw-chat-text:       var(--sw-text-base);
+    --sw-chat-reasoning:  var(--sw-text-sm);
+    --sw-chat-label:      var(--sw-text-sm);
+    --sw-chat-meta:       var(--sw-text-sm);
+    --sw-chat-small:      var(--sw-text-xs);
     --sw-chat-leading:    1.7;
 
     /* 消息体最大宽度 —— 两档,按说话的人分:
@@ -334,6 +331,19 @@
     --sw-pre-fg:        color-mix(in srgb, var(--sw-surface) 20%, var(--sw-ink));
 
     --sw-fg-on-accent:  var(--sw-stone-900);   /* 暗色下亮 accent + 深字 */
+
+    /* 语义状态色的暗色版。以前只有浅色那一套：四个 -bg 是写死的浅色纸底（#F4DCD2 这类），
+     * 暗色下用到就是深底上一块发白的补丁；danger 和 warning 在深底上又都偏橙、分不开。
+     * 这里前景提亮、四个色相拉开（红 / 琥珀 / 鼠尾草绿 / 石板蓝），底色改成前景色的低透明度铺底
+     * （跟着前景变量走：主题里自定义了语义色，底色自动跟上）。前景这四个值与 lib/theme.ts 的 DEFAULT_THEME.dark 同值。 */
+    --sw-success:       #9DBB7C;
+    --sw-success-bg:    color-mix(in srgb, var(--sw-success) 16%, transparent);
+    --sw-danger:        #EC7F6B;
+    --sw-danger-bg:     color-mix(in srgb, var(--sw-danger) 16%, transparent);
+    --sw-warning:       #E2B45E;
+    --sw-warning-bg:    color-mix(in srgb, var(--sw-warning) 16%, transparent);
+    --sw-info:          #8FB0CC;
+    --sw-info-bg:       color-mix(in srgb, var(--sw-info) 16%, transparent);
 
     --sw-scrollbar-thumb:        color-mix(in srgb, var(--sw-ink) 22%, transparent);
     --sw-scrollbar-thumb-hover:  color-mix(in srgb, var(--sw-ink) 40%, transparent);

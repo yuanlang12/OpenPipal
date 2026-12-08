@@ -1,10 +1,12 @@
-import { FileText, FolderOutput, Image as ImageIcon, Loader2, Palette, RefreshCw, Search } from 'lucide-react'
+import { FileText, FolderOutput, Globe, Image as ImageIcon, Loader2, Palette, RefreshCw, Search } from 'lucide-react'
+import { EmptyState, IconButton, Page } from './ui'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useAppStore } from '../stores/appStore'
 import { useChatStore } from '../stores/chatStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { useTranslation } from 'react-i18next'
 import { formatByteSize, formatRecentTimestamp } from '../i18n/formatters'
+import { openOutputFile } from '../utils/openInWorkspace'
 
 type ArtifactHistoryEntry = {
   id: string
@@ -22,7 +24,8 @@ type FileHistoryEntry = {
   size: number
   updatedAt: number
   ext: string
-  scope: 'global' | 'agent'
+  /** team = 团队共享文件夹里的成果，workspaceName 是团队名 */
+  scope: 'global' | 'agent' | 'team'
   workspaceId?: string
   workspaceName?: string
 }
@@ -33,6 +36,7 @@ type LibraryEntry =
 
 function iconForFile(entry: FileHistoryEntry) {
   if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(entry.ext)) return ImageIcon
+  if (['html', 'htm'].includes(entry.ext)) return Globe
   return FileText
 }
 
@@ -75,15 +79,15 @@ export function OutputCenterPanel() {
     return merged.filter(entry => {
       const haystack = entry.kind === 'artifact'
         ? `${entry.title} ${entry.conversationTitle}`
-        : `${entry.name} ${entry.workspaceName || ''} ${entry.scope === 'global'
-            ? t('outputCenter.scope.global')
-            : t('outputCenter.scope.agent')}`
+        : `${entry.name} ${entry.workspaceName || ''} ${t(`outputCenter.scope.${entry.scope}`)}`
       return haystack.toLowerCase().includes(keyword)
     })
   }, [artifacts, files, query, i18n.resolvedLanguage, i18n.language, t])
 
   const openEntry = async (entry: LibraryEntry): Promise<void> => {
     if (entry.kind === 'file') {
+      // 团队的成果里有网页 / 演示这类工作区看不了的：照成果卡的规矩开（看不了的交给系统默认程序），不离开这一页
+      if (entry.scope === 'team' && !/\.(md|markdown|txt|pdf|png|jpe?g|gif|webp|svg|csv|json)$/i.test(entry.path)) { openOutputFile(entry.path); return }
       useAppStore.getState().setActiveView('chat')
       useWorkspaceStore.getState().openTab({ kind: 'file', title: entry.name, filePath: entry.path })
       return
@@ -98,76 +102,73 @@ export function OutputCenterPanel() {
   }
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto bg-surface-50" data-testid="output-center">
-      <div className="max-w-4xl mx-auto px-6 py-7">
-        <div className="flex items-start gap-3 mb-6">
-          <div className="w-10 h-10 shrink-0 rounded-xl bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 flex items-center justify-center">
-            <FolderOutput className="w-5 h-5" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h1 className="text-lg font-semibold text-surface-800">{t('outputCenter.title')}</h1>
-            <p className="mt-1 text-sw-sm text-surface-500 break-words">{t('outputCenter.description')}</p>
-          </div>
-          <button
-            onClick={() => { void refresh() }}
-            className="shrink-0 p-2 rounded-md text-surface-400 hover:text-surface-700 hover:bg-surface-100 transition-colors"
-            title={t('outputCenter.refresh')}
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-
-        <div className="relative mb-4">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-surface-400" />
+    <Page
+      data-testid="output-center"
+      title={t('outputCenter.title')}
+      subtitle={t('outputCenter.description')}
+      actions={(
+        <IconButton
+          icon={<RefreshCw className={loading ? 'animate-spin' : ''} />}
+          label={t('outputCenter.refresh')}
+          onClick={() => { void refresh() }}
+        />
+      )}
+      toolbar={(
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-tertiary" />
           <input
             value={query}
             onChange={event => setQuery(event.target.value)}
             placeholder={t('outputCenter.searchPlaceholder')}
+            aria-label={t('outputCenter.searchPlaceholder')}
             data-testid="output-center-search"
-            className="w-full rounded-lg border border-surface-200 bg-surface-0 dark:bg-surface-50 pl-9 pr-3 py-2 text-sw-base text-surface-700 outline-none focus:border-brand-300 focus:ring-1 focus:ring-brand-100"
+            className="op-input pl-8"
           />
         </div>
-
-        {loading && entries.length === 0 ? (
-          <div className="py-14 flex items-center justify-center gap-2 text-sw-sm text-surface-400"><Loader2 className="w-4 h-4 animate-spin" />{t('outputCenter.loading')}</div>
-        ) : entries.length === 0 ? (
-          <div className="py-14 text-center text-sw-sm text-surface-400">{query ? t('outputCenter.empty.search') : t('outputCenter.empty.default')}</div>
-        ) : (
-          <div className="rounded-xl overflow-hidden border border-surface-200 bg-surface-0 dark:bg-surface-50 divide-y divide-surface-100">
-            {entries.map(entry => {
-              const Icon = entry.kind === 'artifact' ? Palette : iconForFile(entry)
-              const title = entry.kind === 'artifact' ? entry.title || t('outputCenter.fallback.untitled') : entry.name
-              const subtitle = entry.kind === 'artifact'
-                ? entry.conversationTitle || t('outputCenter.fallback.originalConversation')
-                : entry.scope === 'agent'
-                  ? `${entry.workspaceName || t('outputCenter.fallback.agent')} · ${formatByteSize(entry.size, locale)}`
+      )}
+    >
+      {loading && entries.length === 0 ? (
+        <div className="flex items-center justify-center gap-2 py-14 text-sw-sm text-ink-tertiary"><Loader2 className="h-4 w-4 animate-spin" />{t('outputCenter.loading')}</div>
+      ) : entries.length === 0 ? (
+        <EmptyState icon={query ? <Search /> : <FolderOutput />} title={query ? t('outputCenter.empty.search') : t('outputCenter.empty.default')} />
+      ) : (
+        <div className="op-card divide-y divide-border overflow-hidden">
+          {entries.map(entry => {
+            const Icon = entry.kind === 'artifact' ? Palette : iconForFile(entry)
+            const title = entry.kind === 'artifact' ? entry.title || t('outputCenter.fallback.untitled') : entry.name
+            const subtitle = entry.kind === 'artifact'
+              ? entry.conversationTitle || t('outputCenter.fallback.originalConversation')
+              : entry.scope === 'agent'
+                ? `${entry.workspaceName || t('outputCenter.fallback.agent')} · ${formatByteSize(entry.size, locale)}`
+                : entry.scope === 'team'
+                  ? `${t('outputCenter.scope.team')} · ${entry.workspaceName || ''} · ${formatByteSize(entry.size, locale)}`
                   : `${t('outputCenter.scope.global')} · ${formatByteSize(entry.size, locale)}`
-              return (
-                <button
-                  key={entry.kind === 'artifact' ? `artifact:${entry.id}` : `file:${entry.path}`}
-                  onClick={() => { void openEntry(entry) }}
-                  data-testid="output-center-item"
-                  className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-surface-50 dark:hover:bg-surface-50/70 transition-colors group"
-                  title={title}
-                >
-                  {entry.kind === 'artifact' && entry.thumbnail ? (
-                    <img src={entry.thumbnail} alt="" className="w-12 h-8 object-cover rounded-md bg-surface-100 shrink-0" draggable={false} />
-                  ) : (
-                    <div className="w-12 h-8 rounded-md bg-surface-100 flex items-center justify-center shrink-0">
-                      <Icon className="w-4 h-4 text-surface-400 group-hover:text-brand-500 transition-colors" />
-                    </div>
-                  )}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sw-base font-medium text-surface-700">{title}</span>
-                    <span className="block mt-0.5 text-sw-sm text-surface-400 break-words">{subtitle}</span>
-                  </span>
-                  <span className="shrink-0 text-sw-xs text-surface-400">{formatRecentTimestamp(entry.updatedAt, locale)}</span>
-                </button>
-              )
-            })}
-          </div>
-        )}
-      </div>
-    </div>
+            return (
+              <button
+                type="button"
+                key={entry.kind === 'artifact' ? `artifact:${entry.id}` : `file:${entry.path}`}
+                onClick={() => { void openEntry(entry) }}
+                data-testid="output-center-item"
+                className="group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-[var(--sw-list-hover)] focus-visible:outline-none focus-visible:[box-shadow:inset_0_0_0_2px_var(--sw-border-focus)]"
+                title={title}
+              >
+                {entry.kind === 'artifact' && entry.thumbnail ? (
+                  <img src={entry.thumbnail} alt="" className="h-8 w-12 shrink-0 rounded-md border border-border object-cover" draggable={false} />
+                ) : (
+                  <div className="flex h-8 w-12 shrink-0 items-center justify-center rounded-md bg-surface-secondary">
+                    <Icon className="h-4 w-4 text-ink-tertiary transition-colors group-hover:text-ink-secondary" />
+                  </div>
+                )}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sw-base font-medium text-ink-primary">{title}</span>
+                  <span className="mt-0.5 block truncate text-sw-sm text-ink-secondary">{subtitle}</span>
+                </span>
+                <span className="shrink-0 text-sw-xs text-ink-tertiary">{formatRecentTimestamp(entry.updatedAt, locale)}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </Page>
   )
 }

@@ -130,21 +130,11 @@ async function initializeJsonl(): Promise<void> {
     configuredJsonlRoot ? { root: configuredJsonlRoot } : undefined
   )
   try {
-    let summaries = await store.list()
-    let recovered = 0
-    for (const summary of summaries) {
-      try {
-        if (await store.recoverInterruptedOperation(summary.id)) recovered += 1
-      } catch (error) {
-        // Corrupt operation state is isolated to its conversation. Do not
-        // replay tools and do not prevent healthy sessions from starting.
-        console.error(`[Conversation] 会话 ${summary.id} 的中断状态无法自动收口:`, error)
-      }
-    }
-    if (recovered > 0) {
-      summaries = await store.list()
-      console.warn(`[Conversation] 已标记 ${recovered} 个上次未完成的会话，未自动重跑工具`)
-    }
+    // 只检查可能有未收口操作的会话（索引里记着），不再每次启动把全部历史逐条打开一遍
+    const { recovered, checked, total } = await store.recoverInterruptedOperations()
+    if (recovered > 0) console.warn(`[Conversation] 已标记 ${recovered} 个上次未完成的会话，未自动重跑工具`)
+    if (checked > 0) console.log(`[Conversation] 启动恢复：${total} 条会话里检查了 ${checked} 条`)
+    const summaries = await store.list()
     jsonlStore = store
     for (const summary of summaries) rememberJsonlSummary(summary)
     console.log(`[Conversation] Pi JSONL 会话服务就绪：${summaries.length} 个新格式会话`)
@@ -224,7 +214,12 @@ export function peekConversationMessages(conversationId: string): StoredMessage[
   return jsonlConversationCache.get(conversationId)?.messages || []
 }
 
+/** 进程里记着的对话列表（不读盘）。和 listConversations 一样不含应用自己的 Pal 的对话 */
 export function listConversationsCached(): ConversationSummary[] {
+  return allCachedSummaries().filter((summary) => !summary.config?.app)
+}
+
+function allCachedSummaries(): ConversationSummary[] {
   const byId = new Map<string, ConversationSummary>()
   for (const summary of Array.from(jsonlSummaryCache.values())) byId.set(summary.id, summary)
   // Legacy wins a duplicate id. This fail-safe makes a partially completed
@@ -233,18 +228,30 @@ export function listConversationsCached(): ConversationSummary[] {
   return Array.from(byId.values()).sort((left, right) => right.updatedAt - left.updatedAt)
 }
 
+/**
+ * 对话列表。应用自己的 Pal 的对话（config.app）归在应用名下，不在这份列表里——左栏、外部应用、同伴对话工具
+ * 拿到的都是这一份；应用要看自己的那几条走 listAllConversations 再按插件筛。
+ */
 export async function listConversations(): Promise<ConversationSummary[]> {
+  return (await listAllConversations()).filter((summary) => !summary.config?.app)
+}
+
+export async function listAllConversations(): Promise<ConversationSummary[]> {
   await ensureInitialized()
   const store = currentJsonlStore()
   if (!store) return legacySummaries()
   await Promise.all(Array.from(serviceQueues.values(), (queue) => queue.catch(() => undefined)))
+  // 只清点列表开始前就认识的会话：列目录期间新建的那条不在这份快照里，不能当成"磁盘上没了"忘掉。
+  // 忘掉之后它的每次写入都返回 false——对话存不上，「新建对话 / 切换会话」要先存旧会话，于是一起卡死
+  // （2026-11-17 装机版实撞：新建的对话从第一句起一条都没存上，之后点「新建对话」没反应）
+  const knownBeforeListing = Array.from(jsonlConversationIds)
   const summaries = await store.list()
   const liveIds = new Set(summaries.map((summary) => summary.id))
-  for (const id of Array.from(jsonlConversationIds)) {
+  for (const id of knownBeforeListing) {
     if (!liveIds.has(id)) forgetJsonlConversation(id)
   }
   for (const summary of summaries) rememberJsonlSummary(summary)
-  return listConversationsCached()
+  return allCachedSummaries()
 }
 
 async function makeConversation(
@@ -273,14 +280,14 @@ async function makeConversation(
 }
 
 /**
- * 团队话题的绑定要经过校验：团队 / 频道得存在，而且话题永远由 Lead 跑——渲染层 / 外部客户端
- * 传来的 workspaceId 一律换成频道的 Lead，不让"以 X 成员的身份开团队话题"这条路存在。
+ * 团队对话的绑定要经过校验：团队 / 频道得存在。团队对话一律以默认助手跑（所有者 2026-12-01：项目里没有成员和组长），
+ * 渲染层 / 外部客户端传来的角色、Pal 一律不落到这条对话上（agent-overrides 跑的时候也不认）。
  */
-function bindTeam(team: TeamBinding | undefined): { binding?: TeamBinding; lead?: string } {
-  if (!team) return {}
+function bindTeam(team: TeamBinding | undefined): TeamBinding | undefined {
+  if (!team) return undefined
   const scope = resolveTeamScope(team.teamId, team.channel)
-  if (!scope) throw new Error(team.channel ? `团队 ${team.teamId} 没有频道 ${team.channel}` : `团队不存在或没有成员: ${team.teamId}`)
-  return { binding: { teamId: team.teamId, ...(team.channel ? { channel: team.channel } : {}) }, lead: scope.lead }
+  if (!scope) throw new Error(team.channel ? `项目 ${team.teamId} 没有频道 ${team.channel}` : `项目不存在: ${team.teamId}`)
+  return { teamId: team.teamId, ...(team.channel ? { channel: team.channel } : {}) }
 }
 
 export async function createConversation(
@@ -292,8 +299,12 @@ export async function createConversation(
   teamArg?: TeamBinding
 ): Promise<Conversation> {
   await ensureInitialized()
-  const { binding: team, lead } = bindTeam(teamArg)
-  if (lead) workspaceId = lead
+  const team = bindTeam(teamArg)
+  if (team) {
+    role = DEFAULT_AGENT_ID
+    agentId = undefined
+    workspaceId = undefined
+  }
   const store = currentJsonlStore()
   if (configuredStorage !== 'pi-jsonl-v4' || !store) {
     return legacy.createConversation(role, title, agentId, workspaceId, team)
@@ -513,22 +524,26 @@ export async function updateConversationWorkspace(
   })
 }
 
+/** 只由主进程写的配置键：目标（/goal 与目标检查）、历史摘要缓存（压缩器）、团队主对话 / 任务标记（team-threads）、
+ *  这条对话属于哪个应用（app-principal：应用自己改不掉这个标记，也没法把别人的对话认成自己的）。渲染层手里那份配置不含它们的最新值 */
+const MAIN_OWNED_CONFIG_KEYS = ['goal', 'historyCompaction', 'teamMain', 'teamThread', 'app'] as const
+
+/**
+ * 调用方给的是整份配置（渲染层每改一个开关都把自己手里那份整份发来）。主进程自己写的键以盘上为准——
+ * 否则设了目标之后切一下模型、开关一下思考，目标和进度就被渲染层那份旧配置整份盖掉。
+ */
 export async function updateConversationConfig(
   conversationId: string,
   config: ConversationConfig
 ): Promise<boolean> {
-  await ensureInitialized()
-  if (!currentJsonlStore()) return legacy.updateConversationConfig(conversationId, config)
-  return serialize(conversationId, async () => {
-    if (legacyConversation(conversationId)) return legacy.updateConversationConfig(conversationId, config)
-    const current = await projectJsonl(conversationId)
-    if (!current) return false
-    const persisted = await currentJsonlStore()!.updateProduct(conversationId, { config })
-    if (persisted) {
-      await projectJsonl(conversationId)
-      publishConversationChange(conversationId, 'config')
+  return mutateConversationConfig(conversationId, (current) => {
+    const next = { ...config } as Record<string, unknown>
+    const stored = current as Record<string, unknown>
+    for (const key of MAIN_OWNED_CONFIG_KEYS) {
+      if (key in stored) next[key] = stored[key]
+      else delete next[key]
     }
-    return persisted
+    return next as ConversationConfig
   })
 }
 
@@ -584,9 +599,23 @@ export async function finishConversationOperation(
   })
 }
 
+/**
+ * 对话删了，它名下的云电脑也删掉（E2B 不会自己清理休眠的机器）。团队话题用的是团队那台，
+ * 不跟着话题删。后台做、不等结果：没用过云电脑时只读一下登记文件就返回，SDK 不加载。
+ */
+function releaseConversationCloudComputer(conversationId: string): void {
+  void import('./cloud-computer-manager')
+    .then(m => m.releaseCloudComputer({ kind: 'conversation', id: conversationId }))
+    .catch((error: unknown) => console.warn('[cloud-computer] 回收对话的云电脑失败:', error))
+}
+
 export async function deleteConversation(conversationId: string): Promise<boolean> {
   await ensureInitialized()
-  if (!currentJsonlStore()) return legacy.deleteConversation(conversationId)
+  if (!currentJsonlStore()) {
+    const deleted = await legacy.deleteConversation(conversationId)
+    if (deleted) releaseConversationCloudComputer(conversationId)
+    return deleted
+  }
   return serialize(conversationId, async () => {
     const legacyPresent = Boolean(legacyConversation(conversationId))
     const jsonlPresent = jsonlConversationIds.has(conversationId)
@@ -596,6 +625,7 @@ export async function deleteConversation(conversationId: string): Promise<boolea
     if (legacyPresent) deleted = await legacy.deleteConversation(conversationId) || deleted
     if (jsonlPresent) deleted = await currentJsonlStore()!.delete(conversationId) || deleted
     forgetJsonlConversation(conversationId)
+    if (deleted) releaseConversationCloudComputer(conversationId)
     return deleted
   })
 }

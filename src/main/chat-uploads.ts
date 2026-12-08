@@ -188,24 +188,68 @@ export function persistChatImages(conversationId: string, images: string[], nowM
   return rels
 }
 
+/**
+ * 外部客户端（ACP）随消息发来的二进制附件落到本会话 uploads/，返回绝对路径——形状与桌面端
+ * 拖文件进来的 fileAttachments 一致，模型据此用 read/bash 去读。
+ * 命名 `<ts>-<i>-<原文件名>`：留原名让模型认得出是什么文件，前缀防同名覆盖。
+ */
+export function persistChatFiles(
+  conversationId: string,
+  files: { name: string; data: string }[],
+  nowMs = Date.now()
+): { fileName: string; path: string; sizeBytes: number }[] {
+  if (!isSafeConversationStorageId(conversationId) || !Array.isArray(files) || files.length === 0) return []
+  const dir = resolveUploadsDir(conversationId, true)
+  if (!dir) return []
+  const saved: { fileName: string; path: string; sizeBytes: number }[] = []
+  files.forEach((file, i) => {
+    // 名字来自外部客户端：只留最后一段、去掉控制字符，过长从前面截（保住扩展名）
+    const fileName = path.basename(String(file.name || '')).split('').filter(ch => ch >= ' ').join('').slice(-120) || 'attachment'
+    const bytes = Buffer.from(file.data, 'base64')
+    const name = `${nowMs}-${i}-${fileName}`
+    if (writeSafeFile(dir, name, bytes)) saved.push({ fileName, path: path.join(dir, name), sizeBytes: bytes.length })
+  })
+  return saved
+}
+
 export const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml'
 }
 
 /**
- * 读取会话 uploads 下的单个资源（srcdoc 预览内联成 data URI 用）。
- * 只接受纯文件名（basename），杜绝路径穿越；未知扩展名/不存在返回 null。
+ * 动画配音 / 配乐（AudioSprite）认的音频格式。只收预览（Chromium）能放、ffmpeg 能读的那几种；
+ * 单独一张表，不并进 MIME_BY_EXT——那张表决定哪些引用会被内联进页面，音频不走内联。
  */
-export function readUploadAsset(conversationId: string, name: string): { base64: string; mime: string } | null {
+export const AUDIO_MIME_BY_EXT: Record<string, string> = {
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac'
+}
+
+export type UploadKind = 'image' | 'audio'
+
+/**
+ * 读取会话 uploads 下的单个文件原始字节。只接受纯文件名（basename），扩展名按 kind 查表，
+ * 目录与文件都不跟软链（见文件头）；不合规 / 不存在返回 null。
+ */
+export function readUploadBytes(conversationId: string, name: string, kind: UploadKind = 'image'): { bytes: Buffer; mime: string } | null {
   if (!isSafeConversationStorageId(conversationId)) return null
   if (!name || name !== path.basename(name) || name.startsWith('.')) return null
-  const mime = MIME_BY_EXT[path.extname(name).toLowerCase()]
+  const mime = (kind === 'audio' ? AUDIO_MIME_BY_EXT : MIME_BY_EXT)[path.extname(name).toLowerCase()]
   if (!mime) return null
   const dir = resolveUploadsDir(conversationId, false)
   if (!dir) return null
   const buf = readSafeFile(dir, name)
-  return buf ? { base64: buf.toString('base64'), mime } : null
+  return buf ? { bytes: buf, mime } : null
+}
+
+/**
+ * 读取会话 uploads 下的单个资源。图片：srcdoc 预览内联成 data URI；音频：动画预览经 iframe 桥按需取用。
+ * 只接受纯文件名（basename），杜绝路径穿越；未知扩展名/不存在返回 null。
+ */
+export function readUploadAsset(conversationId: string, name: string, kind: UploadKind = 'image'): { base64: string; mime: string } | null {
+  const hit = readUploadBytes(conversationId, name, kind)
+  return hit ? { base64: hit.bytes.toString('base64'), mime: hit.mime } : null
 }
 
 /** 会话 uploads 目录的绝对路径（消息注入提示 / 导出拷贝共用）。 */

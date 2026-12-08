@@ -10,7 +10,7 @@ import { readMarkFile, sanitizeMark, writeMarkFile } from './agent-mark-file'
  *
  * 各边都不给各自的配置 schema 加字段：内置角色不动 agent.md，自建 Agent 不动 meta.json。
  * 删掉 mark.json 就回落默认，这是"默认 opt-in、不启用时代码路径走不到"的具体形态。
- * agent / team 的路径闸与格式在 agent-mark-file（团队 store 建成员时直接写那边，不经这里、不拖角色加载器）。
+ * agent / team 的路径闸与格式在 agent-mark-file（不拖角色加载器的那一半）。
  */
 
 export type MarkScope = 'role' | 'agent' | 'team'

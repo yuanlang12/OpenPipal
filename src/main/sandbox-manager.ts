@@ -1,8 +1,11 @@
 /**
  * Sandbox Manager — OS 级沙箱隔离
  *
- * 使用 @anthropic-ai/sandbox-runtime (SRT) 在 macOS 上通过 Seatbelt (sandbox-exec)
- * 实现进程级别的文件系统和网络隔离。
+ * 使用 @anthropic-ai/sandbox-runtime (SRT，Anthropic 的开源库，不是 Pi 的) 在 macOS 上通过 Seatbelt (sandbox-exec)、
+ * 在 Linux 上通过 bubblewrap 实现进程级别的文件系统和网络隔离。Windows 上不启用（见 initSandbox）。
+ *
+ * 升级这个库之前先读 docs/claude/known-limitations.md「沙箱库」一节：它的规则语义变过（0.0.83 起带通配的拒绝
+ * 连匹配项下面整棵都盖住），我们有几处写法是照着它的语义调的；tests/unit/sandbox-behavior-contract.test.ts 是真沙箱里的行为对照表。
  *
  * 设计原则：
  * - 初始化失败时 graceful fallback 到现有三层安全模型
@@ -11,18 +14,31 @@
  */
 
 import type { SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime'
-import { SENSITIVE_DIRS, ALLOWED_DIRS, listWorkspaceRoots, registerWorkspaceRoot } from './pi-security'
+import {
+  SENSITIVE_DIRS,
+  ALLOWED_DIRS,
+  canonicalizeSecurityPath,
+  listWorkspaceRoots,
+  pathWithin,
+  registerWorkspaceRoot,
+  tenantAllowWrite,
+  tenantSandboxFilesystem,
+  type SandboxTenant
+} from './pi-security'
 import { getWorkingDir } from './config-manager'
 import {
   buildEnvTemplateReadAllowGlobs,
   buildGitDotenvExcludeBody,
   getCredentialReadDenyPaths,
+  listPluginBackendDirs,
   SENSITIVE_READ_GLOBS
 } from './credential-paths'
-import { dataPath } from './data-root'
+import { dataPath, getDataRoot } from './data-root'
+import { osSandboxAvailableOnPlatform } from './security-paths'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { randomBytes } from 'crypto'
 
 /**
  * 工具链缓存目录——不是"工作范围"，但不给写 `npm install` / `pip install` / `cargo build`
@@ -109,6 +125,14 @@ function getAllowedDomains(): string[] {
 }
 
 /**
+ * 说给 AI 听的那份名单：沙箱里的命令默认连得上哪些网站。模型服务那几个域不列——
+ * 那是 App 自己连模型用的，AI 的命令用不着，列出来只会让它以为能拿来干别的。
+ */
+export function listSandboxSites(): string[] {
+  return getAllowedDomains().filter(domain => !AI_API_DOMAINS.includes(domain))
+}
+
+/**
  * 随包自带的 ripgrep 路径；没有随包那份时返回 null。
  *
  * SRT 初始化时硬性检查 `rg` 存不存在，找不到就抛错、整段 OS 沙箱降级成应用层安全模型，
@@ -137,37 +161,101 @@ export function resolveBundledRipgrep(): string | null {
   return null
 }
 
-/** 构建沙箱运行时配置 */
-export function buildSandboxConfig(): SandboxRuntimeConfig {
+/**
+ * Linux 上的一处挂载顺序问题（在 SRT 0.0.44 上实测到的，linux-sandbox-utils.js 的 generateFilesystemArgs）：
+ * 拒读是把 /dev/null（文件）或 tmpfs（目录）挂到那条路径上；拒写是把**真的那份**只读挂回同一条路径，而且排在拒读之后。
+ * bwrap 里后挂的盖住先挂的——一条路径同时在拒读和拒写里时，真文件又露了出来（只读，但读得到）。
+ * 数据目录在可写名单里，凭据文件两张表都在，正好踩中：2026-11-16 在 E2B 的 Ubuntu 上实测，沙箱里的命令读到了
+ * 配置文件和本机令牌，而只在拒读里的 ~/.ssh 是空的。macOS 不受影响（Seatbelt 是规则不是挂载，两条都生效）。
+ *
+ * 所以只在 Linux 上处理：已经存在、又在拒读里的路径不再放进拒写——挂上去的 /dev/null、tmpfs 本来就写不到真文件；
+ * 还不存在的照留（拒读对不存在的路径不起作用，要靠拒写拦"先建一个出来"）。带通配的条目不动（库在 Linux 上对拒写的通配本来就跳过）。
+ * "在不在"每条命令现看（wrapCommandStrict 在 Linux 上每条都现拼一份）：凭据文件可能在沙箱初始化之后才生出来（本机令牌、远程口令）。
+ * 日落：沙箱库把拒写的只读挂载排到拒读前面（或改成不互相覆盖）时删掉，登记在 mechanism-registry.md。
+ * 0.0.83 已经修了：2026-11-26 在本机 Linux 容器里不去重直接跑，凭据文件和凭据目录都读不到（同一个容器里 0.0.44 读得到）。
+ * 还没在真的云端电脑上验过，这层先留着（留着无害）；验过就连同 wrapCommandStrict 里 Linux 每条现拼的那个分支一起删。
+ */
+export function denyWriteForPlatform(
+  denyWrite: string[],
+  denyRead: string[],
+  platform: NodeJS.Platform = process.platform,
+  exists: (target: string) => boolean = fs.existsSync
+): string[] {
+  if (platform !== 'linux') return denyWrite
+  const readDenied = new Set(denyRead)
+  return denyWrite.filter(target => !(readDenied.has(target) && !/[*?[]/.test(target) && exists(target)))
+}
+
+/**
+ * 构建沙箱运行时配置。
+ *
+ * 传了有身份的 tenant（Pal / 团队）就加租户墙（pi-security.ts tenantSandboxFilesystem）：
+ * denyRead / denyWrite 末尾追加别人的目录；放行写的表里把 agents/、teams/ 两棵树拿掉、只放回自己的那几块（tenantAllowWrite）。
+ * 不传或两样都空 = 与以前一字不差。凭据拒读拒写、网络都原样。
+ */
+export function buildSandboxConfig(tenant?: SandboxTenant): SandboxRuntimeConfig {
   const bundledRipgrep = resolveBundledRipgrep()
+  const walls = tenant ? tenantSandboxFilesystem(tenant) : null
+  const workspaceRoots = listWorkspaceRoots()
+  // 工作根是全进程共用的一张表，别的团队话题登记过的 shared/ 也在里面；allowRead 压过 denyRead，
+  // 不去掉的话那些目录里的 .env.example 会从租户墙上漏出来
+  // （墙上的条目要么是目录、要么是 `前缀**` 通配，按 SRT 同一种语义比）
+  const readableRoots = walls
+    ? workspaceRoots.filter(r => !walls.denyRead.some(d => d.endsWith('**')
+      ? r.startsWith(d.slice(0, -2))
+      : r === d || r.startsWith(d + path.sep)))
+    : workspaceRoots
+  const denyRead = [...SENSITIVE_DIRS, ...SENSITIVE_READ_GLOBS, ...(walls?.denyRead ?? [])]
+  // 项目任务在仓库副本里干活（keepOut = 主人仓库的根）：表里登记在主人仓库里面的根全拿掉——以前只拿掉和它一模一样的那条，
+  // App 后台 git 登记的 <仓库>/.git 就漏给了任务（2026-12-05 任务用 update-ref 挪了主人的 main，设计稿 §14）。.git 再在下面明着拒写
+  const keepOut = tenant?.keepOut ? canonicalizeSecurityPath(tenant.keepOut) : undefined
+  const ownerGit = keepOut ? path.join(keepOut, '.git') : undefined
+  const writableRoots = keepOut ? workspaceRoots.filter(root => !pathWithin(root, keepOut)) : workspaceRoots
+  const allowWrite = [...ALLOWED_DIRS, ...TOOLCHAIN_CACHE_DIRS, ...writableRoots, ...(ownerGit && tenant?.ownerGit ? [ownerGit] : [])]
   return {
     ...(bundledRipgrep ? { ripgrep: { command: bundledRipgrep } } : {}),
     filesystem: {
-      denyRead: [...SENSITIVE_DIRS, ...SENSITIVE_READ_GLOBS],
+      denyRead,
       // 把 `.env.example` 这类模板从上面那条宽 `.env*` 拒读里放回来，**只在已登记的
       // 工作目录内**。allowRead 压过 denyRead，不限范围就会连 `~/.ssh` / `~/.aws` /
       // `~/.openpipal` 的拒读一起打穿（理由与实案见 credential-paths.ts 那两个函数）。
       // **只放读不放写**：下面 denyWrite 里的 `.env*` 原样保留，而 denyWrite 压过
       // allowWrite，所以写这一半没有被这条削弱。
-      allowRead: buildEnvTemplateReadAllowGlobs(listWorkspaceRoots()),
+      allowRead: buildEnvTemplateReadAllowGlobs(readableRoots),
       // 不要写 '.'：SRT 的 normalizePathForSandbox 用 process.cwd() 解析它
       // （sandbox-utils.js:170,181），而装机版从 Finder 启动时 cwd 是 '/' ——
       // 那会展开成 (allow file-write* (subpath "/")) 整盘可写，等于沙箱白装。
       // 工作目录要放行就显式登记（registerWorkspaceRoot），拿到的是已解析的绝对路径。
-      allowWrite: [...ALLOWED_DIRS, ...TOOLCHAIN_CACHE_DIRS, ...listWorkspaceRoots()],
-      denyWrite: [
+      // 有身份的调用方：数据目录换成了它的各个子项（tenantAllowWrite），其中拒读的那几项（凭据文件、凭据目录）不能跟着列进放行——
+      // macOS 上拒绝压过放行、列不列一样；Linux 上库会把「放行写的路径」重新挂回去，盖掉拒读挂上去的空目录，凭据就露出来了
+      // （2026-11-26 Linux 容器里实测：列进去时读得到凭据目录里的令牌，去掉后读不到）
+      allowWrite: walls ? tenantAllowWrite(allowWrite, walls).filter(root => !denyRead.includes(root)) : allowWrite,
+      // 放开 .git/config（所有者 2026-11-26 知情后定的）。沙箱库有一批固定的拒写按主进程的启动目录锚定：开发时启动目录是仓库，
+      // 这批只管仓库里；装机版从访达启动，启动目录是 /，这批管到整台机器——于是装机版里 git init / clone / remote add / config
+      // 全卡在写 .git/config 上（打好的 App 里实测），开发模式和所有验收却一直是通的。不放开，装机版的 Pal 建不了仓库。
+      // 代价：.git/config 里能配 core.hooksPath / core.fsmonitor 这类「跑 git 时顺带执行」的东西，用户之后自己在终端对这个仓库
+      // 跑 git 时会在沙箱外执行；下面拒写 .git/hooks 那条因此能被改指钩子目录绕开。write / edit 工具写 .git/ 内部仍然每次都问。
+      allowGitConfig: true,
+      denyWrite: denyWriteForPlatform([
         // 同样不能用相对写法：'.env' / '.git/hooks' 会按 process.cwd() 解析，装机版
         // 打成 '/.env'、'/.git/hooks'，等于这两条从来没生效过。改成绝对 glob，与
         // SENSITIVE_READ_GLOBS 里 '/**/.[eE][nN][vV]*' 同一套写法。
         // （.env 已被 SENSITIVE_READ_GLOBS 覆盖，这里只补 git hooks——它是"改一个文件
         //   就能在下次 commit 时执行任意代码"的逃逸面。）
-        // 不能写 '/**/.git/hooks/**'：SRT 的 stripWriteGlobs 会先剥掉尾部 '/**'，
-        // 结果只 deny 了 hooks 目录这个 inode，目录里的钩子文件照样能写。
-        // '/*' 不会被剥，globToRegex 得到 ^/(.*/)?\.git/hooks/[^/]*$，正好是钩子脚本本身。
+        // 写成 '/*' 是 0.0.44 时定的：那时带通配的拒绝只按整串比，'/**/.git/hooks/**' 会被剥掉尾部 '/**'、
+        // 只拒到 hooks 目录这个 inode，里面的钩子文件照样能写。0.0.83 起带通配的拒绝连匹配项下面整棵都盖住，
+        // 两种写法都拦得住；留着 '/*'，真沙箱里验的也是这一条（sandbox-behavior-contract.test.ts）。
         '/**/.git/hooks/*',
         ...getCredentialReadDenyPaths(),
         ...SENSITIVE_READ_GLOBS,
-      ],
+        // 带后端的已装插件整个只读：那里的代码在沙箱之外被执行（理由与探针见 credential-paths.ts listPluginBackendDirs）。
+        // 是拼配置这一刻列出来的——装 / 卸插件之后要重拼一次（plugin-import.ts 里调 syncSandboxWorkspaceRoots）
+        ...listPluginBackendDirs(),
+        // 租户墙：别人的目录在拒写里再列一遍（放行里本来就没有它们，见 pi-security.ts tenantAllowWrite）
+        ...(walls?.denyWrite ?? []),
+        // 任务写不到主人仓库的 .git：拒写压过放行，所以装着这个仓库的更大的工作根、项目共享文件夹（仓库就在里面时）都盖不过去
+        ...(ownerGit && !tenant?.ownerGit ? [ownerGit] : []),
+      ], denyRead),
     },
     network: {
       allowedDomains: getAllowedDomains(),
@@ -339,10 +427,10 @@ export async function initSandbox(): Promise<boolean> {
   if (_initialized) return _enabled
 
   try {
-    const SRT = await getSRT()
-
-    // 检查平台支持
-    if (!SRT.isSupportedPlatform()) {
+    // Windows：沙箱库 0.0.83 起认这个平台了（要管理员权限装一个专用系统账号和防火墙规则，它自己标的是 alpha），我们还没接。
+    // 不在这里挡住，下面就会拿一套 POSIX 写法的规则去初始化它。Windows 照旧走「逐条确认」那套应用层策略（security-paths.ts）。
+    const SRT = osSandboxAvailableOnPlatform() ? await getSRT() : null
+    if (!SRT?.isSupportedPlatform()) {
       console.log('[Sandbox] 当前平台不支持沙箱，降级到应用层安全模型')
       _initialized = true
       _enabled = false
@@ -402,29 +490,81 @@ export async function syncSandboxWorkspaceRoots(): Promise<boolean> {
 // =====================================================================
 
 /**
- * 用沙箱包装 bash 命令。
- * 如果沙箱不可用，原样返回命令。
+ * Wrap a command for a security boundary that has already auto-approved the
+ * operation because sandboxing is active. A wrapper failure must reject
+ * instead of silently executing the raw command.
  */
-export async function wrapCommand(command: string): Promise<string> {
+export async function wrapCommandStrict(command: string, tenant?: SandboxTenant): Promise<string> {
   if (!_enabled) return command
+  const SRT = await getSRT()
+  // 有身份的调用方：这条命令单独拼一份 filesystem（多了租户墙，别人的目录此刻现列），
+  // 网络等其余配置照旧用进程级那份。Linux 上每条都现拼：拒读拒写去重看的是此刻文件在不在（denyWriteForPlatform）。
+  // 别的情况走原路，一个字节都不变。
+  if (tenant?.workspaceId || tenant?.teamId || process.platform === 'linux') {
+    return SRT.wrapWithSandbox(command, undefined, { filesystem: buildSandboxConfig(tenant).filesystem })
+  }
+  return SRT.wrapWithSandbox(command)
+}
+
+/**
+ * 同 wrapCommandStrict，另外让**这一条命令**多连得上 sites 里的网站（这条对话里用户批过的，见 local-site-access）。
+ *
+ * 沙箱的上网名单是进程级的一份，而批准是对话级的：不能把批过的网站并进那一份，否则别的对话也连得上。
+ * 沙箱库按「编号」认命令——编号经代理的用户名带过去，是把一次连接和这份名单绑在一起的唯一东西，
+ * 所以必须猜不到（16 字节随机数，库的硬要求），而且命令一结束就要 release()：留着不注销，
+ * 那个编号就一直值得别的命令去冒用。
+ * 2026-11-27 真沙箱实测（example.com）：不带编号 403；带登记过的编号 200；没登记的网站带着编号也 403；注销后同一编号 403。
+ */
+export async function wrapCommandWithSites(
+  command: string,
+  tenant: SandboxTenant | undefined,
+  sites: string[]
+): Promise<{ command: string; release(): void }> {
+  if (!_enabled || sites.length === 0) return { command: await wrapCommandStrict(command, tenant), release() {} }
+  const SRT = await getSRT()
+  const commandId = randomBytes(16).toString('base64url')
+  const release = (): void => SRT.unregisterCommandNetworkLists(commandId)
+  SRT.registerCommandNetworkLists(commandId, { allowedDomains: sites })
   try {
-    const SRT = await getSRT()
-    return await SRT.wrapWithSandbox(command)
-  } catch (err: any) {
-    console.warn('[Sandbox] 命令包装失败，回退到原始命令:', err.message)
-    return command
+    const scoped = tenant?.workspaceId || tenant?.teamId || process.platform === 'linux'
+    const wrapped = await SRT.wrapWithSandbox(
+      command,
+      undefined,
+      scoped ? { filesystem: buildSandboxConfig(tenant).filesystem } : undefined,
+      undefined,
+      { commandId }
+    )
+    return { command: wrapped, release }
+  } catch (error) {
+    release()
+    throw error
   }
 }
 
 /**
- * Wrap a command for a security boundary that has already auto-approved the
- * operation because sandboxing is active. Unlike the legacy helper above, a
- * wrapper failure must reject instead of silently executing the raw command.
+ * Pal 做的应用，它的后端在沙箱里能碰哪些文件（上网沿用进程级那份名单）：
+ * - 读：整个数据目录不给读（对话、记忆、别的应用的数据都在里面），只放回它自己的两处——代码目录和数据目录；
+ *   数据目录之外照默认（凭据目录照拒）。
+ * - 写：只有它自己的数据目录（建、改、改名、删都行）。代码目录不可写：装进来的那一份只有安装能换。
+ *   （沙箱库 0.0.44 时数据目录里删不了、改不了名：整个数据目录拒读带出来的「防挪走」压过了可写；0.0.83 起库给可写目录补了放行。）
+ * - 带通配的拒读（`.env*`、各插件的 mcp.json）压过这里的放读：它读不到自己那份 mcp.json、自己数据目录里 `.env` 开头的文件。
+ * 比 Pal 自己跑命令时那份（buildSandboxConfig）更窄：应用的后端跑的时候没人盯着，按它要用的最小范围给。
  */
-export async function wrapCommandStrict(command: string): Promise<string> {
-  if (!_enabled) return command
+export function appServerFilesystem(pluginRoot: string, pluginData: string): SandboxRuntimeConfig['filesystem'] {
+  const base = buildSandboxConfig().filesystem
+  return {
+    ...base,
+    denyRead: [...base.denyRead, getDataRoot()],
+    allowRead: [...(base.allowRead ?? []), pluginRoot, pluginData],
+    allowWrite: [pluginData]
+  }
+}
+
+/** 把应用后端的启动命令包进沙箱。沙箱没起来就抛错——宁可这个应用开不了，也不让 Pal 写的代码裸跑 */
+export async function wrapAppServerCommand(command: string, pluginRoot: string, pluginData: string): Promise<string> {
+  if (!_enabled) throw new Error('系统沙箱没有启用')
   const SRT = await getSRT()
-  return SRT.wrapWithSandbox(command)
+  return SRT.wrapWithSandbox(command, undefined, { filesystem: appServerFilesystem(pluginRoot, pluginData) })
 }
 
 // =====================================================================
@@ -434,12 +574,6 @@ export async function wrapCommandStrict(command: string): Promise<string> {
 /** 沙箱是否已启用 */
 export function isSandboxed(): boolean {
   return _enabled
-}
-
-/** 获取当前沙箱配置（调试用） */
-export async function getSandboxConfig(): Promise<SandboxRuntimeConfig | undefined> {
-  const SRT = await getSRT()
-  return SRT.getConfig()
 }
 
 /** 清理沙箱资源 */

@@ -1,5 +1,8 @@
 import type { TFunction } from 'i18next'
 import { parsePeerMessage } from '../../../shared/peer-message-contract'
+import { THREAD_BLOCKED_MARK, parseAutomationTrigger, parseThreadBrief, parseThreadReports } from '../../../shared/team-thread'
+
+const BLOCKED_LINE = new RegExp(`^\\s*${THREAD_BLOCKED_MARK}\\s*`, 'i')
 import type { ChatMessage } from '../types'
 import { parseModelStallNotice, parseStreamRetryNotice } from '../../../shared/runtime-notice'
 
@@ -20,6 +23,15 @@ export function formatMessageContentForDisplay(
   if (message.role === 'user' && message.messageKind === 'peer-message') {
     // 头尾两行是给模型看的说明；界面只留正文，来源另标
     display = parsePeerMessage(display)?.body ?? display
+  } else if (message.role === 'user' && message.messageKind === 'thread-brief') {
+    display = parseThreadBrief(display)?.body ?? display
+  } else if (message.role === 'user' && message.messageKind === 'task-trigger') {
+    // 团队主对话里自动化发来的：头一行（自动化的名字）另标，这里只留正文
+    display = parseAutomationTrigger(display)?.body ?? display
+  } else if (message.role === 'user' && message.messageKind === 'thread-report') {
+    // 末尾那句是给主对话里的 AI 看的说明；界面每条任务一段：标题 · 结果，再是汇报正文
+    const reports = parseThreadReports(display)
+    if (reports.length) display = reports.map(r => `${r.title} · ${r.outcomeLabel}\n${r.text}`).join('\n\n')
   } else if (message.role === 'user') {
     const titled = QUESTIONS_ANSWERED_TITLE.exec(display)
     if (titled) {
@@ -27,6 +39,10 @@ export function formatMessageContentForDisplay(
     } else if (display === QUESTIONS_ANSWERED || display.startsWith(`${QUESTIONS_ANSWERED}\n`)) {
       display = `${t('chat.message.questionsAnswered')}${display.slice(QUESTIONS_ANSWERED.length)}`
     }
+  }
+  // 团队任务卡在主人身上时，回复第一行是给代码认的标记（shared/team-thread.ts）：换成一句人话，不原样露出
+  if (message.role === 'assistant' && BLOCKED_LINE.test(display)) {
+    display = display.replace(BLOCKED_LINE, `**${t('teamOverview.blockedPrefix')}**`)
   }
   if (
     message.role === 'assistant' &&

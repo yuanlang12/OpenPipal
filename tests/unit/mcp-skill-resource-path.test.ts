@@ -26,6 +26,7 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
   Client: class MockMcpClient {
     connect = vi.fn(async () => undefined)
     listTools = vi.fn(async () => ({ tools: [] }))
+    getServerVersion = vi.fn(() => undefined)
     listResources = vi.fn(async () => ({ resources: sdk.resources }))
     readResource = sdk.readResource
     close = vi.fn(async () => undefined)

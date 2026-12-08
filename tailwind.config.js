@@ -1,7 +1,9 @@
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   darkMode: 'class',
-  content: ['./src/renderer/src/**/*.{js,ts,jsx,tsx}'],
+  // index.html 里有一层启动外壳，用的是和真界面同一套类名：它也要进扫描范围，
+  // 否则哪天源码里不再用某个类，外壳就悄悄少一条样式
+  content: ['./src/renderer/index.html', './src/renderer/src/**/*.{js,ts,jsx,tsx}'],
   theme: {
     extend: {
       colors: {

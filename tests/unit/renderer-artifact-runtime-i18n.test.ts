@@ -6,7 +6,7 @@ import { createRendererI18n } from '../../src/renderer/src/i18n'
 const read = (path: string): string => readFileSync(resolve(path), 'utf8')
 
 const FILES = {
-  goal: 'src/renderer/src/components/artifacts/GoalTab.tsx',
+  goal: 'src/renderer/src/components/GoalStrip.tsx',
   mcp: 'src/renderer/src/components/artifacts/McpAppPreview.tsx',
   orb: 'src/renderer/src/components/artifacts/CanvasOrb.tsx',
 } as const
@@ -28,8 +28,8 @@ describe('active artifact runtime i18n', () => {
     const english = await createRendererI18n('en')
     const chinese = await createRendererI18n('zh-CN')
 
-    expect(english.t('artifacts.goal.status.active')).toBe('In progress')
-    expect(chinese.t('artifacts.goal.status.active')).toBe('追逐中')
+    expect(english.t('chat.goal.meta.continuing', { count: 2 })).toBe('Kept going 2 times')
+    expect(chinese.t('chat.goal.meta.continuing', { count: 2 })).toBe('已接着做 2 次')
     expect(english.t('artifacts.mcpApp.capabilities.clipboard-read.label')).toBe('Read clipboard')
     expect(chinese.t('artifacts.mcpApp.capabilities.clipboard-read.label')).toBe('读剪贴板')
     expect(english.t('artifacts.mcpApp.permissionCount', { count: 2 })).toBe('2 permissions')
@@ -65,8 +65,8 @@ describe('active artifact runtime i18n', () => {
     const orb = read(FILES.orb)
 
     expect(goal).toContain('{goal.text}')
-    expect(goal).toContain("goal.lastCheck.reason || t('artifacts.goal.noReason')")
-    expect(goal).not.toMatch(/t\(\s*goal\.(?:text|lastCheck\.reason)/)
+    expect(goal).toContain('goal.lastCheck?.reason?.trim()')
+    expect(goal).not.toMatch(/t\(\s*goal\.(?:text|lastCheck\??\.reason)/)
 
     expect(mcp).toContain('injectBootstrap(payload.html, payload)')
     expect(mcp).toContain('approveMcpAppPerms(payload.serverName, payload.serverBinding, requestedKnown, payload.conversationId)')
@@ -85,9 +85,9 @@ describe('active artifact runtime i18n', () => {
     const mcp = read(FILES.mcp)
     const orb = read(FILES.orb)
 
-    expect(goal).toContain('role="progressbar"')
-    expect(goal).toContain('aria-valuenow={progressPct}')
-    expect(goal).toContain('aria-label={t(\'artifacts.goal.clearTitle\')}')
+    expect(goal).toContain('aria-expanded={open}')
+    expect(goal).toContain("label={t('chat.goal.clear')}")
+    expect(goal).toContain("open ? 'whitespace-pre-wrap break-words' : 'truncate'")
 
     expect(mcp).toContain('w-full min-w-0 max-w-md')
     expect(mcp).toContain('flex flex-col gap-2 pt-1 sm:flex-row')

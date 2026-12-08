@@ -174,8 +174,8 @@ export function AgentMarkStudio({
       >
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-surface-100">
           <div>
-            <div className="text-[14px] font-semibold text-ink-primary">{t('agentMark.title')}</div>
-            {displayName && <div className="text-[11.5px] text-surface-400">{displayName}</div>}
+            <div className="text-sw-base font-semibold text-ink-primary">{t('agentMark.title')}</div>
+            {displayName && <div className="text-sw-xs text-surface-400">{displayName}</div>}
           </div>
           <button type="button" onClick={onClose} aria-label={t('agentMark.actions.cancel')}
             className="p-1.5 rounded-md text-surface-400 hover:text-ink-primary hover:bg-surface-50">
@@ -194,18 +194,18 @@ export function AgentMarkStudio({
             <div className="grid grid-cols-3 gap-1.5 w-full">
               {PREVIEW_STATES.map((s) => (
                 <button key={s} type="button" onClick={() => setState(s)}
-                  className={`px-1.5 py-1 rounded-md text-[11px] border transition-colors ${
+                  className={`px-1.5 py-1 rounded-md text-sw-xs border transition-colors ${
                     state === s ? 'bg-ink-primary text-surface-0 border-ink-primary'
                       : 'border-surface-100 text-surface-400 hover:text-ink-primary'}`}>
                   {t(`agentMark.state.${s}`)}
                 </button>
               ))}
             </div>
-            <p className="text-[11px] leading-relaxed text-surface-400 text-center">{t('agentMark.hint')}</p>
+            <p className="text-sw-xs leading-relaxed text-surface-400 text-center">{t('agentMark.hint')}</p>
           </div>
 
           <div className="flex-1 min-w-0">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-surface-400 mb-2.5">
+            <h3 className="text-sw-xs font-semibold uppercase tracking-wider text-surface-400 mb-2.5">
               {t('agentMark.sections.shape')}
             </h3>
             {/* 轮廓格子里画的是**这个轮廓 + 眼睛**，不带配饰：选的是身体形状，就该看清形状 */}
@@ -221,7 +221,7 @@ export function AgentMarkStudio({
               ))}
             </div>
 
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-surface-400 mb-2.5">
+            <h3 className="text-sw-xs font-semibold uppercase tracking-wider text-surface-400 mb-2.5">
               {t('agentMark.sections.accessory')}
             </h3>
             <div className="grid grid-cols-6 gap-1.5 mb-6">
@@ -235,14 +235,14 @@ export function AgentMarkStudio({
               ))}
             </div>
 
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-surface-400 mb-2.5">
+            <h3 className="text-sw-xs font-semibold uppercase tracking-wider text-surface-400 mb-2.5">
               {t('agentMark.sections.color')}
             </h3>
             {/* 两行色：身体 / 配饰。配饰行没手选时跟着身体色自动搭（accent 为 null），点了才定住 */}
             <div className="flex flex-col gap-2.5" data-testid="mark-colors">
               {([['body', hue, setHue], ['accessory', accentColor, setAccent]] as const).map(([of, picked, pick]) => (
                 <div key={of} className="flex items-center gap-3">
-                  <span className="w-8 shrink-0 text-[11px] text-surface-400">{t(`agentMark.colorOf.${of}`)}</span>
+                  <span className="w-8 shrink-0 text-sw-xs text-surface-400">{t(`agentMark.colorOf.${of}`)}</span>
                   <div className="flex flex-wrap gap-2.5" data-testid={`mark-color-${of}`}>
                     {MARK_HUES.map((h) => (
                       <button key={h} type="button" onClick={() => pick(h)} title={t(`agentMark.hue.${h}`)}
@@ -254,27 +254,27 @@ export function AgentMarkStudio({
                   </div>
                 </div>
               ))}
-              <p className="text-[11px] text-surface-400">{t('agentMark.colorOf.hint')}</p>
+              <p className="text-sw-xs text-surface-400">{t('agentMark.colorOf.hint')}</p>
             </div>
           </div>
         </div>
 
         <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-surface-100">
           <button type="button" onClick={exportSvg}
-            className="px-3 py-1.5 rounded-lg text-[12.5px] border border-surface-100 text-ink-primary hover:border-surface-300">
+            className="px-3 py-1.5 rounded-lg text-sw-sm border border-surface-100 text-ink-primary hover:border-surface-300">
             {t('agentMark.actions.exportSvg')}
           </button>
           <button type="button" onClick={exportPng}
-            className="px-3 py-1.5 rounded-lg text-[12.5px] border border-surface-100 text-ink-primary hover:border-surface-300">
+            className="px-3 py-1.5 rounded-lg text-sw-sm border border-surface-100 text-ink-primary hover:border-surface-300">
             {t('agentMark.actions.exportPng')}
           </button>
           <div className="flex-1" />
           <button type="button" onClick={onClose}
-            className="px-3 py-1.5 rounded-lg text-[12.5px] text-surface-400 hover:text-ink-primary">
+            className="px-3 py-1.5 rounded-lg text-sw-sm text-surface-400 hover:text-ink-primary">
             {t('agentMark.actions.cancel')}
           </button>
           <button type="button" onClick={save} disabled={saving}
-            className="px-4 py-1.5 rounded-lg text-[12.5px] font-medium bg-ink-primary text-surface-0 disabled:opacity-60">
+            className="px-4 py-1.5 rounded-lg text-sw-sm font-medium bg-ink-primary text-surface-0 disabled:opacity-60">
             {t('agentMark.actions.save')}
           </button>
         </div>

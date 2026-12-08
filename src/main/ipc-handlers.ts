@@ -1,5 +1,7 @@
-import { ipcMain, BrowserWindow, dialog, shell, clipboard, app } from 'electron'
+import { ipcMain, BrowserWindow, dialog, shell, clipboard, app, Notification } from 'electron'
 import { setPeerRuntime, setPeerTurnWindowGetter } from './conversation-peer'
+import { ensureTeamMain, listTeamThreads, noteOwnerTurn, noteThreadPermissionChanged, recheckTeamRepos, resolveThread, setThreadNotifier, setThreadPermissionProbe, stopTeamWork, stopThread, taskFoldersOf } from './team-threads'
+import { isPlainRepo } from './team-repo'
 import { writeFileSync, readFileSync, copyFileSync, mkdirSync, statSync } from 'fs'
 import type { FSWatcher } from 'fs'
 import os, { homedir } from 'os'
@@ -21,7 +23,7 @@ import type { AcpPendingPermission } from '../shared/acp-status-contract'
 import { buildAcpStatus } from './acp-status'
 import { clearConversationGoal, readConversationGoal, setConversationGoal } from './conversation-goal'
 import { notifyAcpStatusChanged, setAcpStatusListener } from './acp-session-registry'
-import { readTodayUsageByModel } from './usage-log'
+import { readTodayUsageByModel, readUsageByConversation } from './usage-log'
 import { saveConversationAttachment, loadConversationAttachment, type AttachmentKind } from './attachment-store'
 import type { ConversationGoal } from './goal-checker'
 import {
@@ -30,11 +32,13 @@ import {
   getAvailableModels, listModelPresets, saveModelPreset, deleteModelPreset, switchToPreset,
   listModelProviders, updateModelProvider, getModelProviderFull,
   getModelPresetFull, updateModelPreset,
-  getOnboardingCompleted, setOnboardingCompleted,
-  getExportDir, setExportDir, getEffectiveModelConfigForDisplay,
-  getEffectiveSearchConfigForDisplay, saveSearchConfig, clearSearchConfig, type SearchConfig
+  getOnboardingCompleted, setOnboardingCompleted, isWhatsNewDue, markWhatsNewSeen,
+  getExportDir, setExportDir, getEffectiveModelConfigForDisplay, builtinModelNames,
+  getEffectiveSearchConfigForDisplay, saveSearchConfig, clearSearchConfig, type SearchConfig,
+  getCloudComputerConfigForDisplay, saveCloudComputerConfig, clearCloudComputerConfig, type CloudComputerConfig
 } from './config-manager'
 import { testSearchConnection } from './web-search'
+import { testCloudComputerConnection } from './cloud-computer'
 import {
   setRealtimeWindowRef, getRealtimeConfig, sendRealtimeEvent,
   testRealtimeConnection, previewVoice, stopVoicePreview
@@ -55,9 +59,13 @@ import { setRuleNoticeSink, setRuleWriter } from './hooks/rule-writer'
 import type { MemoryNotice } from '../shared/memory-notice-contract'
 import { installPlugin, uninstallPlugin, togglePlugin, type PluginInstallSource } from './plugin-import'
 import { getMcpServerStatus, addMcpServer, removeMcpServer, testMcpConnection, authorizeMcpServer, revokeMcpServerAuth, isMcpServerBindingVisible } from './mcp-manager'
-import { callMcpToolFromApp } from './mcp-app-tool-call'
+import { callMcpToolFromApp, isOpenableAppLink, listMcpAppsForUi, listMcpToolsFromApp, openMcpAppEntry, prepareMcpAppEntry, readMcpResourceFromApp } from './mcp-app-tool-call'
+import { recordMcpAppOpen, setMcpAppPinned } from './mcp-app-pins'
+import { inspectAppPackagesFor, installBuiltApp } from './built-apps'
+import { setMcpAppModelContext } from './mcp-app-context'
 import { getMcpAppPermissions, approveMcpAppPermissions, sanitizeCapabilities } from './mcp-app-permissions'
-import { getAvailableClis, addUserCliTool, removeUserCliTool, refreshClis, isAvailable } from './cli-registry'
+import { appOwnerOfConversation } from './app-principal'
+import { loadClisAsync, addUserCliTool, removeUserCliTool, refreshClis, isAvailable } from './cli-registry'
 import { parseFile } from './file-parser'
 import { completeInArtifact } from './simple-completion'
 import {
@@ -68,7 +76,8 @@ import {
   setPermissionRequestSettlementHandler,
   assessWorkspaceRoot,
   replaceGlobalWorkspaceRoot,
-  invalidateWorkspaceRootCache
+  invalidateWorkspaceRootCache,
+  detectCredentialPathReference
 } from './pi-security'
 import { syncSandboxWorkspaceRoots } from './sandbox-manager'
 import { invalidateProjectContextSnapshots, loadProjectContext } from './agent-runtime/project-context'
@@ -84,14 +93,15 @@ import {
   listTasks, getTask, createTask, updateTask, deleteTask
 } from './task-store'
 import { selectEvolverTaskCandidates } from './evolver-task-migration'
-import { scheduleTask, unscheduleTask, rescheduleTask, executeTask } from './scheduler'
-import { executeExtraction } from './memory-extractor'
+import { scheduleTask, unscheduleTask, rescheduleTask, executeTask, removeTeamTasks } from './scheduler'
+import { executeExtraction, drainPendingExtraction } from './memory-extractor'
 import { executeAgentDreaming } from './agent-dreamer'
 import { executeAutoDream, forceAutoDream } from './memory-dreamer'
 import { isAutoMemoryEnabled, setAutoMemoryEnabled } from './config-manager'
 import { readMark, writeMark, type MarkScope } from './agent-mark-store'
-import { createTeam, deleteTeam, foundTeam, getTeamDetail, listTeams, onTeamChanged, readTeamFile, resolveTeamScope, writeTeamMd } from './team-store'
+import { addToTeamLibrary, createTeam, deleteTeam, foundTeam, getTeamDetail, listTeamDeliverables, listTeamLibrary, listTeamOutputs, listTeams, onTeamChanged, readTeamFile, removeFromTeamLibrary, removeTeamMemoryEntry, resolveTeamPath, resolveTeamScope, saveTeamMemoryEntry, setTeamStatus, setTeamWorkingDir, teamHaltReason, writeTeamMd, type LibraryAddResult } from './team-store'
 import { DEFAULT_AGENT_ID } from '../shared/agent-identity'
+import { setTeamRouteTrash } from './http-team-routes'
 import { getRoleConfig, getRoleAssetsRoot, listRoleAssets, listRoleSystemFolders, listRoleSystemTree, listDesignSystems, getDesignSystemManifest, readRoleManifest, getDsReview, saveDsReview, DsReview } from './role-manager'
 import { getDesignSystemResourceCapability, readDesignSystemJsonResource, readDesignSystemResource } from './design-system-resource'
 import { scanMemoryFiles, readMemoryFile, deleteMemoryFile, getGlobalMemoryDir, getMemoryRoot, listArchivedMemories, restoreArchivedMemory, isWithinMemoryRoot } from './memory-store'
@@ -159,14 +169,19 @@ const pendingGitGrant = new Map<string, {
   workingDir: string
 }>()
 
-// 工作区文件面板 fs.watch 推送——取代 FilesSection/FilesPanel 原来的定时轮询。
-// key = dirKey（'outputs:<workspaceId>' / 'tree:<workspaceId>'，workspaceId 空串=全局），模块级幂等管理。
+// 工作区文件 fs.watch 推送——取代原来的定时轮询。
+// key = dirKey（'outputs:<workspaceId>'，workspaceId 空串=全局；'dir:<绝对路径>' = 侧边面板「文件」页看的工作目录），模块级幂等管理。
 interface WorkspaceWatchEntry { watchers: FSWatcher[]; timer: ReturnType<typeof setTimeout> | null }
+/**
+ * 侧边面板「文件」页列过的工作目录（规范化后的真实路径）。里面的文件可以在面板里预览——
+ * 能当工作目录的目录 AI 本来就能读，这里只是让人也能看。凭证文件和点开头的隐藏文件照样不给。
+ */
+const filePreviewRoots = new Set<string>()
 const workspaceWatchers = new Map<string, WorkspaceWatchEntry>()
 
 /**
- * 从 dirKey 解析出实际要 watch 的绝对目录，与 workspace:list-outputs / workspace:get-agent-tree
- * 的目录计算逻辑保持一致（workspaceId 为空串 = 全局）。dirKey 格式非法/未知 kind 时返回 null。
+ * 从 dirKey 解析出实际要 watch 的绝对目录，与 workspace:list-outputs / workspace:get-dir-tree
+ * 的目录计算逻辑保持一致（workspaceId 为空串 = 全局）。dirKey 格式非法/未知 kind 时返回 []。
  */
 function resolveWatchDirs(dirKey: string): string[] {
   const path = require('path') as typeof import('path')
@@ -178,12 +193,10 @@ function resolveWatchDirs(dirKey: string): string[] {
   if (kind === 'outputs') {
     return [workspaceId ? getAgentOutputsDir(workspaceId) : dataPath('outputs')]
   }
-  if (kind === 'tree') {
-    // get-agent-tree 会把 workspace/assets 作为顶层虚拟节点合并进树——watch 覆盖范围须与渲染内容一致
-    const assets = dataPath('workspace', 'assets')
-    return workspaceId
-      ? [dataPath('agents', workspaceId), assets]
-      : [dataPath('memory'), assets]
+  if (kind === 'dir') {
+    // 和 get-dir-tree 同一道门：太宽 / 系统 / 含凭证的目录不看
+    const verdict = assessWorkspaceRoot(workspaceId)
+    return verdict.ok && verdict.resolved ? [verdict.resolved] : []
   }
   return []
 }
@@ -208,6 +221,28 @@ function shouldSkipMemoryExtraction(
   return false
 }
 
+/**
+ * 主人不在眼前时发一条系统通知，点了就打开那条对话（窗口正开着且在最前时不发）。
+ * 两种时刻用它：AI 停下来等主人点头（权限确认）；一轮跑了有一阵子、做完了。
+ * 这个 App 常年待在别的应用后面——让人不用守着窗口，是「什么时候需要你」这件事的另一半。
+ * 团队对话不走这里：它们有自己的一套通知（任务卡住 / 等同意 / 主对话处理完汇报），再发一遍就是两条。
+ */
+type OwnerNotice = { conversationId: string; title: string; body: string }
+let ownerNotifier: ((notice: OwnerNotice) => void) | null = null
+/** 一轮跑满这么久才值得在做完时提醒：几秒钟的问答人还在看着，提醒就是打扰 */
+const DONE_NOTICE_MIN_MS = 20_000
+
+function notifyOwnerOf(conversationId: string | undefined, compose: (conversationTitle: string) => { title: string; body: string }): void {
+  if (!conversationId || !ownerNotifier) return
+  try {
+    const conversation = peekConversation(conversationId)
+    if (!conversation || conversation.teamId) return
+    ownerNotifier({ conversationId, ...compose(conversation.title) })
+  } catch (error) {
+    console.warn('[Notify] 系统通知发送失败:', (error as Error)?.message)
+  }
+}
+
 export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void {
   if (registered) return
   registered = true
@@ -216,10 +251,45 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // transport ownership metadata lives here. Observe every terminal path
   // (response, abort, timeout, send failure) so abandoned UI metadata cannot
   // accumulate or be mistaken for a later execution of the same conversation.
-  setPermissionRequestSettlementHandler(({ requestId }) => {
+  // 团队任务停在权限卡上时归到「等你处理」：任务那一层来问"这条对话有没有等着点头的操作"
+  setThreadPermissionProbe((conversationId) => {
+    for (const entry of Array.from(pendingPermissionTools.values())) if (entry.conversationId === conversationId) return entry.tool
+    return undefined
+  })
+  // 团队要主人出面（任务卡住 / 出错 / 等同意，主对话处理完汇报）：主窗口不在眼前时发一条系统通知，点了就打开那条对话。
+  // App 里不设开关：要不要提示、怎么提示由 macOS 的通知设置管。通知对象留着引用，被回收了点击就不响了
+  const shownNotices = new Set<Notification>()
+  ownerNotifier = ({ conversationId, title, body }) => {
+    if (!Notification.isSupported()) return
+    const win = getWindow()
+    if (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) return
+    const notice = new Notification({ title, body })
+    shownNotices.add(notice)
+    notice.on('close', () => shownNotices.delete(notice))
+    notice.on('click', () => {
+      shownNotices.delete(notice)
+      const target = getWindow()
+      if (!target || target.isDestroyed()) return
+      if (target.isMinimized()) target.restore()
+      target.show()
+      target.focus()
+      target.webContents.send('conv:open', conversationId)
+    })
+    notice.show()
+  }
+  setThreadNotifier(ownerNotifier)
+  setPermissionRequestSettlementHandler(({ requestId, cause }) => {
+    const settledConversation = pendingPermissionTools.get(requestId)?.conversationId
     pendingPermissionTools.delete(requestId)
+    noteThreadPermissionChanged(settledConversation)
     pendingBrowserGrant.delete(requestId)
     pendingGitGrant.delete(requestId)
+    // 没等到人点就结束的（停止 / 超时 / 发不出去）：告诉窗口把输入框上方那张「等你确认」的卡撤掉。
+    // 人点了的那条路窗口自己知道，不用再推。
+    if (cause !== 'response') {
+      const win = getWindow()
+      if (win && !win.isDestroyed()) win.webContents.send('permission:inline-settled', { requestId, cause })
+    }
     // 这里是唯一一条"权限请求结束了"的汇合点（应答 / 中止 / 超时 / 发送失败都经过）。
     // 通知放在别处就必然漏：此前只有应答那条路推了，中止和超时不推，设置页那块
     // 琥珀色"等你确认 (N)"于是一直挂着，直到用户重新进一次设置页才消失。
@@ -245,7 +315,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     if (win && !win.isDestroyed()) win.webContents.send('memory:updated', conversationId ?? null, notice)
   }
 
-  // 团队目录一动（组长改名 / 写章程 / 建成员 / 团队记忆落盘）→ 渲染层当场刷新左栏与团队面板，不等话题跑完
+  // 团队目录一动（改名 / 写章程 / 团队记忆落盘）→ 渲染层当场刷新左栏与团队面板，不等话题跑完
   onTeamChanged((teamId) => {
     const win = getWindow()
     if (win && !win.isDestroyed()) win.webContents.send('team:changed', teamId)
@@ -258,7 +328,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     updateLocalePreference(preference))
 
   // 用量信息卡"今日用量"分区：卡片展开时拉一次，聚合只在读侧做（见 usage-log.ts）
-  ipcMain.handle('usage:get-today', () => readTodayUsageByModel())
+  // 流水里记的是模型真名：出主进程之前把内置服务商的模型并成「内置模型」（红线，名单见 config-manager builtinModelNames）
+  ipcMain.handle('usage:get-today', () => readTodayUsageByModel(builtinModelNames()))
+  ipcMain.handle('usage:get-by-conversation', (_event, ids: unknown) =>
+    readUsageByConversation(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string').slice(0, 500) : [], builtinModelNames()))
 
   // Renderer transcript persistence barrier protocol. Readiness keeps older
   // renderers and lightweight Electron mocks compatible; acknowledgements are
@@ -331,9 +404,14 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   })
 
   // ── 冷启动引导(OnboardingOverlay) ──────────────────────────────
-  ipcMain.handle('onboarding:status', () => ({ completed: getOnboardingCompleted() }))
+  ipcMain.handle('onboarding:status', () => ({ completed: getOnboardingCompleted(), whatsNew: isWhatsNewDue() }))
   ipcMain.handle('onboarding:complete', () => {
     setOnboardingCompleted(true)
+    return { ok: true }
+  })
+  // 「这次更新了什么」只摆一次：关掉时记下看过的是哪一批
+  ipcMain.handle('onboarding:whats-new-seen', () => {
+    markWhatsNewSeen()
     return { ok: true }
   })
   // 打开 macOS 系统设置的"屏幕录制"权限面板,引导用户授权
@@ -403,6 +481,12 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     }
 
     const cid = conversationId
+    // 团队停着（暂停 / 归档）：不收新消息。界面上输入框已经换成了「继续」的提示，这里是兜底
+    const halt = teamHaltReason(peekConversation(cid)?.teamId)
+    if (halt) {
+      mainWindow.webContents.send('chat:stream-end', cid, halt)
+      return
+    }
     // 只顶掉**本会话**的旧流（同会话 regenerate/连发才 supersede）——不再 abort 别的会话，跨会话顶流 bug 根除
     runs.get(cid)?.abort.abort()
     const abort = new AbortController()
@@ -416,6 +500,9 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     let execution: ConversationExecutionLease | undefined
     let executionRoleName: string | undefined
     let terminalFailure = false
+    const turnStartedAt = Date.now()
+    /** 这一轮的收尾回复（最后一次工具调用之后的文字）：主人直接在团队任务里说话时，拿它更新任务的结果 */
+    let finalReply = ''
     let durableRunId: string | null = null
 
     try {
@@ -444,6 +531,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
         if (execution.signal.aborted || mainWindow.isDestroyed()) break
         switch (event.type) {
           case 'text':
+            finalReply += event.content
             mainWindow.webContents.send('chat:stream-chunk', cid, event.content)
             break
           case 'text_flush':
@@ -459,9 +547,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
             mainWindow.webContents.send('chat:stream-retry', cid, event.attempt, event.maxRetries)
             break
           case 'tool_progress':
-            mainWindow.webContents.send('chat:tool-progress', cid, event.name, event.chars, event.path)
+            mainWindow.webContents.send('chat:tool-progress', cid, event.name, event.chars, event.path, event.actor, event.childTool)
             break
           case 'tool_start':
+            finalReply = '' // 只留最后一次工具调用之后的文字：那才是这一轮的收尾回复
             mainWindow.webContents.send('chat:tool-start', cid, event.name, event.toolCallId)
             break
           case 'tool_end':
@@ -469,7 +558,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
               'chat:tool-end', cid,
               event.name, event.screenshot, event.searchResults,
               event.mcpResult, event.mcpArgs, event.visualizer, event.toolCallId,
-              event.modelToolArgs
+              event.modelToolArgs, event.isError, event.diff
             )
             break
           case 'artifact':
@@ -537,6 +626,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
             // 规则文件刚写入、加载器给出的结论 → 对话流里一行「已定下规则 / 规则没生效」
             mainWindow.webContents.send('chat:hook-notice', cid, event.notice)
             break
+          case 'review_notice':
+            // 自动审核拦下了一步 → 对话流里一枚胶囊，说清拦了什么、为什么
+            mainWindow.webContents.send('chat:review-notice', cid, { toolName: event.toolName, reason: event.reason })
+            break
         }
       }
     } catch (err: any) {
@@ -559,6 +652,13 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
               mainWindow.webContents.send('chat:stream-end', cid, streamError)
             } catch (error) {
               console.error('[chat:send] failed to deliver terminal stream event:', error)
+            }
+            // 跑了有一阵子的一轮做完了（或没做完）：窗口不在眼前就提醒一声。主人自己点停的不提醒
+            if (!abort.signal.aborted && Date.now() - turnStartedAt >= DONE_NOTICE_MIN_MS) {
+              notifyOwnerOf(cid, (conversation) => ({
+                title: conversation,
+                body: tMain(terminalFailure ? 'shell.notify.failedBody' : 'shell.notify.doneBody')
+              }))
             }
           }
           if (conversationId) {
@@ -618,6 +718,9 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     // 只有本会话槽仍是本 handler（未被后来的 chat:send 顶掉）才清槽——被顶掉的旧 handler 不动新槽
     if (runs.get(cid)?.abort === abort) runs.delete(cid)
 
+    // 主人直接在团队任务里说完一轮：更新任务的结果、记一笔进主对话（不是任务就什么都不做；见 team-threads）
+    if (!streamError) void noteOwnerTurn(cid, finalReply).catch((err) => console.warn('[TeamThread] 记录任务这一轮失败:', err?.message))
+
     // 自动记忆提取（fire-and-forget，不阻塞 UI）——会话角色关闭记忆（design）则跳过
     if (isAutoMemoryEnabled() && messages.length >= 2 && !shouldSkipMemoryExtraction(conversationId, executionRoleName)) {
       executeExtraction(messages, conversationId || null, executionRoleName!, (saved) => {
@@ -625,15 +728,17 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
       }).catch((err) => {
         console.warn('[Memory] 自动提取失败:', err.message)
       })
-
-      // Auto Dream：检查是否该执行定期整理（门控条件在 dreamer 内部判断）
-      executeAutoDream((result) => {
-        if (result.actionsApplied > 0) emitMemoryNotice(conversationId, { type: 'dreamed', actionsApplied: result.actionsApplied, summary: result.summary })
-      }).catch(() => {})
+        // Auto Dream：检查是否该执行定期整理（门控条件在 dreamer 内部判断）。
+        // 排在提取之后：两边都对同一个记忆目录做"读→改→写"，同时跑会互相盖掉对方的改动
+        .then(() => drainPendingExtraction())
+        .then(() => executeAutoDream((result) => {
+          if (result.actionsApplied > 0) emitMemoryNotice(conversationId, { type: 'dreamed', actionsApplied: result.actionsApplied, summary: result.summary })
+        }))
+        .catch(() => {})
     }
 
     // Agent Workspace dreaming（fire-and-forget）。团队话题：同一台引擎，记忆落团队目录、胶囊写明是团队记忆
-    // （scope 在跑完后现解——组长这一轮可能刚改了名、建了成员）
+    // （scope 在跑完后现解——这一轮可能刚改了名、写了章程）
     const teamConv = peekConversation(cid)
     const teamScope = teamConv?.teamId ? resolveTeamScope(teamConv.teamId, teamConv.channel) : null
     const teamName = teamScope?.name
@@ -718,7 +823,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   })
   ipcMain.handle('memory:force-dream', async () => {
     return new Promise<{ actionsApplied: number; summary: string }>((resolve) => {
-      forceAutoDream((result) => resolve(result)).catch(() => resolve({ actionsApplied: 0, summary: '整理失败' }))
+      drainPendingExtraction().then(() => forceAutoDream((result) => resolve(result))).catch(() => resolve({ actionsApplied: 0, summary: '整理失败' }))
     })
   })
   ipcMain.handle('memory:get-config', () => {
@@ -779,6 +884,43 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     return { ok: await updateConversationConfig(id, config) }
   })
 
+  // ---- 云电脑开关（输入框底部）：开关状态本身走 conv:update-config 存在会话 config 上 ----
+  // 这里只管机器：现查状态、打开开关时提前开机、关掉时让对话自己那台马上休眠。SDK 只在用到时才加载
+  const cloudOwnerOf = async (id: string) => {
+    const { cloudComputerOwner } = await import('./cloud-computer-manager')
+    return cloudComputerOwner(id, peekConversation(id)?.teamId)
+  }
+  const cloudFailure = (error: unknown) => ({ ok: false as const, message: error instanceof Error ? error.message : String(error) })
+  ipcMain.handle('conv:cloud-computer-status', async (_event, id: string) => {
+    try {
+      const { cloudComputerState } = await import('./cloud-computer-manager')
+      return { ok: true as const, state: await cloudComputerState(await cloudOwnerOf(id)) }
+    } catch (error) {
+      return cloudFailure(error)
+    }
+  })
+  ipcMain.handle('conv:cloud-computer-open', async (_event, id: string) => {
+    try {
+      const { openCloudComputer } = await import('./cloud-computer-manager')
+      await openCloudComputer(await cloudOwnerOf(id))
+      return { ok: true as const, state: 'running' as const }
+    } catch (error) {
+      return cloudFailure(error)
+    }
+  })
+  ipcMain.handle('conv:cloud-computer-sleep', async (_event, id: string) => {
+    try {
+      const owner = await cloudOwnerOf(id)
+      // 团队那台别的话题可能正在用，交给闲置计时
+      if (owner.kind === 'team') return { ok: true as const, slept: false }
+      const { sleepCloudComputer } = await import('./cloud-computer-manager')
+      await sleepCloudComputer(owner)
+      return { ok: true as const, slept: true }
+    } catch (error) {
+      return cloudFailure(error)
+    }
+  })
+
   // ---- 模型配置 IPC ----
   // 红线出口统一走展示口径：key 恒掩码，内置凭证时 model/baseUrl 一并遮蔽
   ipcMain.handle('config:get-model', () => getEffectiveModelConfigForDisplay())
@@ -814,9 +956,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   ipcMain.handle('chat:persist-images', (_event, conversationId: string, images: string[]) =>
     persistChatImages(conversationId, images))
 
-  // 会话 uploads 资源读取（srcdoc 预览把相对引用内联成 data URI 用；basename 级路径守卫在模块内）
-  ipcMain.handle('artifact:read-upload', (_event, conversationId: string, name: string) =>
-    readUploadAsset(conversationId, name))
+  // 会话 uploads 资源读取（srcdoc 预览把相对引用内联成 data URI 用；动画声音经 iframe 桥按需取，kind='audio'；
+  // basename 级路径守卫在模块内）
+  ipcMain.handle('artifact:read-upload', (_event, conversationId: string, name: string, kind?: string) =>
+    readUploadAsset(conversationId, name, kind === 'audio' ? 'audio' : 'image'))
 
   // 产物 sidecar（*.state.json）读写——image-slot 拖图持久化等官方组件契约;守卫在模块内
   ipcMain.handle('artifact:write-sidecar', (_event, conversationId: string, name: string, content: string) =>
@@ -862,6 +1005,14 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // 连通测试可带一个还没保存的临时 key；返回只有成败与 errorKey，绝不回显 key
   ipcMain.handle('config:test-search', (_event, apiKey?: string) => testSearchConnection(apiKey))
 
+  // ---- 云电脑配置 IPC（同搜索服务的出口约定：key 恒掩码，明文不出主进程）----
+  ipcMain.handle('config:get-cloud-computer', () => getCloudComputerConfigForDisplay())
+  // patch 语义：空 apiKey = 保留原 key，不带 idleMinutes = 保留原档位
+  ipcMain.handle('config:save-cloud-computer', (_event, config: Partial<CloudComputerConfig> & { provider: 'e2b' }) => { saveCloudComputerConfig(config); return { ok: true } })
+  ipcMain.handle('config:clear-cloud-computer', () => { clearCloudComputerConfig(); return { ok: true } })
+  // 测试会真开一台云电脑再删掉；返回耗时或 errorKey，绝不回显 key
+  ipcMain.handle('config:test-cloud-computer', (_event, apiKey?: string) => testCloudComputerConnection(apiKey))
+
   // ---- 导出对话 Markdown ----
   ipcMain.handle('dialog:save-markdown', async (_event, defaultName: string) => {
     const win = getWindow()
@@ -897,11 +1048,18 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
       p.join(HOME, 'Downloads'),
       '/tmp',
       os.tmpdir()
-    ]
+      // 根也要解析真实路径：macOS 上 /tmp 是 /private/tmp 的软链，不解析的话临时文件反而被拒
+    ].map(d => { try { return fs.realpathSync(d) } catch { return p.resolve(d) } })
     const resolved = p.resolve(filePath)
     let real: string
     try { real = fs.realpathSync(resolved) } catch { real = resolved }
-    if (!ALLOWED.some(d => real.startsWith(d))) {
+    // 带分隔符比：裸 startsWith 会把 ~/Documents-secret 当成 ~/Documents 下面
+    const within = (d: string): boolean => real === d || real.startsWith(d + p.sep)
+    // 「文件」页列过的工作目录：只认里面非隐藏、非凭证的文件
+    const inListedDir = Array.from(filePreviewRoots).some(within)
+      && !p.relative(Array.from(filePreviewRoots).find(within)!, real).split(p.sep).some(seg => seg.startsWith('.'))
+      && detectCredentialPathReference(JSON.stringify(real)) === null
+    if (!ALLOWED.some(within) && !inListedDir) {
       return { ok: false, ...mainError('shell.workspace.filePreview.errors.outsideWorkspace', { path: filePath }) }
     }
     if (!fs.existsSync(real)) {
@@ -1045,17 +1203,99 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   ipcMain.handle('mcp-app:sanitize-caps', (_event, perms: string[]) => sanitizeCapabilities(perms))
   // iframe 反向 tools/call 代理 — 同 server 绑定 + 风险分类 + 独立用户确认。
   // safe 轮询仍直接执行；needs_confirmation 必须由当前对话的权限卡批准。
+  // callId 是界面这一次调用的号：server 报的进度按它送回那个界面（应用靠进度一段段出字、长活靠它不超时），
+  // 界面取消时按它把调用掐掉
+  const appCalls = new Map<string, AbortController>()
   ipcMain.handle('mcp:call-from-app', async (
-    _event,
+    event,
     serverName: string,
     serverBinding: string,
     toolName: string,
     args: Record<string, unknown>,
-    conversationId?: string
-  ) => callMcpToolFromApp({ serverName, serverBinding, toolName, args, conversationId }))
+    conversationId?: string,
+    userConfirmed?: boolean,
+    callId?: string
+  ) => {
+    const request = { serverName, serverBinding, toolName, args, conversationId, userConfirmed: userConfirmed === true }
+    if (typeof callId !== 'string' || !callId || callId.length > 64) return callMcpToolFromApp(request)
+    const controller = new AbortController()
+    appCalls.set(callId, controller)
+    try {
+      return await callMcpToolFromApp(request, {
+        signal: controller.signal,
+        onProgress: progress => { if (!event.sender.isDestroyed()) event.sender.send('mcp-app:call-progress', callId, progress) }
+      })
+    } finally {
+      if (appCalls.get(callId) === controller) appCalls.delete(callId)
+    }
+  })
+  ipcMain.on('mcp-app:cancel-call', (_event, callId: string) => { appCalls.get(callId)?.abort() })
+  // 「应用」:带界面的工具列表 + 钉住 / 计次。整页打开分两步:先取壳(即时),再不经 AI 用空参数调入口工具
+  ipcMain.handle('mcp-app:list-apps', () => listMcpAppsForUi())
+  ipcMain.handle('mcp-app:set-pinned', (_event, id: string, pinned: boolean) => {
+    setMcpAppPinned(id, pinned === true)
+    return { ok: true }
+  })
+  ipcMain.handle('mcp-app:prepare', (_event, id: string) => prepareMcpAppEntry(id))
+  ipcMain.handle('mcp-app:open', (_event, id: string, serverBinding: string, userConfirmed?: boolean) =>
+    openMcpAppEntry(id, serverBinding, userConfirmed === true))
+  ipcMain.handle('mcp-app:visited', (_event, id: string) => { recordMcpAppOpen(id) })
+  // Pal 做的应用：成果卡问「这一轮写下的文件里有没有应用」、用户点「安装 / 更新」
+  ipcMain.handle('mcp-app:inspect-built', (_event, paths: string[], scan?: { root: string; since: number; until: number }) => inspectAppPackagesFor(paths, scan))
+  ipcMain.handle('mcp-app:install-built', (_event, dir: string) => installBuiltApp(dir))
+  // 以下几条都是 MCP Apps 规范里界面能向宿主提的请求;同一套"只认产生界面的那台 server"的绑定
+  ipcMain.handle('mcp:read-resource-from-app', (
+    _event, serverName: string, serverBinding: string, uri: string, conversationId?: string
+  ) => readMcpResourceFromApp({ serverName, serverBinding, uri, conversationId }))
+  ipcMain.handle('mcp:list-tools-from-app', (
+    _event, serverName: string, serverBinding: string, conversationId?: string
+  ) => listMcpToolsFromApp({ serverName, serverBinding, conversationId }))
+  ipcMain.handle('mcp-app:open-link', async (_event, url: string) => {
+    if (!isOpenableAppLink(url)) return { isError: true }
+    try { await shell.openExternal(url); return {} } catch { return { isError: true } }
+  })
+  ipcMain.handle('mcp-app:update-model-context', (
+    _event, serverName: string, serverBinding: string, toolName: string, conversationId: string,
+    content?: unknown, structuredContent?: unknown
+  ) => {
+    if (typeof conversationId !== 'string' || !conversationId || typeof toolName !== 'string'
+      || !isMcpServerBindingVisible(serverBinding, serverName, conversationId)) return { isError: true }
+    setMcpAppModelContext(conversationId, `${serverBinding}:${toolName}`, `${serverName} · ${toolName}`, content, structuredContent)
+    return {}
+  })
+  // ui/download-file:规范要求宿主先确认——另存为对话框本身就是确认,取消即不下载
+  ipcMain.handle('mcp-app:download-file', async (
+    event, serverName: string, serverBinding: string, contents: any[], conversationId?: string
+  ) => {
+    if (!Array.isArray(contents) || contents.length === 0 || contents.length > 8) return { isError: true }
+    const win = BrowserWindow.fromWebContents(event.sender) || undefined
+    for (const item of contents) {
+      let uri = ''
+      let data: Buffer | null = null
+      if (item?.type === 'resource' && item.resource && typeof item.resource.uri === 'string') {
+        uri = item.resource.uri
+        if (typeof item.resource.text === 'string') data = Buffer.from(item.resource.text, 'utf8')
+        else if (typeof item.resource.blob === 'string') data = Buffer.from(item.resource.blob, 'base64')
+      } else if (item?.type === 'resource_link' && typeof item.uri === 'string') {
+        uri = item.uri
+        const read = await readMcpResourceFromApp({ serverName, serverBinding, uri, conversationId })
+        const first = read.ok ? read.contents?.[0] : undefined
+        if (typeof first?.text === 'string') data = Buffer.from(first.text, 'utf8')
+        else if (typeof first?.blob === 'string') data = Buffer.from(first.blob, 'base64')
+      }
+      if (!data) return { isError: true }
+      const suggested = (typeof item?.name === 'string' && item.name) || uri.split(/[\\/]/).pop() || 'download'
+      const options = { defaultPath: join(app.getPath('downloads'), suggested.replace(/[\\/:*?"<>|]/g, '_').slice(0, 120)) }
+      const choice = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+      if (choice.canceled || !choice.filePath) return { isError: true }
+      writeFileSync(choice.filePath, data)
+    }
+    return {}
+  })
 
   // ---- CLI 工具管理 IPC ----
-  ipcMain.handle('cli:list', () => getAvailableClis())
+  // 走异步探测：同步那条会把主线程（窗口的界面线程）冻住两秒左右
+  ipcMain.handle('cli:list', () => loadClisAsync())
   // 非法命令名不抛到渲染层（调用方未接 catch，抛出会卡住保存态）——返回 ok:false 即可
   ipcMain.handle('cli:add', (_event, tool: any) => {
     try {
@@ -1112,10 +1352,131 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     return detail ? { ...detail, tasks: listTasks({ teamId: id }) } : null
   })
   ipcMain.handle('workspace:found-team', () => foundTeam())
-  ipcMain.handle('workspace:create-team', (_event, data: { name: string; members: string[]; lead?: string; tier?: 'readonly' | 'auto' | 'full'; charter?: string }) => createTeam(data))
+  ipcMain.handle('workspace:create-team', (_event, data: { name: string; tier?: 'readonly' | 'auto' | 'full'; charter?: string }) => createTeam(data))
   ipcMain.handle('workspace:write-team-md', (_event, id: string, content: string) => { writeTeamMd(id, String(content ?? '')); return { ok: true } })
-  ipcMain.handle('workspace:delete-team', (_event, id: string) => ({ ok: deleteTeam(id) }))
+  // 删团队：绑在它上面的自动化一起删（不然到点还会触发、每次报"团队不存在"）
+  ipcMain.handle('workspace:delete-team', async (_event, id: string) => {
+    const ok = await deleteTeam(id, path => shell.trashItem(path))
+    if (ok) removeTeamTasks(id)
+    return { ok }
+  })
   ipcMain.handle('workspace:read-team-file', (_event, id: string, relPath: string) => readTeamFile(id, String(relPath ?? '')))
+  // outsideTasks：主对话的成果卡——只列不在任何任务文件夹里的（任务文件夹由主进程按会话记录取，界面不用知道）
+  ipcMain.handle('workspace:team-outputs', (_event, id: string, sinceMs?: number, untilMs?: number, paths?: unknown, within?: unknown, outsideTasks?: unknown) =>
+    listTeamOutputs(id, Number(sinceMs) || 0, Number(untilMs) || Infinity, Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : [], typeof within === 'string' ? within : undefined,
+      outsideTasks === true ? taskFoldersOf(id) : undefined))
+  // HTTP 那一头的团队路由（http-team-routes.ts）要删东西时也进系统废纸篓
+  setTeamRouteTrash(path => shell.trashItem(path))
+  // 资料库里主人自己放的那一半（teams/<id>/library/）。不带 paths = 让主人在系统的选择框里挑（pick 定挑文件还是文件夹：
+  // Windows 的选择框两样不能同时挑）；带 paths = 拖进来的。重名时用系统对话框问：替换 / 两份都留 / 跳过
+  ipcMain.handle('workspace:team-library', (_event, id: string) => listTeamLibrary(String(id)))
+  ipcMain.handle('workspace:team-library-add', async (_event, id: string, options?: { paths?: unknown; pick?: unknown }): Promise<LibraryAddResult> => {
+    const win = getWindow()
+    let sources = Array.isArray(options?.paths) ? options.paths.filter((path): path is string => typeof path === 'string' && !!path) : []
+    if (sources.length === 0) {
+      if (!win) return { added: [], skipped: [], failed: [] }
+      const picked = await dialog.showOpenDialog(win, {
+        properties: [options?.pick === 'folders' ? 'openDirectory' : 'openFile', 'multiSelections'],
+        title: tMain('shell.nativeDialogs.addToTeamLibrary'),
+        buttonLabel: tMain('shell.nativeDialogs.addToTeamLibraryButton')
+      })
+      if (picked.canceled) return { added: [], skipped: [], failed: [] }
+      sources = picked.filePaths
+    }
+    return addToTeamLibrary(String(id), sources, {
+      onConflict: async name => {
+        const box = {
+          type: 'question' as const,
+          message: tMain('shell.nativeDialogs.libraryConflict.message', { name }),
+          detail: tMain('shell.nativeDialogs.libraryConflict.detail'),
+          buttons: [tMain('shell.nativeDialogs.libraryConflict.replace'), tMain('shell.nativeDialogs.libraryConflict.keepBoth'), tMain('shell.nativeDialogs.libraryConflict.skip')],
+          defaultId: 0,
+          cancelId: 2
+        }
+        const { response } = win ? await dialog.showMessageBox(win, box) : await dialog.showMessageBox(box)
+        return (['replace', 'keep', 'skip'] as const)[response] ?? 'skip'
+      },
+      trash: path => shell.trashItem(path)
+    })
+  })
+  ipcMain.handle('workspace:team-library-remove', async (_event, id: string, name: string) =>
+    ({ ok: await removeFromTeamLibrary(String(id), String(name ?? ''), path => shell.trashItem(path)) }))
+  // 团队记忆在设置页里改 / 删（只认已有的条目；删的进系统废纸篓）
+  ipcMain.handle('workspace:team-memory-save', (_event, id: string, name: string, content: string) =>
+    ({ ok: saveTeamMemoryEntry(String(id), String(name ?? ''), String(content ?? '')) }))
+  ipcMain.handle('workspace:team-memory-remove', async (_event, id: string, name: string) =>
+    ({ ok: await removeTeamMemoryEntry(String(id), String(name ?? ''), path => shell.trashItem(path)) }))
+  // 团队搬上云 / 搬回本机（cloud-team-host.ts）：要几分钟，invoke 一直等着；拿地址和口令；删机器
+  const cloudProgress = (id: string) => (step: string): void => {
+    console.log(`[cloud-host] ${id}: ${step}`)
+    const win = getWindow()
+    if (win && !win.isDestroyed()) win.webContents.send('team:cloud-progress', id, step)
+  }
+  ipcMain.handle('workspace:team-move-to-cloud', async (_event, id: string, options?: { modelPresetId?: string }) => {
+    const { moveTeamToCloud } = await import('./cloud-team-host')
+    try {
+      const modelPresetId = typeof options?.modelPresetId === 'string' && options.modelPresetId ? options.modelPresetId : undefined
+      return { ok: true as const, ...(await moveTeamToCloud(String(id), { modelPresetId, onStep: cloudProgress(String(id)) })) }
+    } catch (error) {
+      return { ok: false as const, error: (error as Error).message }
+    }
+  })
+  ipcMain.handle('workspace:team-move-back', async (_event, id: string) => {
+    const { moveTeamBack } = await import('./cloud-team-host')
+    try {
+      return { ok: true as const, ...(await moveTeamBack(String(id), path => shell.trashItem(path))) }
+    } catch (error) {
+      return { ok: false as const, error: (error as Error).message }
+    }
+  })
+  ipcMain.handle('workspace:team-cloud-host-info', async (_event, id: string) => (await import('./cloud-team-host')).getCloudHost(String(id)))
+  ipcMain.handle('workspace:team-cloud-host-stop', async (_event, id: string) => {
+    try {
+      return { ok: await (await import('./cloud-hosts-store')).stopTeamCloudHost(String(id)) }
+    } catch (error) {
+      return { ok: false, error: (error as Error).message }
+    }
+  })
+  // 团队新形态（shared/team-thread.ts）：主对话 / 任务列表 / 标完成。任务状态一变走 team:changed，界面整份重拉
+  ipcMain.handle('workspace:team-main', (_event, id: string, channel?: string) => ensureTeamMain(String(id), typeof channel === 'string' && channel ? channel : undefined))
+  ipcMain.handle('workspace:team-threads', (_event, id: string, channel?: string) => {
+    // 主人可能在自己那边合过分支、改过代码：引用变了的代码任务后台重新试合并，查完记录一改界面自己刷新
+    void recheckTeamRepos(String(id)).catch((err: unknown) => console.warn('[TeamThread] 重新试合并失败:', err))
+    return listTeamThreads(String(id), typeof channel === 'string' && channel ? channel : undefined)
+  })
+  // 项目的代码仓库：pick 弹系统的文件夹选择框，先过工作目录的安全判定、再要求是 git 仓库的根；clear 不用了
+  ipcMain.handle('workspace:team-repo', async (_event, id: string, action: 'pick' | 'clear') => {
+    const teamId = String(id)
+    try {
+      if (action === 'clear') { setTeamWorkingDir(teamId, null); return { ok: true as const } }
+      const win = getWindow()
+      if (!win) return { ok: false as const, error: '窗口还没准备好' }
+      const picked = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: tMain('shell.nativeDialogs.pickTeamRepo'), buttonLabel: tMain('shell.nativeDialogs.pickTeamRepoButton') })
+      if (picked.canceled || !picked.filePaths[0]) return { ok: true as const, canceled: true }
+      const verdict = assessWorkspaceRoot(picked.filePaths[0])
+      if (!verdict.ok) return { ok: false as const, error: verdict.reason ?? '这个文件夹不能当工作目录' }
+      const dir = verdict.resolved ?? picked.filePaths[0]
+      if (!isPlainRepo(dir)) return { ok: false as const, error: `这个文件夹不是 git 仓库的根：${dir}` }
+      setTeamWorkingDir(teamId, dir)
+      return { ok: true as const }
+    } catch (err) {
+      return { ok: false as const, error: (err as Error).message }
+    }
+  })
+  ipcMain.handle('workspace:team-thread-resolve', async (_event, threadId: string, resolved?: boolean) => ({ ok: await resolveThread(String(threadId), resolved !== false) }))
+  ipcMain.handle('workspace:team-thread-stop', (_event, threadId: string) => ({ ok: stopThread(String(threadId)) }))
+  // 暂停 / 归档 / 恢复整个团队（status 给 null 就是恢复）。停下来的那一刻把正在跑的一并停掉；恢复只改声明，不替主人重新开跑
+  ipcMain.handle('workspace:set-team-status', (_event, id: string, status?: unknown) => {
+    const next = status === 'paused' || status === 'archived' ? status : null
+    setTeamStatus(String(id), next)
+    return { ok: true, stopped: next ? stopTeamWork(String(id)) : 0 }
+  })
+  // 用系统默认程序打开团队目录里的东西（网页进浏览器、文件夹进访达）；路径只认团队目录内的
+  ipcMain.handle('workspace:open-team-file', async (_event, id: string, relPath: string) => {
+    const target = resolveTeamPath(id, String(relPath ?? ''))
+    if (!target) return { ok: false }
+    return { ok: !(await shell.openPath(target)) }
+  })
 
   /**
    * 列产物目录（per-agent 或全局）。
@@ -1156,31 +1517,26 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // 仅供用户主动进入的“作品”使用：枚举全局 + 各 Agent outputs，不能拿来填充会话摘要。
   ipcMain.handle('workspace:list-output-history', () => {
     try {
-      return listOutputHistory()
+      return [...listOutputHistory(), ...listTeamDeliverables()].sort((a, b) => b.updatedAt - a.updatedAt)
     } catch (err: any) {
       console.error('[workspace:list-output-history] 读取失败:', err?.message)
       return []
     }
   })
   /**
-   * 列 Agent/全局文件目录 —— 返回完整目录树（多层结构）。
-   *
-   * - workspaceId 有值（Agent 会话）：root = ~/.openpipal/agents/{id}/
-   *   （含 agent.md / me.md / memory/ / outputs/ / skills/ / tools/ / workspace/）
-   * - workspaceId 空（全局会话）：root = ~/.openpipal/memory/
-   *   刻意不暴露全局 agents 目录或 outputs 下的系统级产物 —— 全局 Agent 的系统提示词等敏感信息不外泄给用户。
-   *
-   * 为防止深层目录和非法链接导致无限递归，maxDepth 默认 4，且跳过符号链接。
+   * 侧边面板「文件」页：列这条对话的工作目录（渲染层按会话算出来传进来，和输入框上方的目录条同一个）。
+   * 先过 assessWorkspaceRoot——太宽（家目录 / 根目录）、系统目录、含凭证的目录一律不列，返回 { error: code }。
+   * 为防止深层目录和非法链接导致无限递归，maxDepth 4、最多 1000 个节点，跳过符号链接和点开头的隐藏项。
    * 每个节点 kind='file'|'folder'；folder 的 children 递归展开，file 含 size/mtime/ext。
    */
-  ipcMain.handle('workspace:get-agent-tree', (_event, workspaceId?: string) => {
+  ipcMain.handle('workspace:get-dir-tree', (_event, dir: string) => {
     const fs = require('fs') as typeof import('fs')
     const path = require('path') as typeof import('path')
-    const os = require('os') as typeof import('os')
-    const root = workspaceId
-      ? dataPath('agents', workspaceId)
-      : dataPath('memory')
-    if (!fs.existsSync(root)) return null
+    const verdict = assessWorkspaceRoot(dir)
+    if (!verdict.ok || !verdict.resolved) return { error: verdict.code ?? 'empty' }
+    const root = verdict.resolved
+    filePreviewRoots.add(root)
+    const HEAVY_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'target', 'vendor', '__pycache__', 'venv', 'Pods', 'DerivedData'])
 
     const MAX_DEPTH = 4
     const MAX_NODES = 1000
@@ -1205,6 +1561,11 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
         for (const e of entries) {
           if (e.name.startsWith('.')) continue
           if (e.isSymbolicLink()) continue
+          // 依赖和构建产物目录：列出来但不往里走（一个前端仓库的 node_modules 就能吃光节点上限）
+          if (e.isDirectory() && HEAVY_DIRS.has(e.name)) {
+            items.push({ name: e.name, path: path.join(dir, e.name), kind: 'folder', children: [] })
+            continue
+          }
           if (++nodeCount > MAX_NODES) {
             items.push({ name: '…（已截断）', path: path.join(dir, '__truncated__'), kind: 'file', truncated: true })
             break
@@ -1238,51 +1599,12 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
         })
         return items
       } catch (err: any) {
-        console.error('[workspace:get-agent-tree] walk 失败:', dir, err.message)
+        console.error('[workspace:get-dir-tree] walk 失败:', dir, err.message)
         return []
       }
     }
 
-    try {
-      const baseChildren = walk(root, 0)
-
-      // 注入 workspace/assets/ 作为顶部虚拟节点——仅当资源库有真实用户内容时才显示
-      // 判定"有内容"：递归扫到至少一个非 README 文件；README.md 视为脚手架噪音
-      const assetsRoot = dataPath('workspace', 'assets')
-      const extraChildren: TreeNode[] = []
-      if (fs.existsSync(assetsRoot)) {
-        const hasUserContent = (dir: string, depth = 0): boolean => {
-          if (depth > 3) return false
-          try {
-            for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-              if (e.name.startsWith('.')) continue
-              if (e.isFile() && e.name.toLowerCase() !== 'readme.md') return true
-              if (e.isDirectory() && hasUserContent(path.join(dir, e.name), depth + 1)) return true
-            }
-          } catch { /* ignore */ }
-          return false
-        }
-        if (hasUserContent(assetsRoot)) {
-          extraChildren.push({
-            name: '📚 Assets（资源库）',
-            path: assetsRoot,
-            kind: 'folder',
-            children: walk(assetsRoot, 0)
-          })
-        }
-      }
-
-      const tree: TreeNode = {
-        name: path.basename(root),
-        path: root,
-        kind: 'folder',
-        children: [...extraChildren, ...baseChildren]
-      }
-      return tree
-    } catch (err: any) {
-      console.error('[workspace:get-agent-tree] 读取失败:', err.message)
-      return null
-    }
+    return { tree: { name: path.basename(root), path: root, kind: 'folder', children: walk(root, 0) } }
   })
 
   /**
@@ -1409,6 +1731,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     const task = getTask(id)
     if (!task) return { ok: false, error: '任务不存在' }
     if (!task.enabled) return { ok: false, error: '任务已禁用，请先启用' }
+    const halt = teamHaltReason(task.teamId)
+    if (halt) return { ok: false, error: halt }
     executeTask(id).catch(err => console.error(`[Task] 立即触发失败: ${task.name}`, err))
     return { ok: true }
   })
@@ -1545,10 +1869,12 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   ipcMain.handle('assets:delete', async (_event, assetPath: string) => {
     // 两个合法根：各角色的资产库（历史入库件）+ workspace/uploads（preflow 来源新落点）
     const roots = [getRoleAssetsRoot(), dataPath('workspace', 'uploads')]
-    if (!roots.some(r => assetPath.startsWith(r + '/') || assetPath.startsWith(r))) {
+    // 先 resolve 再比：字面前缀挡不住 <root>/../../x
+    const target = path.resolve(String(assetPath))
+    if (!roots.some(r => target.startsWith(path.resolve(r) + path.sep))) {
       throw new Error('拒绝删除资产目录外的文件')
     }
-    require('fs').unlinkSync(assetPath)
+    require('fs').unlinkSync(target)
     return { ok: true }
   })
 
@@ -1802,9 +2128,11 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     setInterpretTargetLanguage(target)
     return { ok: true }
   })
-  // 同传逐字稿归档(P5 最小):落 ~/.openpipal/outputs/{date}_同传.md
+  // 同传逐字稿归档(P5 最小):落 ~/.openpipal/outputs/{date}_同传_{时分秒}.md
   ipcMain.handle('voice:archive-transcript', (_event, title: string, content: string) => {
-    const path = saveOutput(title || '同传', content)
+    // 标题是固定文案，不带时刻的话同一天第二场同传会把第一场的逐字稿整份盖掉
+    const time = new Date().toTimeString().slice(0, 8).replace(/:/g, '')
+    const path = saveOutput(`${title || '同传'}_${time}`, content)
     return { ok: true, path }
   })
   ipcMain.handle('voice:test-connection', (_event, config: VoiceConfig) =>
@@ -1816,8 +2144,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   )
   ipcMain.on('voice:preview-stop', () => stopVoicePreview())
   // 语音音频留存(回听):存裸 PCM16→WAV / 读回 base64
-  ipcMain.handle('voice:save-audio', (_event, conversationId: string, itemId: string, role: string, base64Pcm: string) =>
-    saveVoiceAudio(conversationId, itemId, role, base64Pcm)
+  ipcMain.handle('voice:save-audio', (_event, conversationId: string, itemId: string, role: string, base64Pcm: string, sampleRate?: number) =>
+    saveVoiceAudio(conversationId, itemId, role, base64Pcm, sampleRate)
   )
   ipcMain.handle('voice:read-audio', (_event, path: string) => readVoiceAudio(path))
   // 语音会话结束 → 触发记忆提取(与文字模式每轮 stream-end 提取对齐;语音批在挂断时做)。
@@ -1987,6 +2315,15 @@ export function sendInlinePermissionRequest(getWindow: () => BrowserWindow | nul
     requestedAt: Date.now()
   })
   notifyAcpStatusChanged()
+  noteThreadPermissionChanged(request.conversationId, { id: request.requestId, tool: request.tool })
+  // AI 停下来等主人点头：窗口不在眼前就发一条系统通知，不让它在后台干等。
+  // 只管从桌面窗口发起的那一轮：浏览器插件、外部应用（ACP）、定时任务各有自己的去处，人不在这个窗口前是常态
+  if (execution?.owner.entrypoint === 'desktop') {
+    notifyOwnerOf(request.conversationId, (conversation) => ({
+      title: tMain('shell.notify.needsYouTitle'),
+      body: tMain('shell.notify.needsYouBody', { conversation, reason: String(request.reason || '') })
+    }))
+  }
   // 浏览器写命令:记下目标 host,"本次会话允许"时按站点(而非按工具)授权
   if (isBrowserWriteTool(request.tool)) {
     pendingBrowserGrant.set(request.requestId, {
@@ -2045,6 +2382,21 @@ export function sendInlinePermissionRequest(getWindow: () => BrowserWindow | nul
       conversationId: request.conversationId ? String(request.conversationId) : undefined,
       executionId: execution?.executionId
     }
+  }
+  // 应用自己的 Pal 要用户点头：不写进应用那条流（那等于让应用自己批准自己的 Pal），由这个 App 在应用页上问。
+  // 回答走平常那条 permission:inline-response，会话和执行号照旧要对得上
+  const appPlugin = appOwnerOfConversation(request.conversationId)
+  if (appPlugin) {
+    const appWindow = getWindow()
+    if (!appWindow || appWindow.isDestroyed()) {
+      pendingPermissionTools.delete(request.requestId)
+      pendingBrowserGrant.delete(request.requestId)
+      pendingGitGrant.delete(request.requestId)
+      resolvePermissionRequest(request.requestId, false)
+      return
+    }
+    appWindow.webContents.send('mcp-app:pal-permission', { ...safePayload, plugin: appPlugin })
+    return
   }
   // 浏览器(SSE)优先:命中正在流式的会话则只写浏览器流,避免桌面窗口冒出一个无关会话的气泡。
   // 桌面 /chat 走 IPC、不登记活动流,故 desktop 请求这里返回 false → 回退到 webContents.send。

@@ -1,21 +1,29 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Puzzle, Wrench, Zap, Plus, Trash2, Loader2, CheckCircle, XCircle, Server, Terminal, FolderOpen, GitBranch, AlertTriangle, ShieldCheck } from 'lucide-react'
-import { SkillsHub } from './SkillsHub'
+import { Plus, Trash2, Loader2, CheckCircle, XCircle, FolderOpen, GitBranch, AlertTriangle, ShieldCheck, Search } from 'lucide-react'
+import { SkillsHub, Switch, ConfirmDelete, LIST_CARD, LIST_ROW } from './SkillsHub'
+import { Button, EmptyState, IconButton, Page } from './ui'
 import { resolveCliToolDisplay } from '../i18n/cliToolDisplay'
 import { toDisplayError, type DisplayError } from '../utils/mainError'
 import { useHookStore } from '../stores/hookStore'
 import { useAppStore, type ToolsHubTab } from '../stores/appStore'
 import { LOCAL_RULES_PLUGIN } from '../../../shared/hook-contract'
+import { HubItemsList, HubRow } from './tools-hub/HubItemsList'
+import { AppsList } from './tools-hub/AppsList'
+import { ItemIcon } from './icon-mark/ItemIcon'
+import { BUILTIN_CLI_ICONS } from '../../../shared/icon-mark-builtins'
+import { useAppsStore } from '../stores/appsStore'
 import type { HookEntry } from '../types'
 
 // 概念口径:「插件」=Agent Plugins 标准包(技能+工具的集合);「工具」=MCP 服务器+CLI;「技能」=SKILL.md;
 // 「规则」=对话里定下、代码强制执行的 hook(全局的存在 local-rules 插件里,某个 Agent 的存在它自己目录里)
-const TABS: { key: ToolsHubTab; labelKey: string; icon: React.ReactNode }[] = [
-  { key: 'plugins', labelKey: 'toolsHub.tabs.plugins', icon: <Puzzle className="w-4 h-4" /> },
-  { key: 'skills', labelKey: 'toolsHub.tabs.skills', icon: <Zap className="w-4 h-4" /> },
-  { key: 'tools', labelKey: 'toolsHub.tabs.tools', icon: <Wrench className="w-4 h-4" /> },
-  { key: 'rules', labelKey: 'toolsHub.tabs.rules', icon: <ShieldCheck className="w-4 h-4" /> },
+// 按"对你有什么用"分：插件包不是一类，是"一次装进来的一包东西"，在「全部」里占一行
+const TABS: { key: ToolsHubTab; labelKey: string }[] = [
+  { key: 'all', labelKey: 'toolsHub.tabs.all' },
+  { key: 'apps', labelKey: 'toolsHub.tabs.apps' },
+  { key: 'skills', labelKey: 'toolsHub.tabs.skills' },
+  { key: 'tools', labelKey: 'toolsHub.tabs.tools' },
+  { key: 'rules', labelKey: 'toolsHub.tabs.rules' },
 ]
 
 export function ToolsHub() {
@@ -23,40 +31,56 @@ export function ToolsHub() {
   // 标签状态住在 appStore：对话胶囊的「查看」要能直达「规则」
   const activeTab = useAppStore(s => s.toolsHubTab)
   const setActiveTab = useAppStore(s => s.setToolsHubTab)
+  // 「全部」的搜索和安装按钮摆在页头右边（和标题同一行），所以这两个状态住在这里
+  const [query, setQuery] = useState('')
+  const [installOpen, setInstallOpen] = useState(false)
 
   return (
-    <div className="flex flex-col h-full">
-      <div className="shrink-0 pt-6 px-4 sm:px-8 pb-0">
-        <h1 className="text-xl font-bold text-surface-700">{t('toolsHub.title')}</h1>
-        <p className="text-[13px] text-surface-400 mt-0.5">
-          {t('toolsHub.subtitle')}
-        </p>
-        <div role="tablist" aria-label={t('toolsHub.tabListLabel')} className="flex gap-0 mt-4 border-b border-surface-100 overflow-x-auto">
+    <Page
+      title={t('toolsHub.title')}
+      subtitle={t('toolsHub.subtitle')}
+      actions={activeTab === 'all' && (
+        <>
+          <div className="relative w-60">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-tertiary" />
+            <input
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder={t('toolsHub.all.searchPlaceholder')}
+              aria-label={t('toolsHub.all.searchPlaceholder')}
+              data-testid="hub-search"
+              className="op-input pl-8"
+            />
+          </div>
+          <Button icon={<Plus />} onClick={() => setInstallOpen(open => !open)} aria-expanded={installOpen} data-testid="hub-install-toggle">
+            {t('toolsHub.plugins.installTitle')}
+          </Button>
+        </>
+      )}
+      toolbar={(
+        // 一排胶囊，当前那个垫一块浅底；第一个和标题左边对齐。五个在 400 宽下也放得下，放不下时横向滚
+        <div role="tablist" aria-label={t('toolsHub.tabListLabel')} className="flex gap-1 overflow-x-auto op-no-scrollbar">
           {TABS.map(tab => (
             <button
+              type="button"
               role="tab"
               aria-selected={activeTab === tab.key}
               key={tab.key}
               onClick={() => setActiveTab(tab.key)}
-              className={`flex items-center gap-2 px-4 py-2.5 text-[13px] font-medium border-b-2 -mb-px transition-colors ${
-                activeTab === tab.key
-                  ? 'border-brand-500 text-brand-600 dark:text-brand-400'
-                  : 'border-transparent text-surface-400 hover:text-surface-600'
-              }`}
+              className="h-8 shrink-0 rounded-full px-3 text-sw-base font-medium text-ink-tertiary transition-colors hover:text-ink-primary focus-visible:outline-none focus-visible:[box-shadow:var(--op-focus-ring)] aria-selected:bg-[var(--bg-muted)] aria-selected:text-ink-primary"
             >
-              {tab.icon}
               {t(tab.labelKey)}
             </button>
           ))}
         </div>
-      </div>
-      <div className="flex-1 overflow-y-auto">
-        {activeTab === 'plugins' && <PluginsTab />}
-        {activeTab === 'tools' && <McpToolsTab />}
-        {activeTab === 'skills' && <div className="px-4 sm:px-8 py-4"><SkillsHub /></div>}
-        {activeTab === 'rules' && <RulesTab />}
-      </div>
-    </div>
+      )}
+    >
+      {activeTab === 'all' && <PluginsTab query={query} installOpen={installOpen} />}
+      {activeTab === 'apps' && <AppsList />}
+      {activeTab === 'tools' && <McpToolsTab />}
+      {activeTab === 'skills' && <SkillsHub />}
+      {activeTab === 'rules' && <RulesTab />}
+    </Page>
   )
 }
 
@@ -80,6 +104,8 @@ interface McpServerStatus {
   oauthState?: 'authorized' | 'needs-auth'
   /** 由 Agent Plugins 插件提供时为插件名 */
   pluginName?: string
+  /** server 自己声明的图标（内嵌图片） */
+  icon?: string
 }
 
 interface CliToolInfo {
@@ -225,53 +251,40 @@ function McpToolsTab() {
   const canSave = !!formName.trim() && hasRequiredInput && !isSaving
 
   return (
-    <div className="px-4 sm:px-8 py-6 space-y-6">
+    <div className="space-y-6">
       {/* MCP 服务器区块 */}
-      <div>
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <Server className="w-4 h-4 text-surface-400" />
-            <span className="text-[13px] font-semibold text-surface-600">{t('toolsHub.mcp.title')}</span>
-          </div>
+      <section>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h2 className="op-section-label">{t('toolsHub.mcp.title')}</h2>
           {!showForm && (
-            <button
-              onClick={() => setShowForm(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" /> {t('common.actions.add')}
-            </button>
+            <Button size="sm" icon={<Plus />} onClick={() => setShowForm(true)}>
+              {t('common.actions.add')}
+            </Button>
           )}
         </div>
 
         {/* 服务器列表 */}
         {isLoading ? (
-          <div className="flex items-center gap-2 py-4 text-surface-300">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span className="text-[12px]">{t('common.status.loading')}</span>
-          </div>
+          <LoadingLine label={t('common.status.loading')} />
         ) : servers.length === 0 && !showForm ? (
-          <div className="py-6 text-center border border-dashed border-surface-200 rounded-lg">
-            <p className="text-[12px] text-surface-400">{t('toolsHub.mcp.empty')}</p>
-            <p className="text-[11px] text-surface-300 mt-0.5">{t('toolsHub.mcp.emptyHint')}</p>
+          <div className="op-card">
+            <EmptyState title={t('toolsHub.mcp.empty')} hint={t('toolsHub.mcp.emptyHint')} />
           </div>
-        ) : (
-          <div className="space-y-1">
+        ) : servers.length > 0 ? (
+          <div className={LIST_CARD}>
             {servers.map(s => (
-              <div key={s.name} className="flex flex-wrap items-center gap-3 px-3 py-2.5 rounded-lg bg-surface-50 dark:bg-surface-50/50 border border-surface-100">
-                {/* 状态点 */}
-                <span className={`w-2 h-2 rounded-full shrink-0 ${
-                  s.connected ? 'bg-green-400' :
-                  s.oauthState === 'needs-auth' ? 'bg-amber-400' : 'bg-red-400'
-                }`} />
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[13px] font-medium text-surface-700 truncate" title={s.name}>{s.name}</span>
-                    {s.builtIn && <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-100 text-surface-400">{t('toolsHub.badges.builtIn')}</span>}
-                    {s.pluginName && <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 truncate max-w-full" title={t('toolsHub.mcp.providedByPluginTitle', { name: s.pluginName })}>{t('toolsHub.badges.pluginWithName', { name: s.pluginName })}</span>}
-                    {s.config.url && <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-100 text-surface-400">{t('toolsHub.badges.remote')}</span>}
-                    {s.config.oauth && <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300">OAuth</span>}
+              <div key={s.name} className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 ${LIST_ROW}`}>
+                {/* 图标右下角那个点是状态 */}
+                <ItemIcon icon={s.icon} seed={`server:${s.name}`} name={s.name} status={s.connected ? 'ok' : s.oauthState === 'needs-auth' ? 'warn' : 'error'} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-sw-base font-medium text-ink-primary" title={s.name}>{s.name}</span>
+                    {s.builtIn && <span className="sw-badge">{t('toolsHub.badges.builtIn')}</span>}
+                    {s.pluginName && <span className="sw-badge inline-block min-w-0 max-w-full truncate" title={t('toolsHub.mcp.providedByPluginTitle', { name: s.pluginName })}>{t('toolsHub.badges.pluginWithName', { name: s.pluginName })}</span>}
+                    {s.config.url && <span className="sw-badge">{t('toolsHub.badges.remote')}</span>}
+                    {s.config.oauth && <span className="sw-badge">OAuth</span>}
                   </div>
-                  <span className="block text-[11px] text-surface-400 break-all">
+                  <span className={`block break-all text-sw-sm ${s.connected ? 'text-ink-tertiary' : s.oauthState === 'needs-auth' ? 'text-warning' : 'text-danger'}`}>
                     {s.connected ? t('toolsHub.counts.tools', { count: s.toolCount }) :
                      s.oauthState === 'needs-auth' ? t('toolsHub.mcp.needsAuthorization') :
                      (s.error || t('toolsHub.mcp.connectionFailed'))}
@@ -279,56 +292,48 @@ function McpToolsTab() {
                 </div>
                 {/* OAuth 操作按钮 */}
                 {s.config.oauth && !s.connected && (
-                  <button
-                    onClick={() => handleAuthorize(s.name)}
-                    disabled={authorizingName === s.name}
-                    className="shrink-0 px-2.5 py-1 text-[11px] font-medium rounded-md bg-brand-500 hover:bg-brand-600 text-ink-on-accent disabled:opacity-50 transition-colors"
-                  >
+                  <Button size="sm" onClick={() => handleAuthorize(s.name)} disabled={authorizingName === s.name}>
                     {authorizingName === s.name ? t('toolsHub.mcp.waitingForBrowser') : t('toolsHub.mcp.authorize')}
-                  </button>
+                  </Button>
                 )}
                 {s.config.oauth && s.connected && (
-                  <button
-                    onClick={() => handleRevoke(s.name)}
-                    className="shrink-0 px-2.5 py-1 text-[11px] font-medium rounded-md border border-surface-200 text-surface-500 hover:bg-surface-100 transition-colors"
-                    title={t('toolsHub.mcp.revokeTitle')}
-                  >
+                  <Button size="sm" variant="ghost" onClick={() => handleRevoke(s.name)} title={t('toolsHub.mcp.revokeTitle')}>
                     {t('toolsHub.mcp.revoke')}
-                  </button>
+                  </Button>
                 )}
                 {/* 删除按钮(插件提供的 server 生命周期随插件走,这里不给删除入口) */}
                 {!s.builtIn && !s.pluginName && (
                   confirmDelete === s.name ? (
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[11px] text-surface-400">{t('common.confirmDelete')}</span>
-                      <button onClick={() => handleDelete(s.name)} className="text-[11px] text-red-500 hover:text-red-600 font-medium">{t('common.actions.delete')}</button>
-                      <button onClick={() => setConfirmDelete(null)} className="text-[11px] text-surface-400 hover:text-surface-600">{t('common.actions.cancel')}</button>
-                    </div>
+                    <ConfirmDelete
+                      prompt={t('common.confirmDelete')}
+                      confirmLabel={t('common.actions.delete')}
+                      onConfirm={() => handleDelete(s.name)}
+                      onCancel={() => setConfirmDelete(null)}
+                    />
                   ) : (
-                    <button
+                    <IconButton
+                      size="sm"
+                      icon={<Trash2 />}
+                      label={t('toolsHub.mcp.deleteServer', { name: s.name })}
                       onClick={() => { setConfirmDelete(s.name); setTimeout(() => setConfirmDelete(null), 4000) }}
-                      aria-label={t('toolsHub.mcp.deleteServer', { name: s.name })}
-                      className="shrink-0 p-1 text-surface-300 hover:text-red-400 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    />
                   )
                 )}
               </div>
             ))}
           </div>
-        )}
+        ) : null}
 
         {/* 添加表单 */}
         {showForm && (
-          <div className="mt-3 p-4 border border-surface-200 rounded-lg bg-surface-50 dark:bg-surface-50/30 space-y-3">
+          <div className="op-card op-card-pad op-enter mt-3 space-y-3">
             {/* 类型选择 */}
-            <div className="flex gap-4">
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
               {(['npm', 'custom', 'remote'] as const).map(type => (
-                <label key={type} className="flex items-center gap-2 cursor-pointer">
+                <label key={type} className="flex cursor-pointer items-center gap-2">
                   <input type="radio" checked={formType === type} onChange={() => { setFormType(type); setTestResult(null) }}
                     className="accent-brand-500" />
-                  <span className="text-[12px] text-surface-600">
+                  <span className="text-sw-base text-ink-primary">
                     {type === 'npm' ? t('toolsHub.mcp.types.npm') : type === 'custom' ? t('toolsHub.mcp.types.custom') : t('toolsHub.mcp.types.remote')}
                   </span>
                 </label>
@@ -337,45 +342,45 @@ function McpToolsTab() {
 
             {formType === 'npm' ? (
               <div>
-                <label className="block text-[11px] font-medium text-surface-500 mb-1">{t('toolsHub.mcp.packageName')}</label>
+                <label className={FIELD_LABEL}>{t('toolsHub.mcp.packageName')}</label>
                 <input
                   value={formPackage}
                   onChange={e => handlePackageChange(e.target.value)}
                   placeholder={t('toolsHub.mcp.packagePlaceholder')}
-                  className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-white dark:bg-surface-0 text-surface-700 focus:outline-none focus:border-brand-400 focus:ring-1 focus:ring-brand-100"
+                  className="op-input"
                 />
-                <p className="text-[10px] text-surface-300 mt-1">{t('toolsHub.mcp.packageRunHint')}</p>
+                <p className={FIELD_HINT}>{t('toolsHub.mcp.packageRunHint')}</p>
               </div>
             ) : formType === 'custom' ? (
-              <div className="space-y-2">
+              <div className="space-y-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-surface-500 mb-1">{t('toolsHub.mcp.command')}</label>
+                  <label className={FIELD_LABEL}>{t('toolsHub.mcp.command')}</label>
                   <input value={formCommand} onChange={e => { setFormCommand(e.target.value); setTestResult(null) }}
                     placeholder={t('toolsHub.mcp.commandPlaceholder')}
-                    className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-white dark:bg-surface-0 text-surface-700 focus:outline-none focus:border-brand-400 focus:ring-1 focus:ring-brand-100" />
+                    className="op-input" />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-surface-500 mb-1">{t('toolsHub.mcp.arguments')}</label>
+                  <label className={FIELD_LABEL}>{t('toolsHub.mcp.arguments')}</label>
                   <input value={formArgs} onChange={e => setFormArgs(e.target.value)}
                     placeholder={t('toolsHub.mcp.argumentsPlaceholder')}
-                    className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-white dark:bg-surface-0 text-surface-700 focus:outline-none focus:border-brand-400 focus:ring-1 focus:ring-brand-100" />
+                    className="op-input" />
                 </div>
               </div>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-surface-500 mb-1">{t('toolsHub.mcp.serverUrl')}</label>
+                  <label className={FIELD_LABEL}>{t('toolsHub.mcp.serverUrl')}</label>
                   <input value={formUrl} onChange={e => { setFormUrl(e.target.value); setTestResult(null) }}
                     placeholder={t('toolsHub.mcp.serverUrlPlaceholder')}
-                    className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-white dark:bg-surface-0 text-surface-700 focus:outline-none focus:border-brand-400 focus:ring-1 focus:ring-brand-100" />
-                  <p className="text-[10px] text-surface-300 mt-1 break-words">{t('toolsHub.mcp.remoteHint')}</p>
+                    className="op-input" />
+                  <p className={FIELD_HINT}>{t('toolsHub.mcp.remoteHint')}</p>
                 </div>
-                <label className="flex items-start gap-2 cursor-pointer p-2 rounded-md border border-surface-200 hover:bg-surface-50 dark:hover:bg-surface-50/30">
+                <label className="flex cursor-pointer items-start gap-2 rounded-md border border-border p-3 transition-colors hover:bg-[var(--sw-list-hover)]">
                   <input type="checkbox" checked={formOAuth} onChange={e => { setFormOAuth(e.target.checked); setTestResult(null) }}
                     className="sw-checkbox mt-0.5" />
                   <div className="flex-1">
-                    <div className="text-[12px] text-surface-600 font-medium">{t('toolsHub.mcp.useOAuth')}</div>
-                    <p className="text-[10px] text-surface-300 mt-0.5">{t('toolsHub.mcp.oauthHint')}</p>
+                    <div className="text-sw-base font-medium text-ink-primary">{t('toolsHub.mcp.useOAuth')}</div>
+                    <p className="mt-0.5 text-sw-sm text-ink-tertiary">{t('toolsHub.mcp.oauthHint')}</p>
                   </div>
                 </label>
               </div>
@@ -383,66 +388,64 @@ function McpToolsTab() {
 
             {/* 服务器名称 */}
             <div>
-              <label className="block text-[11px] font-medium text-surface-500 mb-1">{t('toolsHub.mcp.serverName')}</label>
+              <label className={FIELD_LABEL}>{t('toolsHub.mcp.serverName')}</label>
               <input value={formName} onChange={e => setFormName(e.target.value)}
                 placeholder={t('toolsHub.mcp.serverNamePlaceholder')}
-                className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-white dark:bg-surface-0 text-surface-700 focus:outline-none focus:border-brand-400 focus:ring-1 focus:ring-brand-100" />
+                className="op-input" />
             </div>
 
             {/* 环境变量(stdio) / Headers(remote) */}
             {formType !== 'remote' ? (
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] font-medium text-surface-500">{t('toolsHub.mcp.environmentVariables')}</label>
-                  <button onClick={() => setFormEnv(prev => [...prev, { key: '', value: '' }])}
-                    className="text-[10px] text-brand-500 hover:text-brand-600">+ {t('common.actions.add')}</button>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="text-sw-sm font-medium text-ink-secondary">{t('toolsHub.mcp.environmentVariables')}</label>
+                  <Button size="sm" variant="ghost" icon={<Plus />} onClick={() => setFormEnv(prev => [...prev, { key: '', value: '' }])}>
+                    {t('common.actions.add')}
+                  </Button>
                 </div>
                 {formEnv.map((row, i) => (
-                  <div key={i} className="flex flex-col sm:flex-row gap-2 mb-1.5">
+                  <div key={i} className="mb-1.5 flex flex-col gap-2 sm:flex-row sm:items-center">
                     <input value={row.key} onChange={e => setFormEnv(prev => prev.map((r, j) => j === i ? { ...r, key: e.target.value } : r))}
                       placeholder="KEY"
-                      className="w-full min-w-0 flex-1 px-2 py-1 text-[11px] rounded border border-surface-200 bg-white dark:bg-surface-0 text-surface-600 focus:outline-none focus:border-brand-400" />
+                      className="op-input op-input-sm min-w-0 flex-1 font-mono" />
                     <input value={row.value} onChange={e => setFormEnv(prev => prev.map((r, j) => j === i ? { ...r, value: e.target.value } : r))}
                       placeholder="VALUE"
-                      className="w-full min-w-0 flex-1 px-2 py-1 text-[11px] rounded border border-surface-200 bg-white dark:bg-surface-0 text-surface-600 focus:outline-none focus:border-brand-400" />
-                    <button aria-label={t('toolsHub.mcp.removeEnvironmentRow')} onClick={() => setFormEnv(prev => prev.filter((_, j) => j !== i))} className="self-end sm:self-center text-surface-300 hover:text-red-400">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                      className="op-input op-input-sm min-w-0 flex-1 font-mono" />
+                    <IconButton size="sm" icon={<Trash2 />} label={t('toolsHub.mcp.removeEnvironmentRow')} onClick={() => setFormEnv(prev => prev.filter((_, j) => j !== i))} className="self-end sm:self-center" />
                   </div>
                 ))}
               </div>
             ) : (
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] font-medium text-surface-500">{t('toolsHub.mcp.httpHeaders')}</label>
-                  <button onClick={() => setFormHeaders(prev => [...prev, { key: '', value: '' }])}
-                    className="text-[10px] text-brand-500 hover:text-brand-600">+ {t('common.actions.add')}</button>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="text-sw-sm font-medium text-ink-secondary">{t('toolsHub.mcp.httpHeaders')}</label>
+                  <Button size="sm" variant="ghost" icon={<Plus />} onClick={() => setFormHeaders(prev => [...prev, { key: '', value: '' }])}>
+                    {t('common.actions.add')}
+                  </Button>
                 </div>
                 {formHeaders.map((row, i) => (
-                  <div key={i} className="flex flex-col sm:flex-row gap-2 mb-1.5">
+                  <div key={i} className="mb-1.5 flex flex-col gap-2 sm:flex-row sm:items-center">
                     <input value={row.key} onChange={e => setFormHeaders(prev => prev.map((r, j) => j === i ? { ...r, key: e.target.value } : r))}
                       placeholder="Authorization"
-                      className="w-full min-w-0 flex-1 px-2 py-1 text-[11px] rounded border border-surface-200 bg-white dark:bg-surface-0 text-surface-600 focus:outline-none focus:border-brand-400" />
+                      className="op-input op-input-sm min-w-0 flex-1 font-mono" />
                     <input value={row.value} onChange={e => setFormHeaders(prev => prev.map((r, j) => j === i ? { ...r, value: e.target.value } : r))}
                       placeholder="Bearer ${TOKEN_VAR}"
-                      className="w-full min-w-0 flex-1 px-2 py-1 text-[11px] rounded border border-surface-200 bg-white dark:bg-surface-0 text-surface-600 focus:outline-none focus:border-brand-400" />
-                    <button aria-label={t('toolsHub.mcp.removeHeaderRow')} onClick={() => setFormHeaders(prev => prev.filter((_, j) => j !== i))} className="self-end sm:self-center text-surface-300 hover:text-red-400">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                      className="op-input op-input-sm min-w-0 flex-1 font-mono" />
+                    <IconButton size="sm" icon={<Trash2 />} label={t('toolsHub.mcp.removeHeaderRow')} onClick={() => setFormHeaders(prev => prev.filter((_, j) => j !== i))} className="self-end sm:self-center" />
                   </div>
                 ))}
                 {formHeaders.length === 0 && (
-                  <p className="text-[10px] text-surface-300 break-words">{t('toolsHub.mcp.noHeadersHint')}</p>
+                  <p className="break-words text-sw-sm text-ink-tertiary">{t('toolsHub.mcp.noHeadersHint')}</p>
                 )}
               </div>
             )}
 
             {/* 测试结果 */}
             {testResult && (
-              <div className={`flex min-w-0 items-center gap-2 text-[12px] break-all ${testResult.ok ? 'text-green-600' : 'text-red-500'}`}>
+              <div className={`flex min-w-0 items-center gap-2 break-all text-sw-sm ${testResult.ok ? 'text-success' : 'text-danger'}`}>
                 {testResult.ok
-                  ? <><CheckCircle className="w-3.5 h-3.5 shrink-0" /> {t('toolsHub.mcp.testSucceeded', { count: testResult.toolCount })}</>
-                  : <><XCircle className="w-3.5 h-3.5 shrink-0" /> {testResult.error
+                  ? <><CheckCircle className="h-3.5 w-3.5 shrink-0" /> {t('toolsHub.mcp.testSucceeded', { count: testResult.toolCount })}</>
+                  : <><XCircle className="h-3.5 w-3.5 shrink-0" /> {testResult.error
                     ? t('toolsHub.mcp.testFailed', { error: testResult.error })
                     : t('toolsHub.mcp.connectionFailed')}
                   </>
@@ -450,28 +453,36 @@ function McpToolsTab() {
               </div>
             )}
 
-            {/* 操作按钮 */}
-            <div className="flex items-center gap-2 pt-1">
-              <button onClick={handleTest} disabled={isTesting || !hasRequiredInput}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium border border-surface-200 text-surface-600 hover:bg-surface-100 disabled:opacity-40 transition-colors">
-                {isTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+            {/* 操作按钮：主操作在右 */}
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <Button variant="ghost" onClick={resetForm}>{t('common.actions.cancel')}</Button>
+              <Button onClick={handleTest} loading={isTesting} disabled={!hasRequiredInput}>
                 {t('toolsHub.mcp.testConnection')}
-              </button>
-              <button onClick={handleSave} disabled={!canSave}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand-500 text-ink-on-accent hover:bg-brand-600 disabled:opacity-40 transition-colors">
-                {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+              </Button>
+              <Button variant="primary" onClick={handleSave} loading={isSaving} disabled={!canSave}>
                 {t('common.actions.save')}
-              </button>
-              <button onClick={resetForm} className="px-3 py-1.5 rounded-md text-[12px] text-surface-400 hover:text-surface-600 transition-colors">
-                {t('common.actions.cancel')}
-              </button>
+              </Button>
             </div>
           </div>
         )}
-      </div>
+      </section>
 
       {/* CLI 工具区块 */}
       <CliSection />
+    </div>
+  )
+}
+
+/** 表单里的字段名和字段下的小字说明：插件页几张表单共用一个样 */
+const FIELD_LABEL = 'mb-1 block text-sw-sm font-medium text-ink-secondary'
+const FIELD_HINT = 'mt-1 break-words text-sw-sm text-ink-tertiary'
+
+/** 读列表时的那一行转圈 */
+function LoadingLine({ label }: { label?: string }) {
+  return (
+    <div className="flex items-center justify-center gap-2 py-10 text-sw-sm text-ink-tertiary">
+      <Loader2 className="h-4 w-4 animate-spin" />
+      {label && <span>{label}</span>}
     </div>
   )
 }
@@ -539,116 +550,118 @@ function CliSection() {
   const notInstalledTools = displayTools.filter(tool => !tool.installed)
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <Terminal className="w-4 h-4 text-surface-400" />
-          <span className="text-[13px] font-semibold text-surface-600">{t('toolsHub.cli.title')}</span>
-          <span className="text-[11px] text-surface-300">{t('toolsHub.cli.installedCount', { count: installedTools.length })}</span>
-        </div>
+    <section>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h2 className="op-section-label">
+          {t('toolsHub.cli.title')}
+          <span className="ml-2 font-normal">{t('toolsHub.cli.installedCount', { count: installedTools.length })}</span>
+        </h2>
         {!showForm && (
-          <button onClick={() => setShowForm(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand-500 text-ink-on-accent hover:bg-brand-600 transition-colors">
-            <Plus className="w-3.5 h-3.5" /> {t('common.actions.add')}
-          </button>
+          <Button size="sm" icon={<Plus />} onClick={() => setShowForm(true)}>
+            {t('common.actions.add')}
+          </Button>
         )}
       </div>
 
       {isLoading ? (
-        <div className="flex items-center gap-2 py-4 text-surface-300">
-          <Loader2 className="w-4 h-4 animate-spin" /> <span className="text-[12px]">{t('toolsHub.cli.scanning')}</span>
-        </div>
+        <LoadingLine label={t('toolsHub.cli.scanning')} />
       ) : (
-        <div className="space-y-1">
-          {installedTools.map(tool => (
-            <div key={tool.command} className="flex flex-wrap items-center gap-3 px-3 py-2 rounded-lg bg-surface-50 dark:bg-surface-50/50 border border-surface-100">
-              <span className="w-2 h-2 rounded-full shrink-0 bg-green-400" />
-              <div className="flex-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <code className="text-[12px] font-mono text-surface-700 truncate" title={tool.command}>{tool.command}</code>
-                  <span className="min-w-0 max-w-full text-[11px] text-surface-400 truncate" title={tool.display.name}>{tool.display.name}</span>
-                  {tool.builtIn && <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-100 text-surface-400">{t('toolsHub.badges.builtIn')}</span>}
-                </div>
-                <span className="block text-[11px] text-surface-400 break-words">{tool.display.description}</span>
-              </div>
-              {!tool.builtIn && (
-                confirmDelete === tool.command ? (
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button onClick={() => handleDelete(tool.command)} className="text-[11px] text-red-500 font-medium">{t('common.actions.delete')}</button>
-                    <button onClick={() => setConfirmDelete(null)} className="text-[11px] text-surface-400">{t('common.actions.cancel')}</button>
+        <div className="space-y-4">
+          {installedTools.length > 0 && (
+            <div className={LIST_CARD}>
+              {installedTools.map(tool => (
+                <div key={tool.command} className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 ${LIST_ROW}`}>
+                  <ItemIcon {...BUILTIN_CLI_ICONS[tool.command]} seed={`cli:${tool.command}`} name={tool.display.name} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+                      <code className="truncate font-mono text-sw-sm font-medium text-ink-primary" title={tool.command}>{tool.command}</code>
+                      <span className="min-w-0 max-w-full truncate text-sw-sm text-ink-secondary" title={tool.display.name}>{tool.display.name}</span>
+                      {tool.builtIn && <span className="sw-badge">{t('toolsHub.badges.builtIn')}</span>}
+                    </div>
+                    <span className="block break-words text-sw-sm text-ink-tertiary">{tool.display.description}</span>
                   </div>
-                ) : (
-                  <button aria-label={t('toolsHub.cli.deleteTool', { name: tool.display.name })} onClick={() => { setConfirmDelete(tool.command); setTimeout(() => setConfirmDelete(null), 4000) }}
-                    className="shrink-0 p-1 text-surface-300 hover:text-red-400 transition-colors">
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )
-              )}
-            </div>
-          ))}
-          {notInstalledTools.length > 0 && (
-            <>
-              <p className="text-[10px] text-surface-300 pt-2 pb-0.5 px-1">{t('toolsHub.cli.notInstalled')}</p>
-              {notInstalledTools.map(tool => (
-                <div key={tool.command} className="flex flex-wrap items-center gap-3 px-3 py-2 rounded-lg border border-dashed border-surface-200 opacity-50">
-                  <span className="w-2 h-2 rounded-full shrink-0 bg-surface-300" />
-                  <code className="min-w-0 max-w-full text-[12px] font-mono text-surface-500 truncate" title={tool.command}>{tool.command}</code>
-                  <span className="min-w-0 flex-1 text-[11px] text-surface-400 truncate" title={tool.display.name}>{tool.display.name}</span>
                   {!tool.builtIn && (
-                    <button aria-label={t('toolsHub.cli.deleteTool', { name: tool.display.name })} onClick={() => handleDelete(tool.command)} className="ml-auto shrink-0 p-1 text-surface-300 hover:text-red-400">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    confirmDelete === tool.command ? (
+                      <ConfirmDelete
+                        prompt={t('common.confirmDelete')}
+                        confirmLabel={t('common.actions.delete')}
+                        onConfirm={() => handleDelete(tool.command)}
+                        onCancel={() => setConfirmDelete(null)}
+                      />
+                    ) : (
+                      <IconButton
+                        size="sm"
+                        icon={<Trash2 />}
+                        label={t('toolsHub.cli.deleteTool', { name: tool.display.name })}
+                        onClick={() => { setConfirmDelete(tool.command); setTimeout(() => setConfirmDelete(null), 4000) }}
+                      />
+                    )
                   )}
                 </div>
               ))}
-            </>
+            </div>
+          )}
+          {notInstalledTools.length > 0 && (
+            <div>
+              <h3 className="op-section-label mb-2">{t('toolsHub.cli.notInstalled')}</h3>
+              <div className={LIST_CARD}>
+                {notInstalledTools.map(tool => (
+                  <div key={tool.command} className={`flex min-h-row items-center gap-3 px-4 py-1 ${LIST_ROW}`}>
+                    <ItemIcon {...BUILTIN_CLI_ICONS[tool.command]} seed={`cli:${tool.command}`} name={tool.display.name} size={20} dim />
+                    <code className="min-w-0 max-w-[40%] shrink-0 truncate font-mono text-sw-sm text-ink-secondary" title={tool.command}>{tool.command}</code>
+                    <span className="min-w-0 flex-1 truncate text-sw-sm text-ink-tertiary" title={tool.display.name}>{tool.display.name}</span>
+                    {!tool.builtIn && (
+                      <IconButton size="sm" icon={<Trash2 />} label={t('toolsHub.cli.deleteTool', { name: tool.display.name })} onClick={() => handleDelete(tool.command)} />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
         </div>
       )}
 
       {showForm && (
-        <div className="mt-3 p-4 border border-surface-200 rounded-lg bg-surface-50 dark:bg-surface-50/30 space-y-3">
+        <div className="op-card op-card-pad op-enter mt-3 space-y-3">
           <div>
-            <label className="block text-[11px] font-medium text-surface-500 mb-1">{t('toolsHub.cli.commandName')}</label>
+            <label className={FIELD_LABEL}>{t('toolsHub.cli.commandName')}</label>
             <div className="relative">
               <input value={formCommand} onChange={e => handleCommandChange(e.target.value)}
                 placeholder={t('toolsHub.cli.commandPlaceholder')}
-                className="w-full px-3 py-1.5 pr-8 text-[12px] font-mono rounded-md border border-surface-200 bg-white dark:bg-surface-0 text-surface-700 focus:outline-none focus:border-brand-400 focus:ring-1 focus:ring-brand-100" />
+                className="op-input pr-8 font-mono" />
               {formCommand.trim() && (
-                <span className="absolute right-2 top-1/2 -translate-y-1/2">
-                  {isValidating ? <Loader2 className="w-3.5 h-3.5 text-surface-300 animate-spin" /> :
-                    isInstalled ? <CheckCircle className="w-3.5 h-3.5 text-green-500" /> :
-                    isInstalled === false ? <XCircle className="w-3.5 h-3.5 text-surface-300" /> : null}
+                <span className="absolute right-2.5 top-1/2 -translate-y-1/2">
+                  {isValidating ? <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-tertiary" /> :
+                    isInstalled ? <CheckCircle className="h-3.5 w-3.5 text-success" /> :
+                    isInstalled === false ? <XCircle className="h-3.5 w-3.5 text-ink-tertiary" /> : null}
                 </span>
               )}
             </div>
             {formCommand.trim() && isInstalled === false && !isValidating && (
-              <p className="text-[10px] text-surface-300 mt-0.5">{t('toolsHub.cli.notInstalledHint')}</p>
+              <p className={FIELD_HINT}>{t('toolsHub.cli.notInstalledHint')}</p>
             )}
           </div>
           <div>
-            <label className="block text-[11px] font-medium text-surface-500 mb-1">{t('toolsHub.cli.displayName')}</label>
+            <label className={FIELD_LABEL}>{t('toolsHub.cli.displayName')}</label>
             <input value={formName} onChange={e => setFormName(e.target.value)} placeholder={t('toolsHub.cli.displayNamePlaceholder')}
-              className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-white dark:bg-surface-0 text-surface-700 focus:outline-none focus:border-brand-400 focus:ring-1 focus:ring-brand-100" />
+              className="op-input" />
           </div>
           <div>
-            <label className="block text-[11px] font-medium text-surface-500 mb-1">{t('toolsHub.cli.description')}</label>
+            <label className={FIELD_LABEL}>{t('toolsHub.cli.description')}</label>
             <input value={formDesc} onChange={e => setFormDesc(e.target.value)} placeholder={t('toolsHub.cli.descriptionPlaceholder')}
-              className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-white dark:bg-surface-0 text-surface-700 focus:outline-none focus:border-brand-400 focus:ring-1 focus:ring-brand-100" />
+              className="op-input" />
           </div>
-          <div className="flex items-center gap-2 pt-1">
-            <button onClick={handleSave} disabled={!formCommand.trim() || !formName.trim() || isSaving}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand-500 text-ink-on-accent hover:bg-brand-600 disabled:opacity-40 transition-colors">
-              {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null} {t('common.actions.save')}
-            </button>
-            <button onClick={() => { setShowForm(false); setFormCommand(''); setFormName(''); setFormDesc(''); setIsInstalled(null) }}
-              className="px-3 py-1.5 rounded-md text-[12px] text-surface-400 hover:text-surface-600 transition-colors">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <Button variant="ghost" onClick={() => { setShowForm(false); setFormCommand(''); setFormName(''); setFormDesc(''); setIsInstalled(null) }}>
               {t('common.actions.cancel')}
-            </button>
+            </Button>
+            <Button variant="primary" onClick={handleSave} loading={isSaving} disabled={!formCommand.trim() || !formName.trim()}>
+              {t('common.actions.save')}
+            </Button>
           </div>
         </div>
       )}
-    </div>
+    </section>
   )
 }
 
@@ -664,6 +677,8 @@ interface PluginInfoUi {
   skillNames: string[]
   mcpServerNames: string[]
   hookNames: string[]
+  /** 插件自带的 Pal（应用自己的 Pal） */
+  agentNames?: string[]
   warnings: string[]
   invalid?: string
 }
@@ -674,7 +689,7 @@ type PluginInstallMessage =
   | { ok: true; installed: InstalledPluginSummary[]; skippedNames: string[] }
   | ({ ok: false } & DisplayError)
 
-function PluginsTab() {
+function PluginsTab({ query, installOpen }: { query: string; installOpen: boolean }) {
   const { t } = useTranslation()
   const [plugins, setPlugins] = useState<PluginInfoUi[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -703,6 +718,30 @@ function PluginsTab() {
   const refreshHooks = useHookStore(s => s.refresh)
   useEffect(() => { void refreshHooks() }, [plugins, refreshHooks])
   const rulesFor = (pluginName: string): HookEntry[] => hookEntries.filter(rule => rule.source.kind === 'plugin' && rule.source.id === pluginName)
+  // 一次装进来的一包东西，按「它给了你什么」说：带界面的是应用，其余是工具 / 技能 / 规则——和上面那排筛选是同一套词。
+  // 不另起「插件包」这个叫法：用户要找的是应用、技能、工具，不是包
+  const apps = useAppsStore(s => s.apps)
+  const describe = (p: PluginInfoUi): { app?: (typeof apps)[number]; kinds: Array<'app' | 'tool' | 'skill' | 'rule'>; contents: string } => {
+    const ownApps = apps.filter(a => a.pluginName === p.name)
+    const appServers = new Set(ownApps.map(a => a.serverName))
+    const toolCount = p.mcpServerNames.filter(server => !appServers.has(`${p.name}:${server}`)).length
+    const ruleCount = rulesFor(p.name).length
+    const kinds: Array<'app' | 'tool' | 'skill' | 'rule'> = [
+      ...(ownApps.length ? ['app' as const] : []),
+      ...(toolCount ? ['tool' as const] : []),
+      ...(p.skillNames.length ? ['skill' as const] : []),
+      ...(ruleCount ? ['rule' as const] : [])
+    ]
+    // 只说有的；这一行本身就是那个应用时不再重复「1 个应用」
+    const parts = [
+      ...(ownApps.length > 1 ? [t('toolsHub.plugins.parts.apps', { count: ownApps.length })] : []),
+      ...(toolCount ? [t('toolsHub.plugins.parts.tools', { count: toolCount })] : []),
+      ...(p.skillNames.length ? [t('toolsHub.plugins.parts.skills', { count: p.skillNames.length })] : []),
+      ...(ruleCount ? [t('toolsHub.plugins.parts.rules', { count: ruleCount })] : []),
+      ...(p.agentNames?.length ? [t('toolsHub.plugins.parts.pals', { count: p.agentNames.length })] : [])
+    ]
+    return { ...(ownApps.length === 1 ? { app: ownApps[0] } : {}), kinds, contents: parts.join(' · ') }
+  }
   const installedPlugins = plugins.filter(p => p.name !== LOCAL_RULES_PLUGIN)
 
   const runInstall = async (source: PluginInstallSourceUi, overwrite = false) => {
@@ -765,137 +804,125 @@ function PluginsTab() {
     }
   }
 
-  return (
-    <div className="px-4 sm:px-8 py-4 space-y-5">
-      {/* 安装区 */}
-      <div className="p-4 border border-surface-200 rounded-lg bg-surface-50 dark:bg-surface-50/30 space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Puzzle className="w-4 h-4 text-brand-500" />
-          <h3 className="text-[13px] font-semibold text-surface-700">{t('toolsHub.plugins.installTitle')}</h3>
-          <span className="text-[11px] text-surface-400">{t('toolsHub.plugins.standardHint')}</span>
-        </div>
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-          <button
-            onClick={handlePickFolder}
-            disabled={isInstalling}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-md border border-surface-200 text-surface-600 hover:bg-surface-100 disabled:opacity-50 transition-colors"
-          >
-            <FolderOpen className="w-3.5 h-3.5" /> {t('toolsHub.plugins.chooseFolder')}
-          </button>
-          <div className="flex-1 flex items-center gap-2">
-            <div className="flex-1 relative">
-              <GitBranch className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-surface-300" />
-              <input
-                value={githubUrl}
-                onChange={e => setGithubUrl(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') handleGithubInstall() }}
-                placeholder={t('toolsHub.plugins.repositoryPlaceholder')}
-                className="w-full pl-8 pr-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-surface-0 dark:bg-surface-50 text-surface-700 placeholder:text-surface-300 outline-none focus:border-brand-400"
-              />
-            </div>
-            <button
-              onClick={handleGithubInstall}
-              disabled={isInstalling || !githubUrl.trim()}
-              className="px-3 py-1.5 text-[12px] font-medium rounded-md bg-brand-500 hover:bg-brand-600 text-ink-on-accent disabled:opacity-50 transition-colors"
-            >
-              {isInstalling ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : t('toolsHub.plugins.install')}
-            </button>
-          </div>
-        </div>
-        {pendingOverwrite && (
-          <div className="flex flex-wrap items-center gap-2 text-[12px] text-amber-600 dark:text-amber-400">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span className="min-w-0 break-words">{t('toolsHub.plugins.overwritePrompt', { names: pendingOverwrite.names.join(', ') })}</span>
-            <button onClick={() => runInstall(pendingOverwrite.source, true)} className="font-medium text-red-500 hover:text-red-600">{t('toolsHub.plugins.overwrite')}</button>
-            <button onClick={() => setPendingOverwrite(null)} className="text-surface-400 hover:text-surface-600">{t('common.actions.cancel')}</button>
-          </div>
-        )}
-        {installMsg && (
-          <div className={`flex items-center gap-1.5 text-[12px] ${installMsg.ok ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
-            {installMsg.ok ? <CheckCircle className="w-3.5 h-3.5 shrink-0" /> : <XCircle className="w-3.5 h-3.5 shrink-0" />}
-            <span className="min-w-0 break-words">
-              {installMsg.ok
-                ? t('toolsHub.plugins.installedSummary', {
-                    plugins: installMsg.installed.map(item => t('toolsHub.plugins.installedItem', {
-                      name: `${item.name}${item.version ? ` ${item.version}` : ''}`,
-                      skillCount: item.skillCount,
-                      serverCount: item.mcpServerCount,
-                    })).join(', '),
-                    skipped: installMsg.skippedNames.length > 0
-                      ? t('toolsHub.plugins.skipped', { names: installMsg.skippedNames.join(', ') })
-                      : '',
-                  })
-                : (installMsg.raw || (installMsg.key ? t(installMsg.key, installMsg.values) : ''))}
+  // 插件包的那一行：开关、卸载就在行尾（别的类型点了跳到各自那一类去管）
+  const bundleCard = (p: PluginInfoUi) => {
+    const about = describe(p)
+    // 这一包就是一个应用时，叫它应用的名字、用它的图标；包名、版本、作者收在名字的悬停提示里
+    const byline = [p.name, p.version, p.author ? t('toolsHub.plugins.byAuthor', { author: p.author }) : ''].filter(Boolean).join(' · ')
+    const detail = p.invalid ? t('toolsHub.plugins.invalid', { reason: p.invalid })
+      // 先说它带了什么，再说它是干什么的
+      : [about.contents, p.description].filter(Boolean).join(' · ')
+    return {
+      key: `bundle:${p.name}`,
+      text: [about.app?.title, p.name, p.description, p.author].filter(Boolean).join(' '),
+      node: (
+        <HubRow
+          kind="bundle"
+          name={about.app ? about.app.title : p.name}
+          nameTitle={byline}
+          // 这一包就是一个应用时用应用的名字散列：和左栏、「应用」分页里同一个色
+          seed={about.app ? about.app.title : `bundle:${p.name}`}
+          icon={about.app?.icon}
+          glyph={about.app ? undefined : 'package'}
+          kinds={about.kinds.map(kind => t(`toolsHub.all.kind.${kind}`))}
+          detail={detail}
+          warning={!p.invalid && p.warnings.length > 0 ? p.warnings.join('; ') : undefined}
+          off={!p.enabled || !!p.invalid}
+          trailing={(
+            <span className="flex shrink-0 items-center gap-2">
+              {confirmRemove === p.name ? (
+                <ConfirmDelete
+                  prompt={t('toolsHub.plugins.confirmUninstall')}
+                  confirmLabel={t('toolsHub.plugins.uninstall')}
+                  onConfirm={() => handleRemove(p.name)}
+                  onCancel={() => setConfirmRemove(null)}
+                />
+              ) : (
+                <IconButton
+                  size="sm"
+                  icon={<Trash2 />}
+                  label={t('toolsHub.plugins.uninstallNamed', { name: p.name })}
+                  onClick={() => { setConfirmRemove(p.name); setTimeout(() => setConfirmRemove(prev => prev === p.name ? null : prev), 4000) }}
+                />
+              )}
+              {!p.invalid && (
+                <Switch
+                  checked={p.enabled}
+                  disabled={busyName === p.name}
+                  label={t('toolsHub.plugins.toggleNamed', { name: p.name })}
+                  onClick={() => handleToggle(p)}
+                />
+              )}
             </span>
-          </div>
-        )}
-      </div>
+          )}
+        />
+      )
+    }
+  }
+  // 装的过程里有话要说（要不要覆盖、装好了 / 没装上）时，安装那张卡不收
+  const installShown = installOpen || isInstalling || !!pendingOverwrite || !!installMsg
 
-      {/* 已安装列表 */}
-      {isLoading ? (
-        <div className="flex items-center justify-center py-10 text-surface-300"><Loader2 className="w-5 h-5 animate-spin" /></div>
-      ) : installedPlugins.length === 0 ? (
-        <div className="text-center py-10">
-          <Puzzle className="w-8 h-8 mx-auto text-surface-200 mb-2" />
-          <p className="text-[13px] text-surface-400">{t('toolsHub.plugins.empty')}</p>
-          <p className="text-[11px] text-surface-300 mt-1">{t('toolsHub.plugins.emptyHint')}</p>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {installedPlugins.map(p => (
-            <div key={p.name} className={`p-4 rounded-lg border border-surface-100 dark:border-surface-100 ${p.invalid ? 'opacity-60' : ''}`}>
-              <div className="flex flex-wrap items-center gap-3">
-                <span className={`w-2 h-2 rounded-full shrink-0 ${p.invalid ? 'bg-red-400' : p.enabled ? 'bg-green-400' : 'bg-surface-300'}`} />
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h4 className="text-[13px] font-semibold text-surface-700 truncate" title={p.name}>{p.name}</h4>
-                    {p.version && <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-100 text-surface-400">{p.version}</span>}
-                    {p.author && <span className="text-[10px] text-surface-300 truncate" title={p.author}>{t('toolsHub.plugins.byAuthor', { author: p.author })}</span>}
-                  </div>
-                  {p.description && <p className="text-[12px] text-surface-400 line-clamp-2 mt-0.5">{p.description}</p>}
-                  <p className="text-[11px] text-surface-400 mt-1 break-all">
-                    {p.invalid
-                      ? t('toolsHub.plugins.invalid', { reason: p.invalid })
-                      : t('toolsHub.plugins.contents', { skillCount: p.skillNames.length, serverCount: p.mcpServerNames.length })
-                        + (rulesFor(p.name).length > 0 ? t('toolsHub.plugins.contentsRules', { hookCount: rulesFor(p.name).length }) : '')}
-                  </p>
-                  {p.warnings.length > 0 && (
-                    <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 flex items-start gap-1">
-                      <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
-                      <span className="min-w-0 break-words">{p.warnings.join('; ')}</span>
-                    </p>
-                  )}
-                </div>
-                {confirmRemove === p.name ? (
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="text-[11px] text-surface-400">{t('toolsHub.plugins.confirmUninstall')}</span>
-                    <button onClick={() => handleRemove(p.name)} className="text-[11px] text-red-500 hover:text-red-600 font-medium">{t('toolsHub.plugins.uninstall')}</button>
-                    <button onClick={() => setConfirmRemove(null)} className="text-[11px] text-surface-400 hover:text-surface-600">{t('common.actions.cancel')}</button>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => { setConfirmRemove(p.name); setTimeout(() => setConfirmRemove(prev => prev === p.name ? null : prev), 4000) }}
-                    className="shrink-0 p-1.5 rounded hover:bg-surface-100 transition-colors" title={t('toolsHub.plugins.uninstallNamed', { name: p.name })}
-                  >
-                    <Trash2 className="w-3.5 h-3.5 text-surface-300 hover:text-red-400" />
-                  </button>
-                )}
-                {!p.invalid && (
-                  <button
-                    onClick={() => handleToggle(p)}
-                    disabled={busyName === p.name}
-                    role="switch"
-                    aria-checked={p.enabled}
-                    aria-label={t('toolsHub.plugins.toggleNamed', { name: p.name })}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 disabled:opacity-50 ${p.enabled ? 'bg-brand-500' : 'bg-surface-200'}`}
-                  >
-                    <span className={`pointer-events-none inline-block h-5 w-5 mt-0.5 transform rounded-full bg-white shadow transition duration-200 ${p.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
-                  </button>
-                )}
+  return (
+    <div className="space-y-6">
+      {/* 安装平时收在页头那个按钮里，点了才展开 */}
+      {installShown && (
+        <section className="op-card op-card-pad op-enter space-y-3" data-testid="hub-install">
+          <p className="text-sw-sm text-ink-tertiary">{t('toolsHub.plugins.standardHint')}</p>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <Button icon={<FolderOpen />} onClick={handlePickFolder} disabled={isInstalling}>
+              {t('toolsHub.plugins.chooseFolder')}
+            </Button>
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <div className="relative min-w-0 flex-1">
+                <GitBranch className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-tertiary" />
+                <input
+                  value={githubUrl}
+                  onChange={e => setGithubUrl(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') handleGithubInstall() }}
+                  placeholder={t('toolsHub.plugins.repositoryPlaceholder')}
+                  className="op-input pl-8"
+                />
               </div>
+              <Button variant="primary" onClick={handleGithubInstall} loading={isInstalling} disabled={!githubUrl.trim()}>
+                {t('toolsHub.plugins.install')}
+              </Button>
             </div>
-          ))}
-        </div>
+          </div>
+          {pendingOverwrite && (
+            <div className="flex flex-wrap items-center gap-2 text-sw-sm text-warning">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 break-words">{t('toolsHub.plugins.overwritePrompt', { names: pendingOverwrite.names.join(', ') })}</span>
+              <Button size="sm" variant="danger" onClick={() => runInstall(pendingOverwrite.source, true)}>{t('toolsHub.plugins.overwrite')}</Button>
+              <Button size="sm" variant="ghost" onClick={() => setPendingOverwrite(null)}>{t('common.actions.cancel')}</Button>
+            </div>
+          )}
+          {installMsg && (
+            <div className={`flex items-center gap-1.5 text-sw-sm ${installMsg.ok ? 'text-success' : 'text-danger'}`}>
+              {installMsg.ok ? <CheckCircle className="h-3.5 w-3.5 shrink-0" /> : <XCircle className="h-3.5 w-3.5 shrink-0" />}
+              <span className="min-w-0 break-words">
+                {installMsg.ok
+                  ? t('toolsHub.plugins.installedSummary', {
+                      plugins: installMsg.installed.map(item => t('toolsHub.plugins.installedItem', {
+                        name: `${item.name}${item.version ? ` ${item.version}` : ''}`,
+                        skillCount: item.skillCount,
+                        serverCount: item.mcpServerCount,
+                      })).join(', '),
+                      skipped: installMsg.skippedNames.length > 0
+                        ? t('toolsHub.plugins.skipped', { names: installMsg.skippedNames.join(', ') })
+                        : '',
+                    })
+                  : (installMsg.raw || (installMsg.key ? t(installMsg.key, installMsg.values) : ''))}
+              </span>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 你添加的在上（插件包的开关、卸载就在行尾），随 App 自带的按类型摆在下面；点一行跳到它那一类 */}
+      {isLoading ? (
+        <LoadingLine />
+      ) : (
+        <HubItemsList query={query} bundles={installedPlugins.map(bundleCard)} />
       )}
     </div>
   )
@@ -969,25 +996,20 @@ function RulesTab() {
   }, [entries, t])
 
   return (
-    <div className="px-4 sm:px-8 py-4 space-y-6">
-      <p className="text-[12px] text-surface-400">{t('toolsHub.rules.intro')}</p>
+    <div className="space-y-6">
+      <p className="text-sw-sm text-ink-secondary">{t('toolsHub.rules.intro')}</p>
       {unavailable ? (
-        <div className="text-center py-10" data-testid="rules-unavailable">
-          <ShieldCheck className="w-8 h-8 mx-auto text-surface-200 mb-2" />
-          <p className="text-[13px] text-surface-400">{t('toolsHub.rules.desktopOnly')}</p>
+        <div data-testid="rules-unavailable">
+          <EmptyState icon={<ShieldCheck />} title={t('toolsHub.rules.desktopOnly')} />
         </div>
       ) : !loaded ? (
-        <div className="flex items-center justify-center py-10 text-surface-300"><Loader2 className="w-5 h-5 animate-spin" /></div>
+        <LoadingLine />
       ) : groups.length === 0 ? (
-        <div className="text-center py-10">
-          <ShieldCheck className="w-8 h-8 mx-auto text-surface-200 mb-2" />
-          <p className="text-[13px] text-surface-400">{t('toolsHub.rules.empty')}</p>
-          <p className="text-[11px] text-surface-300 mt-1">{t('toolsHub.rules.emptyHint')}</p>
-        </div>
+        <EmptyState icon={<ShieldCheck />} title={t('toolsHub.rules.empty')} hint={t('toolsHub.rules.emptyHint')} />
       ) : groups.map(section => (
         <section key={section.key}>
-          <h3 className="text-[13px] font-semibold text-surface-700 mb-2">{section.title}</h3>
-          <ul className="space-y-1 rounded-lg border border-surface-100 p-3" data-testid="plugin-rules" data-rules-group={section.key}>
+          <h3 className="op-section-label mb-2">{section.title}</h3>
+          <ul className={LIST_CARD} data-testid="plugin-rules" data-rules-group={section.key}>
             {section.rules.map(rule => (
               <RuleRow key={rule.id} rule={rule} error={ruleErrors[rule.id]} onToggle={() => { void toggleRule(rule) }} onDelete={() => { void deleteRule(rule) }} />
             ))}
@@ -1007,47 +1029,41 @@ function RuleRow({ rule, error, onToggle, onDelete }: { rule: HookEntry; error?:
     : rule.status === 'error' ? t('toolsHub.plugins.ruleStatusError')
       : t('toolsHub.plugins.ruleStatusOff')
   return (
-    <li className="flex items-center gap-2 text-[12px] min-w-0">
-      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${rule.status === 'ok' ? 'bg-green-400' : rule.status === 'error' ? 'bg-red-400' : 'bg-surface-300'}`} />
-      <span className={`min-w-0 truncate ${rule.status === 'off' ? 'text-surface-400' : 'text-surface-600'}`} title={rule.file}>
+    <li className={`flex min-h-row min-w-0 items-center gap-2 px-4 py-1 ${LIST_ROW}`}>
+      <ItemIcon glyph="shield" seed={`rule:${rule.id}`} name={rule.description || rule.id} size={20} status={rule.status === 'ok' ? 'ok' : rule.status === 'error' ? 'error' : 'off'} />
+      <span className={`min-w-0 truncate text-sw-base ${rule.status === 'off' ? 'text-ink-tertiary' : 'text-ink-primary'}`} title={rule.file}>
         {rule.description || rule.id}
       </span>
-      <span className="text-[10px] text-surface-400 shrink-0">{statusLabel}</span>
+      <span className="shrink-0 text-sw-xs text-ink-tertiary">{statusLabel}</span>
       {rule.status === 'error' && rule.error && (
-        <span className="text-[10px] text-red-500 truncate min-w-0" title={rule.error}>{rule.error}</span>
+        <span className="min-w-0 truncate text-sw-xs text-danger" title={rule.error}>{rule.error}</span>
       )}
       {error && (
-        <span className="text-[10px] text-red-500 truncate min-w-0" data-testid="plugin-rule-error" title={error}>{error}</span>
+        <span className="min-w-0 truncate text-sw-xs text-danger" data-testid="plugin-rule-error" title={error}>{error}</span>
       )}
       {confirming ? (
-        <span className="ml-auto flex items-center gap-2 shrink-0" data-testid="rule-delete-confirm">
-          <span className="text-[11px] text-surface-500">{t('toolsHub.rules.deleteConfirm')}</span>
-          <button onClick={() => { setConfirming(false); onDelete() }} className="text-[11px] text-red-500 hover:text-red-600" data-testid="rule-delete-yes">{t('toolsHub.rules.deleteYes')}</button>
-          <button onClick={() => setConfirming(false)} className="text-[11px] text-surface-400 hover:text-surface-600">{t('toolsHub.rules.deleteNo')}</button>
+        <span className="ml-auto flex shrink-0 items-center gap-1.5" data-testid="rule-delete-confirm">
+          <span className="text-sw-sm text-ink-secondary">{t('toolsHub.rules.deleteConfirm')}</span>
+          <Button size="sm" variant="danger" onClick={() => { setConfirming(false); onDelete() }} data-testid="rule-delete-yes">{t('toolsHub.rules.deleteYes')}</Button>
+          <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>{t('toolsHub.rules.deleteNo')}</Button>
         </span>
       ) : (
-        <span className="ml-auto flex items-center gap-2 shrink-0">
+        <span className="ml-auto flex shrink-0 items-center gap-2">
           {deletable && (
-            <button
+            <IconButton
+              size="sm"
+              icon={<Trash2 />}
+              label={t('toolsHub.rules.deleteNamed', { name: rule.description || rule.id })}
               onClick={() => setConfirming(true)}
-              aria-label={t('toolsHub.rules.deleteNamed', { name: rule.description || rule.id })}
-              title={t('toolsHub.rules.deleteYes')}
               data-testid="rule-delete"
-              className="text-surface-300 hover:text-red-500 transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            />
           )}
           {rule.offReason !== 'plugin' && (
-            <button
+            <Switch
+              checked={rule.status !== 'off'}
+              label={t('toolsHub.plugins.ruleToggleNamed', { name: rule.description || rule.id })}
               onClick={onToggle}
-              role="switch"
-              aria-checked={rule.status !== 'off'}
-              aria-label={t('toolsHub.plugins.ruleToggleNamed', { name: rule.description || rule.id })}
-              className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ${rule.status !== 'off' ? 'bg-brand-500' : 'bg-surface-200'}`}
-            >
-              <span className={`pointer-events-none inline-block h-3 w-3 mt-0.5 transform rounded-full bg-white shadow transition duration-200 ${rule.status !== 'off' ? 'translate-x-[14px]' : 'translate-x-0.5'}`} />
-            </button>
+            />
           )}
         </span>
       )}

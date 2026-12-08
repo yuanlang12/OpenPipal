@@ -79,9 +79,9 @@ function VisualizerLoadingSkeleton() {
       data-testid="visualizer-skeleton"
     >
       <div className="flex items-center gap-2 mb-3">
-        <span className="sw-spark-breathe text-brand-500 text-[15px] leading-none">✦</span>
+        <span className="sw-spark-breathe text-brand-500 text-sw-base leading-none">✦</span>
         <span
-          className="text-[13px] font-medium text-ink-primary transition-opacity duration-300"
+          className="text-sw-base font-medium text-ink-primary transition-opacity duration-300"
           style={{ opacity: textVisible ? 1 : 0 }}
         >
           {t(BUILD_PHRASE_KEYS[phase])}

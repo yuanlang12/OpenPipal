@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "runtimeSeeds": [
     "@anthropic-ai/sandbox-runtime",
+    "@e2b/desktop",
     "@earendil-works/pi-agent-core",
     "@earendil-works/pi-ai",
     "@earendil-works/pi-coding-agent",

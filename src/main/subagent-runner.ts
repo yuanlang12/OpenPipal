@@ -13,6 +13,7 @@
  * P2 范围：runner 本体（库函数）。P3 才会把这个 runner 包装成 subagent pi-tool 暴露给主 agent。
  */
 
+import { taskRepoSource } from './team-repo'
 import { Agent, type AgentEvent as PiAgentEvent } from '@earendil-works/pi-agent-core'
 import type { Message, Model } from '@earendil-works/pi-ai/compat'
 import { getSubagentProfile, type SubagentProfile } from './subagent-manager'
@@ -22,7 +23,8 @@ import {
   AskUserResolver
 } from './openpipal-product-tools'
 import { buildMcpBridgeTools } from './pi-mcp-bridge'
-import { buildPiCoreExecutionTools } from './agent-runtime/pi-core-execution-tools'
+import { buildPiCoreExecutionTools, openCloudExecutionTools } from './agent-runtime/pi-core-execution-tools'
+import { cloudComputerRuntimeNote } from './agent-runtime/openpipal-prompt-core'
 import { loadPiCoreSkillCatalog } from './agent-runtime/pi-core-skills'
 import {
   getWorkingDir,
@@ -34,6 +36,7 @@ import {
   resolveConversationModelConfig,
   withSessionStreamOptions,
   createModelPayloadAdapter,
+  resolveAuxThinkingLevel,
   type ModelConfig,
 } from './config-manager'
 import { createStableContextTransform } from './context-window-policy'
@@ -42,10 +45,11 @@ import { formatHookStatusForPrompt, loadActiveHooks, type HookScope } from './ho
 import { hasHandlers, runAgentEndHooks, runBeforeAgentStartHooks, type HookChain } from './hooks/hook-chain'
 import type { HookToolCallRecord } from './hooks/hook-types'
 import { PiCoreToolAuthorizer, composePiCoreAfterToolCall, composePiCoreBeforeToolCall } from './agent-runtime/pi-core-tool-adapter'
-import { getWorkspace, readToolsConfig, type AgentToolsConfig } from './agent-workspace-store'
-import { buildTeamPromptLayer, intersectToolsConfig, resolveTeamScope, type TeamScope } from './team-store'
-import { parseFrontmatter } from '../shared/frontmatter'
-import { isolatedStreamSimple } from './isolated-stream-signal'
+import { readToolsConfig } from './agent-workspace-store'
+import { appendUsageRecord } from './usage-log'
+import { intersectToolsConfig, resolveTeamScope } from './team-store'
+import { DEFAULT_AGENT_ID } from '../shared/agent-identity'
+import { isolatedChildStreamSimple } from './isolated-stream-signal'
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import type { ChatSource } from './agent-runtime/contracts'
 import { filterToolsForChatSource } from './agent-runtime/source-tool-policy'
@@ -67,21 +71,19 @@ const SUBAGENT_TOOL_BLACKLIST: ReadonlySet<string> = new Set([
   'present_to_user',
   'set_rule', // 规则是用户对主 agent 说的；子 agent 替用户定规则等于越权
   'subagent', // P3 注册 subagent 工具后生效——同进程嵌套套娃
-  'manage_team', // 团队的名单与章程只有 Lead 在人在场时能动
+  'manage_team', // 项目的名字与章程只在主人在场的项目对话里改
+  'team_thread', // 开任务是主对话的事；子 agent 再开任务就成了自己给自己派活
   'conversations', // 跨会话是主 agent 以本对话名义做的事；子代理替它给别的对话发消息等于冒名
 ])
 
-/** 成员一次交接最多跑多少轮（成员是完整的 Pal，比 explorer 这类档位要多；仍是 runaway 安全网） */
-const MEMBER_MAX_TURNS = 60
-
 export interface RunChildAgentOptions {
-  /** profile 名（必须在 ~/.openpipal/subagents/ 已注册）；交接给团队成员（pal）时不用 */
-  profile?: string
+  /** profile 名（必须在 ~/.openpipal/subagents/ 已注册） */
+  profile: string
   /**
-   * 团队交接：成员的 Pal id。成员以自己的人设 / 记忆 / 技能 / 规则起跑，再叠团队层（成员版）；
-   * 工具 = 成员配置 ∩ 团队边界，工作目录 = 父级本轮的（团队的），source 继承父级。深度 1：成员不能再交接。
+   * 父对话是团队（项目）对话时：帮手在这个项目的范围里跑——安全租户是这个团队（能读 teams/<id>/，只能写 memory/ 与 shared/），
+   * 工具 = 档位白名单 ∩ 项目的工具边界（tools/config.json），项目的规则照样过、天花板照样压，工作目录 = 父级本轮的。
+   * 2026-12-01 之前这里还有一条"交接给团队成员（pal）"的路，项目里没有成员之后删了。
    */
-  pal?: string
   teamId?: string
   channel?: string
   /** 主 agent 委派的任务描述（会作为子 agent 的第一条 user message） */
@@ -112,6 +114,8 @@ export interface RunChildAgentOptions {
   workingDir?: string
   /** Parent conversation's model preset selection; undefined follows the global default. */
   modelPresetId?: string
+  /** 父对话开着云电脑：子 agent 的命令和文件也落在那台上（项目对话是项目那台） */
+  cloudComputer?: boolean
 }
 
 export interface ChildAgentUpdate {
@@ -127,8 +131,6 @@ export interface ChildAgentUpdate {
 }
 
 export interface ChildAgentResult {
-  /** 交接给团队成员时：成员的 Pal id（交接卡按它取 mark 与名字） */
-  palId?: string
   /** 子 agent 完整 message history */
   messages: Message[]
   /** 子 agent 最后一条 assistant message 的 text content（汇报给主 agent 的内容） */
@@ -210,69 +212,22 @@ function filterTools(allTools: AgentTool[], profile: SubagentProfile): AgentTool
   return tools
 }
 
-interface TeamMemberRun {
-  palId: string
-  scope: TeamScope
-  profile: SubagentProfile
-  toolsConfig: AgentToolsConfig
-  /** 团队天花板压下来的档位；auto 天花板对成员就是"不设"（成员本来也没有档位开关） */
-  permissionTier?: PermissionTier
-}
-
-/**
- * 交接给团队成员：成员本人的人设 + 团队层（成员版）+ 成员记忆，包装成一个临时 profile。
- * 名单校验在这里再做一遍（工具层已经校过）：runner 是库函数，别的入口也可能直接调。
- */
-function resolveTeamMemberRun(options: RunChildAgentOptions): TeamMemberRun {
-  const palId = options.pal!
-  if (!options.teamId) throw new Error('交接给成员只能在团队话题里（缺 teamId）')
-  const scope = resolveTeamScope(options.teamId, options.channel)
-  if (!scope) throw new Error(`团队 ${options.teamId}${options.channel ? ` › ${options.channel}` : ''} 不存在或没有成员`)
-  const member = scope.members.find(m => m.id === palId)
-  if (!member) throw new Error(`「${palId}」不在团队名单里`)
-  const workspace = getWorkspace(palId)
-  if (!workspace) throw new Error(`成员 ${member.name} 的目录读不到`)
-  let prompt = parseFrontmatter(workspace.agentMd || '').body
-  prompt += `\n\n${buildTeamPromptLayer(scope, palId, 'member')}`
-  if (workspace.memories.length > 0) {
-    prompt += '\n\n## 你的记忆\n\n以下是你积累的领域知识和用户偏好，请在回答时参考：\n\n'
-    for (const mem of workspace.memories) {
-      const content = mem.content.replace(/^---[\s\S]*?---\n*/m, '').trim()
-      if (content) prompt += `### ${mem.name}\n${content}\n\n`
-    }
-  }
-  return {
-    palId,
-    scope,
-    profile: {
-      name: member.name,
-      description: member.description || '',
-      maxTurns: MEMBER_MAX_TURNS,
-      systemPrompt: prompt.trim(),
-      filePath: workspace.dir,
-      builtIn: false
-    },
-    toolsConfig: intersectToolsConfig(readToolsConfig(palId), scope.toolsConfig),
-    ...(scope.tier === 'readonly' ? { permissionTier: 'readonly' as const } : {})
-  }
-}
-
 /**
  * 启动一个子 Agent 完成委派任务。
  * 同进程 new Agent() — 与主 Agent 隔离 message history、隔离 token 计数，
  * 但共享 OpenPipal 工具栈和 MCP 连接。
  */
 export async function runChildAgent(options: RunChildAgentOptions): Promise<ChildAgentResult> {
-  const member = options.pal ? resolveTeamMemberRun(options) : null
-  const profile = member ? member.profile : getSubagentProfile(options.profile ?? '')
+  const profile = getSubagentProfile(options.profile)
   if (!profile) {
     throw new Error(
       `Unknown subagent profile: "${options.profile}". ` +
       `Run 'ls ~/.openpipal/subagents/' to check available profiles.`
     )
   }
-  // 成员以自己的身份跑：技能 / 工具配置 / 租户边界都按成员的目录算；普通档位沿用父级的
-  const childWorkspaceId = member ? member.palId : options.workspaceId
+  // 父对话是项目对话：帮手在项目的范围里跑（租户 / 工具边界 / 规则 / 天花板都按这个项目）。项目没了就报错，不悄悄放宽成普通档位
+  const team = options.teamId ? resolveTeamScope(options.teamId, options.channel) : null
+  if (options.teamId && !team) throw new Error(`项目 ${options.teamId}${options.channel ? ` › ${options.channel}` : ''} 不存在`)
 
   // 1. system prompt: profile body + 可选 persona + 技能段
   //    子 agent 此前完全拿不到技能索引（不走 buildSystemPrompt）——这里补上，
@@ -280,9 +235,9 @@ export async function runChildAgent(options: RunChildAgentOptions): Promise<Chil
   const basePrompt = options.persona
     ? `${profile.systemPrompt}\n\n## 本次任务的附加指引（来自主 agent）\n${options.persona}`
     : profile.systemPrompt
-  const skillCatalog = await loadPiCoreSkillCatalog({ workspaceId: childWorkspaceId })
+  const skillCatalog = await loadPiCoreSkillCatalog({ workspaceId: options.workspaceId })
   let systemPrompt = basePrompt + skillCatalog.promptSection
-  // 成员这一趟的生命周期信号：规则处理函数与授权都看它；父级 abort 或本趟结束都收掉
+  // 这一趟的生命周期信号：规则处理函数与授权都看它；父级 abort 或本趟结束都收掉
   const lifecycle = new AbortController()
 
   // 2. 工具构建：复用主 agent 的工具工厂（保证子 agent 看到的工具与主 agent 一致）
@@ -290,20 +245,35 @@ export async function runChildAgent(options: RunChildAgentOptions): Promise<Chil
   //    （已在黑名单），传一个空 resolver 即可
   const askUserResolver = new AskUserResolver()
   const source = options.source ?? 'desktop'
-  const toolsCfg = member ? member.toolsConfig : (options.workspaceId ? readToolsConfig(options.workspaceId) : undefined)
+  // 工具边界：父级 Pal 自己的配置；项目对话里再 ∩ 项目的（项目对话没有 Pal，就是项目的）
+  const palTools = options.workspaceId ? readToolsConfig(options.workspaceId) : undefined
+  const toolsCfg = team ? intersectToolsConfig(palTools, team.toolsConfig) : palTools
+  // 项目的天花板：readonly 压给帮手；auto / full 对帮手就是"不设"（它本来也没有档位开关）
+  const permissionTier: PermissionTier | undefined = team?.tier === 'readonly' ? 'readonly' : undefined
   // The parent Runtime has already resolved this turn's cwd. Keep product tools,
   // execution backend and the security hook on that exact same directory.
   const workingDir = options.workingDir || toolsCfg?.workingDir || getWorkingDir()
-  const execution = buildPiCoreExecutionTools(workingDir)
+  // 父对话开着云电脑：同一台（项目对话是项目那台），开不起来就让这次委派报错，不悄悄退回本机
+  const cloud = options.cloudComputer && options.conversationId
+    ? await openCloudExecutionTools({ conversationId: options.conversationId, teamId: options.teamId, workingDir })
+    : undefined
+  const cloudScope = cloud ? { cloudComputer: { staysLocal: cloud.staysLocal } } : {}
+  if (cloud) systemPrompt += `\n\n${cloudComputerRuntimeNote(true, cloud.status)}`
+  // 沙箱的租户墙与下面安全员的 scope 用同一份身份：父级的 Pal（项目对话没有）+ 项目
+  const execution = cloud?.bundle ?? buildPiCoreExecutionTools(workingDir, {}, undefined, {
+    workspaceId: options.workspaceId,
+    teamId: team?.teamId,
+    ...(team ? { keepOut: taskRepoSource(workingDir) } : {})
+  })
   try {
   const productTools = buildOpenPipalProductTools(source, askUserResolver, {
     roleName: options.roleName,
     workingDir,
-    workspaceId: childWorkspaceId,
+    workspaceId: options.workspaceId,
     conversationId: options.conversationId,
     disabledTools: toolsCfg?.disabledTools,
     executeCodeBackend: execution.executeCode,
-    permissionTier: member?.permissionTier,
+    permissionTier,
   })
   const executionTools: AgentTool[] = execution.tools.map((tool) => ({
     ...tool,
@@ -317,11 +287,11 @@ export async function runChildAgent(options: RunChildAgentOptions): Promise<Chil
       disabledTools: toolsCfg?.disabledTools,
       roleName: options.roleName,
       conversationId: options.conversationId,
-      permissionTier: member?.permissionTier
+      permissionTier
     }
   )
-  // 成员的 MCP 白名单 = 成员 ∩ 团队；普通档位沿用旧行为（不过滤，跟父级同一份）
-  const mcpTools = buildMcpBridgeTools(member ? toolsCfg?.mcpServers : undefined, options.conversationId, source)
+  // 项目对话里 MCP 白名单 = 项目的（∩ 父级 Pal 的）；普通档位沿用旧行为（不过滤，跟父级同一份）
+  const mcpTools = buildMcpBridgeTools(team ? toolsCfg?.mcpServers : undefined, options.conversationId, source)
   // 双重保险，与主 pi-core 路径对齐（见 pi-core-tool-adapter.ts）：每个工具单独盖 executionMode:
   // 'sequential'，不只靠下面 Agent 的全局 toolExecution 兜底——万一某天全局开关被改掉/漏配，
   // 子 agent 的工具仍强制串行执行。
@@ -329,22 +299,23 @@ export async function runChildAgent(options: RunChildAgentOptions): Promise<Chil
     filterToolsForChatSource(source, [...builtinTools, ...mcpTools]),
     profile
   ).map((tool) => ({ ...tool, executionMode: 'sequential' as const }))
-  // 成员不开自己的子代理这条 2026-09-18 做过对照实验（tests/e2e/member-subagent-experiment-live.spec.ts）：
-  // 60 篇 / 300 篇作文交给成员，给了它通用 subagent 也一次没用，产出与不给时一样；
-  // 300 篇时组长自己分了 6 批交接，没有一趟撞 60 轮。黑名单照旧，别再为"兼容性"放开。
+  // 子 agent 不开自己的子代理这条 2026-09-18 做过对照实验（tests/e2e/member-subagent-experiment-live.spec.ts，当时交接给的是团队成员；用例 2026-12-01 已删，在 git 历史里）：
+  // 60 篇 / 300 篇作文交下去，给了它通用 subagent 也一次没用，产出与不给时一样；
+  // 300 篇时上面自己分了 6 批交，没有一趟撞 60 轮。黑名单照旧，别再为"兼容性"放开。
 
-  // 2b. 团队规则（设计稿 §5 第③层"规则加硬拦"）：成员也过——自己的 hooks/ + 团队的 rules/（+ 频道的）。
-  //     普通档位（explorer / advisor）沿用旧行为：不装规则，只过安全员。
+  // 2b. 项目规则（设计稿 §5 第③层"规则加硬拦"）：项目对话里请来的帮手也过——项目的 rules/（+ 频道的）和插件的规则，
+  //     与以前交接给成员时同一套（成员那时还带它自己的 hooks/，帮手没有自己的目录）。
+  //     普通对话里的档位（explorer / advisor）沿用旧行为：不装规则，只过安全员。
   let hookChain: HookChain | undefined
-  if (member) {
+  if (team) {
     const hookScope: HookScope = {
-      workspaceId: member.palId,
-      teamId: member.scope.teamId,
-      ...(member.scope.channel ? { channel: member.scope.channel } : {})
+      workspaceId: options.workspaceId,
+      teamId: team.teamId,
+      ...(team.channel ? { channel: team.channel } : {})
     }
     try {
       const active = await loadActiveHooks(undefined, hookScope)
-      for (const failure of active.failures) console.warn(`[Hooks] 成员 ${profile.name} 的规则 ${failure.id} 没生效：${failure.error}`)
+      for (const failure of active.failures) console.warn(`[Hooks] 子 agent ${profile.name} 的规则 ${failure.id} 没生效：${failure.error}`)
       const status = formatHookStatusForPrompt(active.report, [], active.agentScanError)
       if (status) systemPrompt = `${systemPrompt}\n\n${status}`
       if (active.hooks.length > 0) {
@@ -354,19 +325,20 @@ export async function runChildAgent(options: RunChildAgentOptions): Promise<Chil
             conversationId: options.conversationId,
             workingDir,
             roleName: options.roleName,
-            workspaceId: member.palId,
-            agentId: member.palId,
+            workspaceId: options.workspaceId,
+            // 项目对话一律以默认助手跑（agent-overrides），帮手替它干活
+            agentId: options.workspaceId ?? DEFAULT_AGENT_ID,
             source,
             signal: lifecycle.signal
           }
         }
-        console.log(`[Hooks] 成员 ${profile.name} 生效 ${active.hooks.length} 条规则：${active.hooks.map(h => h.id).join(', ')}`)
+        console.log(`[Hooks] 子 agent ${profile.name} 生效 ${active.hooks.length} 条规则：${active.hooks.map(h => h.id).join(', ')}`)
         if (hasHandlers(hookChain, 'before_agent_start')) {
           systemPrompt = await runBeforeAgentStartHooks(hookChain, { type: 'before_agent_start', prompt: options.task, systemPrompt })
         }
       }
     } catch (error) {
-      console.warn(`[Hooks] 成员 ${profile.name} 规则加载异常，本趟不带规则：${error instanceof Error ? error.message : String(error)}`)
+      console.warn(`[Hooks] 子 agent ${profile.name} 规则加载异常，本趟不带规则：${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -386,29 +358,31 @@ export async function runChildAgent(options: RunChildAgentOptions): Promise<Chil
   // 确保对应 provider 的 API key 已设到环境变量
   ensurePiApiKeyFor(model.provider, modelConfig)
 
-  // 4. 创建子 Agent — 默认关 thinking（throw-away 上下文不值得 thinking 成本）
+  // 4. 创建子 Agent — 普通子代理默认关 thinking（throw-away 上下文不值得 thinking 成本）。
+  //    项目对话里的帮手不关：独立验收要判"最简陋的三处"，以前交接给的成员一直带着思考（2026-11-13 评测：不让想就只能凭第一反应）。
+  //    档位按模型能力给（和主对话的默认一样是 low）；模型不支持思考时仍是 off
   const agent = new Agent({
     initialState: {
       systemPrompt,
       model,
       tools: allTools,
-      thinkingLevel: 'off',
+      thinkingLevel: team ? resolveAuxThinkingLevel(modelConfig, model) : 'off',
       messages: [],
     },
     toolExecution: 'sequential',
     // 子 agent 的档位（advisor 等）可能与主会话不同 provider key——同款注入防并发互踩
-    streamFn: withSessionStreamOptions(isolatedStreamSimple, modelConfig),
+    streamFn: withSessionStreamOptions(isolatedChildStreamSimple, modelConfig),
     // 子 agent 同样过三层安全（分类/审计/路径黑名单）——不挂 hook 时 Pi 直接跳过整段检查，
     // advisor 的 read 可以无审计读 ~/.ssh。needs_confirmation 走会话的内联授权卡（同一个 conversationId，
     // 卡出现在这条话题里）；没有渲染层时由默认 handler 拒绝。
-    // 团队成员：规则 → 安全员，与主链路同一份组合（pi-core-tool-adapter），规则拦下的也进审计。
-    ...(member
+    // 项目对话里的帮手：规则 → 安全员，与主链路同一份组合（pi-core-tool-adapter），规则拦下的也进审计。
+    ...(team
       ? {
           beforeToolCall: composePiCoreBeforeToolCall({
             authorizer: new PiCoreToolAuthorizer({
               conversationId: options.conversationId,
-              scope: { workspaceId: member.palId, workingDir, teamId: member.scope.teamId },
-              tier: member.permissionTier
+              scope: { workspaceId: options.workspaceId, workingDir, teamId: team.teamId, ...cloudScope },
+              tier: permissionTier
             }),
             hookChain,
             isInterrupted: () => false
@@ -417,8 +391,9 @@ export async function runChildAgent(options: RunChildAgentOptions): Promise<Chil
         }
       : {
           beforeToolCall: createSecurityHook(options.conversationId, undefined, {
-            workspaceId: childWorkspaceId,
+            workspaceId: options.workspaceId,
             workingDir,
+            ...cloudScope,
           }, undefined)
         }),
     // 与主 Agent 同一口径：只限制异常大的单条工具结果，不按年龄/消息数卸载历史。
@@ -467,6 +442,16 @@ export async function runChildAgent(options: RunChildAgentOptions): Promise<Chil
             usage.cacheRead += u.cacheRead || 0
             usage.cacheWrite += u.cacheWrite || 0
             usage.cost += u.cost?.total || 0
+            // 子代理的每次调用也进用量流水（记在派它的那条对话名下）：今日用量卡和评测花费都按这份流水算，
+            // 以前这部分只跟着工具卡片走，卡片不落盘的地方（无人值守的任务）钱就没处查
+            const prompt = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0)
+            appendUsageRecord({
+              kind: 'call', conv: (options.conversationId || '').slice(0, 8), model: String((model as { id?: string }).id || 'unknown'), seq: usage.turns,
+              input: u.input || 0, cacheRead: u.cacheRead || 0, cacheWrite: u.cacheWrite || 0, output: u.output || 0,
+              prompt, hit: prompt > 0 ? Math.round(((u.cacheRead || 0) / prompt) * 100) : 0,
+              trailTok: 0, trailMsgs: 0, histMsgs: childMessages.length, compacted: false,
+              cost: u.cost?.total || 0, actor: profile.name
+            })
           }
           if (msg.stopReason) stopReason = msg.stopReason
           if (msg.errorMessage) lastError = msg.errorMessage
@@ -542,7 +527,7 @@ export async function runChildAgent(options: RunChildAgentOptions): Promise<Chil
   }
 
   const finalText = modelFallbackNote + extractFinalText(childMessages)
-  // 成员的规则也有收工事件：与主链路同一份语义（被停止 / 出错也跑，信号只受超时约束）
+  // 项目规则也有收工事件：与主链路同一份语义（被停止 / 出错也跑，信号只受超时约束）
   if (hookChain && hasHandlers(hookChain, 'agent_end')) {
     await runAgentEndHooks(hookChain, {
       type: 'agent_end',
@@ -552,11 +537,10 @@ export async function runChildAgent(options: RunChildAgentOptions): Promise<Chil
       toolCalls
     })
   }
-  console.log(`[Subagent] 收工 profile="${profile.name}"${member ? '（成员）' : ''}：${usage.turns} 轮，in ${usage.input} / out ${usage.output} tokens${lastError ? `，出错 ${String(lastError).slice(0, 80)}` : ''}`)
+  console.log(`[Subagent] 收工 profile="${profile.name}"${team ? '（项目里）' : ''}：${usage.turns} 轮，in ${usage.input} / out ${usage.output} tokens${lastError ? `，出错 ${String(lastError).slice(0, 80)}` : ''}`)
   emit(lastError ? 'error' : 'complete')
 
   return {
-    ...(member ? { palId: member.palId } : {}),
     messages: childMessages,
     finalText,
     usage,

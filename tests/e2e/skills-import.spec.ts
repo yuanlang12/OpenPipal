@@ -88,7 +88,7 @@ test.use({ viewport: { width: 1000, height: 700 } })
 async function openSkillsTab(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   // 侧栏有 icon/展开两种形态,合并选择器都能命中。
   // 入口从「技能和工具」改名成「插件」(shell.navigation.plugins / toolsHub.title)之后,
   // 这里一直点不到,四条用例全卡在这一步 —— 改名时测试没跟着改。

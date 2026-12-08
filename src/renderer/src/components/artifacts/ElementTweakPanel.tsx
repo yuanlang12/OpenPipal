@@ -57,8 +57,8 @@ const toNum = (v: string): number => {
 }
 
 const pillCls =
-  'h-7 min-w-0 flex-1 px-3 rounded-full border border-[#e4dbc9] dark:border-[#4a4438] bg-white dark:bg-[#3a352e] text-[12px] text-[#3d3527] dark:text-[#ecE3d4] outline-none focus:border-[#c9a876] dark:focus:border-[#8a7550] transition-colors'
-const rowLabelCls = 'shrink-0 w-[76px] text-[12px] leading-tight break-words text-[#7a6f5c] dark:text-[#b3a68e]'
+  'h-7 min-w-0 flex-1 px-3 rounded-full border border-[#e4dbc9] dark:border-[#4a4438] bg-white dark:bg-[#3a352e] text-sw-sm text-[#3d3527] dark:text-[#ecE3d4] outline-none focus:border-[#c9a876] dark:focus:border-[#8a7550] transition-colors'
+const rowLabelCls = 'shrink-0 w-[76px] text-sw-sm leading-tight break-words text-[#7a6f5c] dark:text-[#b3a68e]'
 const groupCls = 'divide-y divide-[#e9e1d2] dark:divide-[#443e34]'
 const rowCls = 'flex items-center gap-2 py-2'
 
@@ -86,7 +86,7 @@ function ColorField({ testId, value, onChange }: { testId: string; value: string
           className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
         />
       </span>
-      <span className="truncate text-[11px]">{hexToRgbText(hex)}</span>
+      <span className="truncate text-sw-xs">{hexToRgbText(hex)}</span>
     </div>
   )
 }
@@ -101,9 +101,9 @@ function PxField({ testId, value, onChange, min }: { testId: string; value: stri
         min={min}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full min-w-0 bg-transparent outline-none text-[12px]"
+        className="w-full min-w-0 bg-transparent outline-none text-sw-sm"
       />
-      <span className="shrink-0 text-[10px] text-[#9a8f78] dark:text-[#8a7d68]">px</span>
+      <span className="shrink-0 text-sw-xs text-[#9a8f78] dark:text-[#8a7d68]">px</span>
     </div>
   )
 }
@@ -191,7 +191,7 @@ export function ElementTweakPanel({ tagName, initial, maxHeight, onLivePreview, 
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           placeholder={t('artifacts.canvas.tweak.descriptionPlaceholder')}
-          className="flex-1 min-w-0 h-6 bg-transparent outline-none text-[12px] text-[#3d3527] dark:text-[#ecE3d4] placeholder:text-[#a89b82] dark:placeholder:text-[#8a7d68]"
+          className="flex-1 min-w-0 h-6 bg-transparent outline-none text-sw-sm text-[#3d3527] dark:text-[#ecE3d4] placeholder:text-[#a89b82] dark:placeholder:text-[#8a7d68]"
         />
         <button
           type="button"
@@ -211,7 +211,7 @@ export function ElementTweakPanel({ tagName, initial, maxHeight, onLivePreview, 
 
       {/* 灰底 section 头：选中元素标签名 + 拖动把手(仅视觉) */}
       <div className="flex items-center justify-between px-3 py-1.5 bg-[#ebe4d6] dark:bg-[#332e27] shrink-0">
-        <span data-testid="tweak-tag-name" className="text-[11px] font-mono font-semibold text-[#5a5140] dark:text-[#c9bda3]">
+        <span data-testid="tweak-tag-name" className="text-sw-xs font-mono font-semibold text-[#5a5140] dark:text-[#c9bda3]">
           {tagName || 'element'}
         </span>
         <GripVertical size={13} className="text-[#b3a68e] dark:text-[#6b6250]" />
@@ -233,7 +233,7 @@ export function ElementTweakPanel({ tagName, initial, maxHeight, onLivePreview, 
                   onChange={(e) => update({ text: e.target.value })}
                   onBlur={() => setTextFocused(false)}
                   rows={4}
-                  className="w-full min-w-0 px-3 py-1.5 rounded-2xl border border-[#e4dbc9] dark:border-[#4a4438] bg-white dark:bg-[#3a352e] text-[12px] text-[#3d3527] dark:text-[#ecE3d4] outline-none resize-none"
+                  className="w-full min-w-0 px-3 py-1.5 rounded-2xl border border-[#e4dbc9] dark:border-[#4a4438] bg-white dark:bg-[#3a352e] text-sw-sm text-[#3d3527] dark:text-[#ecE3d4] outline-none resize-none"
                 />
               ) : (
                 <input
@@ -397,7 +397,7 @@ export function ElementTweakPanel({ tagName, initial, maxHeight, onLivePreview, 
         <button
           data-testid="tweak-cancel"
           onClick={onCancel}
-          className="h-7 px-4 rounded-full text-[12px] text-[#7a6f5c] dark:text-[#b3a68e] bg-[#ebe4d6] dark:bg-[#3a352e] hover:bg-[#e4dbc9] dark:hover:bg-[#443e34] transition-colors"
+          className="h-7 px-4 rounded-full text-sw-sm text-[#7a6f5c] dark:text-[#b3a68e] bg-[#ebe4d6] dark:bg-[#3a352e] hover:bg-[#e4dbc9] dark:hover:bg-[#443e34] transition-colors"
         >
           {t('artifacts.canvas.tweak.cancel')}
         </button>
@@ -406,7 +406,7 @@ export function ElementTweakPanel({ tagName, initial, maxHeight, onLivePreview, 
           onClick={() => onConfirm(fields, description)}
           title={t('artifacts.canvas.tweak.confirm')}
           aria-label={t('artifacts.canvas.tweak.confirm')}
-          className="h-7 w-7 rounded-full flex items-center justify-center text-[13px] font-medium bg-[#3d3527] text-[#f5f1ea] dark:bg-[#ecE3d4] dark:text-[#2b2721] hover:opacity-90 transition-opacity"
+          className="h-7 w-7 rounded-full flex items-center justify-center text-sw-base font-medium bg-[#3d3527] text-[#f5f1ea] dark:bg-[#ecE3d4] dark:text-[#2b2721] hover:opacity-90 transition-opacity"
         >
           ✓
         </button>

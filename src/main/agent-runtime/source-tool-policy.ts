@@ -17,6 +17,8 @@ export const SCHEDULER_BLOCKED_TOOL_NAMES = [
 const schedulerBlockedTools = new Set<string>(SCHEDULER_BLOCKED_TOOL_NAMES)
 
 export function isToolBlockedForChatSource(source: ChatSource, toolName: string): boolean {
+  // 远程页（主人经对外端口进来）旁边没有浏览器插件：浏览器控制那一组会去开这台机器上别人连着的浏览器，不给
+  if (source === 'remote') return toolName.startsWith('browser_')
   return source === 'scheduler' && (
     schedulerBlockedTools.has(toolName) ||
     toolName.startsWith('browser_')
@@ -27,6 +29,6 @@ export function filterToolsForChatSource<TTool extends { name: string }>(
   source: ChatSource,
   tools: TTool[]
 ): TTool[] {
-  if (source !== 'scheduler') return tools
+  if (source !== 'scheduler' && source !== 'remote') return tools
   return tools.filter(tool => !isToolBlockedForChatSource(source, tool.name))
 }

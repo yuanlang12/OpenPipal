@@ -146,9 +146,11 @@ export function loadProjectContext(workingDir: string | null | undefined): Proje
   }
 
   // Agent 自己的草稿工作区不是"项目"：那里的 md 是它自己写的产物，注入等于自问自答
-  if (isWithin(cwd, canonical(getDataRoot()))) return null
-
+  // （例外：项目任务的仓库副本——App 用 git clone --shared 建的，对象借主人的仓库读（.git/objects/info/alternates），那是用户的仓库，不是草稿）
   const repoRoot = findRepoRoot(cwd)
+  const dataRoot = canonical(getDataRoot())
+  if (isWithin(cwd, dataRoot) && !(repoRoot && isWithin(repoRoot, path.join(dataRoot, 'teams')) && existsSync(path.join(repoRoot, '.git', 'objects', 'info', 'alternates')))) return null
+
   const boundary = repoRoot ?? cwd
 
   // [repoRoot .. cwd]，外层在前

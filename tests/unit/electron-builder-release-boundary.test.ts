@@ -186,7 +186,6 @@ describe('Electron Builder release boundary', () => {
       (entry) => normalizeResourcePath(entry.from) === 'resources/dc-runtime'
     )
 
-    expect(dcRuntime?.filter).toContain('!backup-pre-w1/**')
     expect(sources).not.toContain('resources/brand')
     expect(sources).not.toContain('resources/skills-legacy')
   })

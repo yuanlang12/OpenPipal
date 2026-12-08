@@ -313,8 +313,8 @@ export function DesignSystemFiles({
             <ChevronRight className={`w-3 h-3 shrink-0 text-surface-400 transition-transform ${open ? 'rotate-90' : ''}`} />
             <Folder className="w-4 h-4 shrink-0 text-brand-500" strokeWidth={1.75} />
             <span className="min-w-0 flex-1">
-              <span className="block text-[12.5px] text-surface-800 truncate">{n.name}</span>
-              <span className="block text-[10.5px] text-surface-400">
+              <span className="block text-sw-sm text-surface-800 truncate">{n.name}</span>
+              <span className="block text-sw-xs text-surface-400">
                 {t('designSystemBrowser.files.folder')}
                 {' · '}
                 {count
@@ -322,7 +322,7 @@ export function DesignSystemFiles({
                   : t('designSystemBrowser.files.emptyFolder')}
               </span>
             </span>
-            <span className="text-[10.5px] text-surface-300 shrink-0">—</span>
+            <span className="text-sw-xs text-surface-300 shrink-0">—</span>
           </button>
           {open && (n.children || []).map(c => renderRow(c, depth + 1))}
         </div>
@@ -346,14 +346,14 @@ export function DesignSystemFiles({
       >
         <KindIcon kind={k} className={`w-4 h-4 shrink-0 ${isSel ? 'text-white/90' : 'text-surface-400'}`} />
         <span className="min-w-0 flex-1">
-          <span className="block text-[12.5px] truncate">{n.name}</span>
-          <span className={`block text-[10.5px] truncate ${isSel ? 'text-white/70' : 'text-surface-400'}`}>
+          <span className="block text-sw-sm truncate">{n.name}</span>
+          <span className={`block text-sw-xs truncate ${isSel ? 'text-white/70' : 'text-surface-400'}`}>
             {subtitleOverride || fileKindLabel(n.name, k, t)}
           </span>
         </span>
         <span
           title={n.mtime ? formatLocaleDateTime(n.mtime, locale) : undefined}
-          className={`text-[10.5px] shrink-0 ${isSel ? 'text-white/70' : 'text-surface-400'}`}
+          className={`text-sw-xs shrink-0 ${isSel ? 'text-white/70' : 'text-surface-400'}`}
         >
           {n.mtime ? formatRelativeTime(n.mtime, locale) : '—'}
         </span>
@@ -364,13 +364,13 @@ export function DesignSystemFiles({
   const list = (
     <div data-testid="ds-files-list" className="overflow-y-auto min-h-0 flex-1">
       {sections.length === 0 && (
-        <p className="px-4 py-6 text-xs text-surface-400">
+        <p className="px-4 py-6 text-sw-sm text-surface-400">
           {t('designSystemBrowser.files.emptySystem')}
         </p>
       )}
       {sections.map(s => (
         <section key={s.key} data-testid="ds-files-section">
-          <div className="px-3 py-1.5 flex items-center justify-between text-[10px] font-medium uppercase tracking-wide text-surface-400 bg-surface-50 dark:bg-surface-50/60 border-y border-surface-100">
+          <div className="px-3 py-1.5 flex items-center justify-between text-sw-xs font-medium uppercase tracking-wide text-surface-400 bg-surface-50 dark:bg-surface-50/60 border-y border-surface-100">
             <span>{t(`designSystemBrowser.files.sections.${s.key}`)}</span>
             <span className="tabular-nums">{s.items.length}</span>
           </div>
@@ -394,7 +394,7 @@ export function DesignSystemFiles({
   const detail = (
     <div data-testid="ds-files-detail" className="flex-1 min-h-0 overflow-y-auto">
       {!node ? (
-        <div className="h-full flex items-center justify-center text-xs text-surface-400">
+        <div className="h-full flex items-center justify-center text-sw-sm text-surface-400">
           {t('designSystemBrowser.files.selectFile')}
         </div>
       ) : (
@@ -404,7 +404,7 @@ export function DesignSystemFiles({
             <button
               data-testid="ds-files-back"
               onClick={() => onSelect(null)}
-              className="mb-3 inline-flex items-center gap-1 text-[11px] text-surface-500 hover:text-surface-700"
+              className="mb-3 inline-flex items-center gap-1 text-sw-xs text-surface-500 hover:text-surface-700"
             >
               <ArrowLeft size={12} /> {t('designSystemBrowser.files.actions.back')}
             </button>
@@ -437,7 +437,7 @@ export function DesignSystemFiles({
           {textTruncated && (
             <div
               data-testid="ds-files-truncated"
-              className="mb-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+              className="mb-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sw-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
             >
               {t('designSystemBrowser.files.truncated')}
             </div>
@@ -448,14 +448,14 @@ export function DesignSystemFiles({
             </div>
           )}
           {isText && meta !== 'doc' && text !== null && (
-            <pre className={`p-3 rounded-lg border border-surface-200 dark:border-surface-200 bg-surface-50 dark:bg-surface-0 text-[11px] font-mono leading-relaxed text-surface-700 dark:text-surface-300 whitespace-pre-wrap break-all ${
+            <pre className={`p-3 rounded-lg border border-surface-200 dark:border-surface-200 bg-surface-50 dark:bg-surface-0 text-sw-xs font-mono leading-relaxed text-surface-700 dark:text-surface-300 whitespace-pre-wrap break-all ${
               wide ? 'flex-1 min-h-0 overflow-auto' : 'max-h-[420px] overflow-auto'
             }`}>
               {text}
             </pre>
           )}
           {(previewFailed || (!isText && meta !== 'page' && meta !== 'image')) && (
-            <div className="px-3 py-6 rounded-lg border border-dashed border-surface-200 text-center text-[11px] text-surface-400">
+            <div className="px-3 py-6 rounded-lg border border-dashed border-surface-200 text-center text-sw-xs text-surface-400">
               {t('designSystemBrowser.files.unsupportedPreview')}
             </div>
           )}
@@ -466,7 +466,7 @@ export function DesignSystemFiles({
               <button
                 data-testid="ds-files-open"
                 onClick={openExternally}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-surface-200 text-[11px] text-surface-700 hover:bg-surface-50 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-surface-200 text-sw-xs text-surface-700 hover:bg-surface-50 transition-colors"
               >
                 <ExternalLink size={12} /> {t('designSystemBrowser.files.actions.open')}
               </button>
@@ -474,17 +474,17 @@ export function DesignSystemFiles({
                 <button
                   data-testid="ds-files-reveal"
                   onClick={revealInFinder}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-surface-200 text-[11px] text-surface-700 hover:bg-surface-50 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-surface-200 text-sw-xs text-surface-700 hover:bg-surface-50 transition-colors"
                 >
                   <FolderOpen size={12} /> {t('designSystemBrowser.files.actions.reveal')}
                 </button>
               )}
             </div>
-            <div className="mt-2.5 text-[13px] font-medium text-surface-800 break-all">{node.name}</div>
-            <div className="text-[11px] text-surface-500">
+            <div className="mt-2.5 text-sw-base font-medium text-surface-800 break-all">{node.name}</div>
+            <div className="text-sw-xs text-surface-500">
               {meta ? fileKindLabel(node.name, meta, t) : null}
             </div>
-            <div className="mt-1 text-[10.5px] text-surface-400">
+            <div className="mt-1 text-sw-xs text-surface-400">
               {[
                 node.mtime
                   ? t('designSystemBrowser.files.modified', {
@@ -497,7 +497,7 @@ export function DesignSystemFiles({
                 .filter(Boolean)
                 .join(' · ')}
             </div>
-            <div className="mt-1 text-[10px] font-mono text-surface-300 break-all">{node.rel}</div>
+            <div className="mt-1 text-sw-xs font-mono text-surface-300 break-all">{node.rel}</div>
           </div>
         </div>
       )}

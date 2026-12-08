@@ -3,7 +3,8 @@ import {
   acquireConversationExecution,
   ConversationExecutionBusyError,
   getConversationExecution,
-  isCurrentConversationExecution
+  isCurrentConversationExecution,
+  setConversationActivityListener
 } from '../../src/main/conversation-execution-coordinator'
 
 describe('process-wide conversation execution coordinator', () => {
@@ -134,5 +135,33 @@ describe('process-wide conversation execution coordinator', () => {
     expect(isCurrentConversationExecution('permission-owner', oldExecution.executionId)).toBe(false)
     expect(isCurrentConversationExecution('permission-owner', nextExecution.executionId)).toBe(true)
     nextExecution.release()
+  })
+
+  it('有没有活在跑：从没有到有、从有到没有各喊一声；同一条对话交棒给排队的不算停过；几条对话都停了才算没活', async () => {
+    const heard: boolean[] = []
+    setConversationActivityListener(running => heard.push(running))
+    try {
+      const first = await acquireConversationExecution({ conversationId: 'awake-a', owner: { entrypoint: 'scheduler', ownerId: 'thread' }, policy: 'wait' })
+      const queued = acquireConversationExecution({ conversationId: 'awake-a', owner: { entrypoint: 'scheduler', ownerId: 'thread-2' }, policy: 'wait' })
+      const other = await acquireConversationExecution({ conversationId: 'awake-b', owner: { entrypoint: 'desktop', ownerId: 'renderer' }, policy: 'supersede' })
+      expect(heard).toEqual([true])
+      first.release()
+      first.release() // 重复放开不重复记
+      const second = await queued
+      other.release()
+      expect(heard).toEqual([true])
+      second.release()
+      expect(heard).toEqual([true, false])
+      // 监听的人出错不影响执行权；中途才挂上监听、此刻正有活在跑，立刻补喊一声
+      setConversationActivityListener(() => { throw new Error('boom') })
+      const again = await acquireConversationExecution({ conversationId: 'awake-c', owner: { entrypoint: 'http', ownerId: 'acp' }, policy: 'reject' })
+      const late: boolean[] = []
+      setConversationActivityListener(running => late.push(running))
+      expect(late).toEqual([true])
+      again.release()
+      expect(late).toEqual([true, false])
+    } finally {
+      setConversationActivityListener(null)
+    }
   })
 })

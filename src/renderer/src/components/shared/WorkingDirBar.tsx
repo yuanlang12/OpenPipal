@@ -160,12 +160,12 @@ export function WorkingDirBar({ placement, className = '', trailing, recents }: 
           // min-w：这一排最多能挂四样（目录名 / 已读徽标 / 权限档位 / 清除），窄窗下总有东西要被截。
           // 目录名截成"che…"什么信息都不剩，徽标截成"已读…"照样读得懂——所以给目录名留个下限，
           // 让徽标先让位。
-          className="flex flex-1 min-w-[8rem] items-center gap-1.5 px-3 text-left text-[11px] text-surface-500 hover:text-surface-700 transition-colors"
+          className="flex flex-1 min-w-[8rem] items-center gap-1.5 px-3 text-left text-sw-xs text-surface-500 hover:text-surface-700 transition-colors"
         >
           <FolderOpen className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">{label}</span>
           {!workingDir && defaultDir && (
-            <span data-testid="working-dir-default-tag" className="shrink-0 rounded px-1 text-[10px] leading-4 bg-surface-100 text-surface-400">
+            <span data-testid="working-dir-default-tag" className="shrink-0 rounded px-1 text-sw-xs leading-4 bg-surface-100 text-surface-400">
               {t('chat.input.defaultWorkingDirectoryTag')}
             </span>
           )}
@@ -174,7 +174,7 @@ export function WorkingDirBar({ placement, className = '', trailing, recents }: 
           <span
             data-testid="working-dir-project-rules"
             title={ruleHint}
-            className="flex min-w-0 shrink items-center gap-1 pl-1 text-[11px] text-surface-400"
+            className="flex min-w-0 shrink items-center gap-1 pl-1 text-sw-xs text-surface-400"
           >
             <BookOpenCheck className="w-3 h-3 shrink-0" />
             <span className="truncate max-w-[9rem]">
@@ -200,14 +200,14 @@ export function WorkingDirBar({ placement, className = '', trailing, recents }: 
         <p
           role="alert"
           data-testid="working-dir-rejected"
-          className="mt-1 px-3 text-[11px] text-red-500 break-words"
+          className="mt-1 px-3 text-sw-xs text-red-500 break-words"
         >
           {rejected}
         </p>
       )}
       {recentDirs.length > 0 && (
         <div data-testid="working-dir-recents" className="mt-3">
-          <div className="flex items-center gap-1 px-1 pb-1 text-[10px] text-surface-400 select-none">
+          <div className="flex items-center gap-1 px-1 pb-1 text-sw-xs text-surface-400 select-none">
             <History className="w-3 h-3 shrink-0" />
             <span>{t('chat.input.recentWorkingDirs')}</span>
           </div>
@@ -220,8 +220,8 @@ export function WorkingDirBar({ placement, className = '', trailing, recents }: 
                 data-testid="working-dir-recent-item"
                 className="w-full flex items-baseline gap-2 px-3 py-1.5 text-left hover:bg-surface-50 transition-colors border-b border-border/60 dark:border-surface-200/60 last:border-b-0"
               >
-                <span className="text-[12px] text-ink-secondary shrink-0">{dir.split('/').pop() || dir}</span>
-                <span className="text-[10px] text-surface-400 truncate">{shortParent(dir)}</span>
+                <span className="text-sw-sm text-ink-secondary shrink-0">{dir.split('/').pop() || dir}</span>
+                <span className="text-sw-xs text-surface-400 truncate">{shortParent(dir)}</span>
               </button>
             ))}
           </div>

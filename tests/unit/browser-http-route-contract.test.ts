@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { isBrowserRouteAllowed, isPublicRendererPath } from '../../src/main/local-http-auth'
+import { isBrowserRouteAllowed, isPublicRendererPath, isRemoteRouteAllowed } from '../../src/main/local-http-auth'
+import { isTeamRoutePath } from '../../src/main/http-team-routes'
 
 interface BrowserFetchRoute {
   method: string
@@ -33,10 +34,28 @@ describe('browser HTTP client authorization contract', () => {
   it('allowlists every dynamic route still called by the browser shim', () => {
     expect(routes.length).toBeGreaterThan(20)
     for (const route of routes) {
+      if (REMOTE_PAGE_ONLY.has(`${route.method} ${route.pathname}`)) continue
       expect(
         isBrowserRouteAllowed(route.method, route.pathname),
         `${route.method} ${route.template} must be browser-allowlisted or replaced by an explicit stub`,
       ).toBe(true)
+    }
+  })
+
+  // 只有远程访问页（顶层打开的那一种）才调的两条：插件那把口令照旧进不去，远程那道门放行（退出在验令牌之前就处理掉了）
+  const REMOTE_PAGE_ONLY = new Set(['POST /api/chat/transcript-ack'])
+  it('keeps remote-page-only routes out of the extension scope and inside the remote one', () => {
+    const routeKeys = new Set(routes.map(route => `${route.method} ${route.pathname}`))
+    for (const key of REMOTE_PAGE_ONLY) {
+      expect(routeKeys, key).toContain(key)
+      const [method, pathname] = key.split(' ')
+      expect(isBrowserRouteAllowed(method, pathname), key).toBe(false)
+    }
+    expect(isRemoteRouteAllowed('POST', '/api/chat/transcript-ack', false)).toBe(true)
+    // 只给插件的那几条，对外端口不开
+    for (const [method, pathname] of [['POST', '/context'], ['POST', '/extension/register'], ['GET', '/settings/apps']] as const) {
+      expect(isBrowserRouteAllowed(method, pathname)).toBe(true)
+      expect(isRemoteRouteAllowed(method, pathname, false)).toBe(false)
     }
   })
 
@@ -100,5 +119,24 @@ describe('browser HTTP client authorization contract', () => {
     expect(connection).toContain('auth.isBoundExtensionOrigin(origin)')
     expect(authentication).toBeGreaterThan(-1)
     expect(adoption).toBeGreaterThan(authentication)
+  })
+
+  it('团队的路由不在浏览器插件那把口令的范围里（默认关；http-server 进团队路由前还会再判一次 principal）', () => {
+    for (const [method, pathname] of [
+      ['GET', '/api/teams'], ['POST', '/api/teams'], ['GET', '/api/teams/t1'], ['DELETE', '/api/teams/t1'],
+      ['PUT', '/api/teams/t1/team-md'], ['POST', '/api/teams/t1/status'], ['POST', '/api/teams/t1/main'], ['GET', '/api/teams/t1/threads'],
+      ['PUT', '/api/teams/t1/library'], ['DELETE', '/api/teams/t1/memory/x'], ['POST', '/api/team-threads/c1/resolve'],
+      ['POST', '/api/usage/by-conversation'], ['GET', '/api/tasks'], ['POST', '/api/tasks'], ['GET', '/api/events']
+    ] as const) {
+      expect(isBrowserRouteAllowed(method, pathname), `${method} ${pathname}`).toBe(false)
+      expect(isTeamRoutePath(pathname), pathname).toBe(true)
+    }
+    const server = readFileSync('src/main/http-server.ts', 'utf8')
+    const gate = server.indexOf('if (isTeamRoutePath(pathname)) {')
+    expect(gate).toBeGreaterThan(-1)
+    // 只放本机原生口令和远程主人（远程那一路在更前面单独过 remote-access 的门），插件口令进不来
+    expect(server.slice(gate, gate + 200)).toContain("if (principal !== 'native' && principal !== 'remote') {")
+    // 别的路径不归团队路由管
+    for (const pathname of ['/api/conversations', '/api/teamsx', '/api/agents', '/chat/stream']) expect(isTeamRoutePath(pathname), pathname).toBe(false)
   })
 })

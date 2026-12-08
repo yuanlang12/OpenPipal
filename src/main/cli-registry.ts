@@ -4,7 +4,7 @@
  * 扫描 PATH 中常见的 SaaS/开发 CLI，将可用工具列表注入 Agent 的系统提示词，
  * 让 Agent 知道自己能调用哪些 CLI。用户可从 UI 注册自定义 CLI 工具。
  *
- * 安全说明：CLI 调用通过 execute_command 工具执行，受 pi-security.ts 三层安全模型保护。
+ * 安全说明：CLI 调用通过 bash 工具执行，受 pi-security.ts 三层安全模型保护。
  */
 
 import { execFile, execFileSync } from 'child_process'
@@ -175,7 +175,7 @@ const execFileAsync = promisify(execFile)
 
 async function probeAsync(command: string): Promise<{ path: string | null; version?: string }> {
   if (!isSafeCommandName(command)) return { path: null }
-  let path: string | null = null
+  let path: string | null
   try {
     const { stdout } = await execFileAsync(LOOKUP_COMMAND, [command], { encoding: 'utf-8', timeout: 2000 })
     path = firstLine(stdout)
@@ -190,29 +190,55 @@ async function probeAsync(command: string): Promise<{ path: string | null; versi
   }
 }
 
+/** 缓存的代数：增删自定义工具 / 手动刷新时加一，让还在路上的旧探测结果作废，不会把过期名单写回缓存。 */
+let cacheGeneration = 0
+let probing: Promise<CliInfo[]> | null = null
+
+/** 作废缓存：下一次要用时重新探测。 */
+function invalidateCliCache(): void {
+  cachedClis = null
+  cacheGeneration += 1
+  probing = null
+}
+
 /**
- * 启动时异步预热探测缓存。
+ * 异步拿已安装的 CLI 名单：有缓存直接给；探测正在跑就等同一次；否则并行起一次。
  *
- * 为什么需要：getAvailableClis() 用 execFileSync 串行探 20+ 个命令（which + --version，
- * 每个最多 2s/3s 超时），实测 ~2.7s。它挂在系统提示词装配路径上（formatCliPrompt），
- * 于是"启动后第一条消息"要先同步卡满这 2.7s——execFileSync 会把 Electron 主线程整个
- * 冻住，IPC 不回、窗口不刷新，系统就显示转圈光标。
+ * 为什么要有这条路：getAvailableClis() 用 execFileSync 串行探 20+ 个命令（which + --version），
+ * 实测 1.9～2.7s，而 execFileSync 会把 Electron 主线程（也就是窗口的界面线程）整个冻住——
+ * IPC 不回、点击打字都没反应。2026-11-18 实测：打开 App 两秒内就发第一句，这一句要多等 2.0～2.4s
+ * 才发得出去；等三秒再发只要 0.19s。以前的预热只是「赌用户打字比探测慢」，赌输了仍走同步路径。
  *
- * 这里在启动空闲期用并行 execFile 把同一份缓存填好，等用户敲完第一句时已是命中路径。
- * 不改 getAvailableClis 的同步签名：预热没跑完就发消息，仍走老路径，只是慢，不会错。
+ * 现在所有产品入口（一轮对话开始前、插件页的工具列表、手动刷新）都走这里：最坏情况是等后台
+ * 那次探测跑完，期间主线程是空的。同步的 getAvailableClis() 只留给拿不到异步上下文的调用方兜底。
  */
-export async function warmCliCache(): Promise<void> {
-  if (cachedClis) return
-  const probes = collectProbes()
-  const result = await Promise.all(
-    probes.map(async probe => {
+export function loadClisAsync(): Promise<CliInfo[]> {
+  if (cachedClis) return Promise.resolve(cachedClis)
+  if (probing) return probing
+  const generation = cacheGeneration
+  const run: Promise<CliInfo[]> = Promise.all(
+    collectProbes().map(async probe => {
       const { path, version } = await probeAsync(probe.command)
       return { ...probe, version, installed: !!path }
     })
-  )
-  if (cachedClis) return          // 期间被同步路径抢先填了就不覆盖
-  cachedClis = result
-  console.log(`[CLI] 预热完成：${result.filter(c => c.installed).length}/${result.length} 个已安装`)
+  ).then(result => {
+    // 期间名单被作废（增删工具 / 刷新）就不写回；被同步路径抢先填了也不覆盖
+    if (generation !== cacheGeneration) return loadClisAsync()
+    if (!cachedClis) {
+      cachedClis = result
+      console.log(`[CLI] 探测完成：${result.filter(c => c.installed).length}/${result.length} 个已安装`)
+    }
+    return cachedClis
+  }).finally(() => {
+    if (probing === run) probing = null
+  })
+  probing = run
+  return run
+}
+
+/** 启动空闲期预热；也是「一轮开始前先等名单就绪」的入口。 */
+export async function warmCliCache(): Promise<void> {
+  await loadClisAsync()
 }
 
 /**
@@ -235,14 +261,13 @@ export function formatCliPrompt(): string {
     ai: 'AI 工具',
   }
 
-  let prompt = '\n\n## 可用 CLI 工具\n\n你可以通过 execute_command 工具调用以下已安装的 CLI：\n'
+  let prompt = '\n\n## 可用 CLI 工具\n\n以下 CLI 已安装，用 bash 工具调用（如 `gh issue list`）：\n'
 
   for (const [cat, tools] of Object.entries(grouped)) {
     prompt += `\n**${categoryNames[cat] || cat}**：`
     prompt += tools.map(t => `\`${t.command}\`(${t.description})`).join('、')
   }
 
-  prompt += '\n\n使用示例：调用 bash 工具，command 参数传入完整命令字符串（如 `gh issue list`）。'
 
   return prompt
 }
@@ -269,17 +294,19 @@ export function addUserCliTool(tool: { name: string; command: string; descriptio
     tools.push(entry)
   }
   saveUserCliTools(tools)
-  cachedClis = null  // 清缓存，下次重新扫描
+  invalidateCliCache()
+  void loadClisAsync().catch(() => undefined)  // 后台重新探测，下一句话不用现等
 }
 
 export function removeUserCliTool(command: string): void {
   const tools = loadUserCliTools().filter(t => t.command !== command)
   saveUserCliTools(tools)
-  cachedClis = null
+  invalidateCliCache()
+  void loadClisAsync().catch(() => undefined)
 }
 
 /** 强制重新扫描（用于设置中手动刷新） */
-export function refreshClis(): CliInfo[] {
-  cachedClis = null
-  return getAvailableClis()
+export function refreshClis(): Promise<CliInfo[]> {
+  invalidateCliCache()
+  return loadClisAsync()
 }

@@ -102,7 +102,7 @@ export function DesignSystemView({ name }: { name: string }): JSX.Element {
             onClick={() => setMenuOpen(o => !o)}
             aria-expanded={menuOpen}
             aria-label={t('designSystemBrowser.view.menuLabel')}
-            className="h-6 px-2 rounded-md flex items-center gap-1 text-[11px] font-medium text-surface-700 bg-surface-50 dark:bg-surface-50/60 hover:bg-surface-100 transition-colors"
+            className="h-6 px-2 rounded-md flex items-center gap-1 text-sw-xs font-medium text-surface-700 bg-surface-50 dark:bg-surface-50/60 hover:bg-surface-100 transition-colors"
           >
             {view === 'gallery' ? <LayoutGrid size={11} /> : <Files size={11} />}
             {view === 'gallery'
@@ -137,15 +137,15 @@ export function DesignSystemView({ name }: { name: string }): JSX.Element {
                 >
                   <Check size={12} className={view === opt.key ? 'text-brand-500' : 'text-transparent'} />
                   <span className="min-w-0 flex-1">
-                    <span className="block text-[11.5px] text-surface-800">{opt.label}</span>
-                    <span className="block text-[10px] text-surface-400">{opt.desc}</span>
+                    <span className="block text-sw-xs text-surface-800">{opt.label}</span>
+                    <span className="block text-sw-xs text-surface-400">{opt.desc}</span>
                   </span>
                 </button>
               ))}
 
               {pages.length > 0 && (
                 <>
-                  <div className="mt-1 pt-1.5 px-2.5 border-t border-surface-100 text-[10px] font-medium uppercase tracking-wide text-surface-400">
+                  <div className="mt-1 pt-1.5 px-2.5 border-t border-surface-100 text-sw-xs font-medium uppercase tracking-wide text-surface-400">
                     {t('designSystemBrowser.view.pages')}
                   </div>
                   {pages.map(p => (
@@ -157,8 +157,8 @@ export function DesignSystemView({ name }: { name: string }): JSX.Element {
                     >
                       <FileCode2 size={12} className="shrink-0 text-surface-400" />
                       <span className="min-w-0 flex-1">
-                        <span className="block text-[11.5px] text-surface-800 truncate">{p.name}</span>
-                        <span className="block text-[10px] text-surface-400 truncate">
+                        <span className="block text-sw-xs text-surface-800 truncate">{p.name}</span>
+                        <span className="block text-sw-xs text-surface-400 truncate">
                           {p.rel.includes('/')
                             ? p.rel.slice(0, p.rel.lastIndexOf('/'))
                             : t('designSystemBrowser.view.rootDirectory')}
@@ -174,7 +174,7 @@ export function DesignSystemView({ name }: { name: string }): JSX.Element {
         </div>
 
         {view === 'files' && fileCount > 0 && (
-          <span className="text-[10.5px] text-surface-400 shrink-0">
+          <span className="text-sw-xs text-surface-400 shrink-0">
             {t('designSystemBrowser.view.fileCount', { count: fileCount })}
           </span>
         )}

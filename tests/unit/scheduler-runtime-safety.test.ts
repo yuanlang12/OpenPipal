@@ -196,7 +196,7 @@ describe('scheduler Runtime safety', () => {
   })
 
   it('inherits persisted conversation Runtime settings before adding scheduler silence guidance', async () => {
-    const goal = { text: '完成发布说明', status: 'active', turnsUsed: 1, maxTurns: 4, consecutiveBlocks: 0 }
+    const goal = { text: '完成发布说明', status: 'active', turnsUsed: 1, maxTurns: 3 }
     const roleBrief = { general: { taskType: '发布说明' } }
     state.tasks.set('task-1', task({ smartSilence: true }))
     state.conversations.set('conversation-1', {

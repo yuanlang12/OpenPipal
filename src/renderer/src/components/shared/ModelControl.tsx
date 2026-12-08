@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react'
-import { ChevronRight, ChevronLeft, ChevronDown, RotateCcw, Zap } from 'lucide-react'
+import { ChevronRight, ChevronLeft, ChevronDown, RotateCcw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useChatStore } from '../../stores/chatStore'
 import { displayModelEntryName, displayModelGroupLabel } from '../../utils/modelDisplay'
+import { useFlipBelow } from '../../hooks/useFlipBelow'
 
 /**
  * 模型 + 思考深度合一控件（对话页 InputBar / 欢迎页 / 角色 preflow 三个输入面共用）。
@@ -121,6 +122,9 @@ export function ModelControl({
   const [open, setOpen] = useState(false)
   const [panel, setPanel] = useState<'main' | 'model'>('main')
   const rootRef = useRef<HTMLDivElement>(null)
+  // 菜单默认往上弹（输入框在窗口底部）；上面放不下的地方（开始页的输入卡靠近页面顶）改成往下
+  const menuRef = useRef<HTMLDivElement>(null)
+  const menuBelow = useFlipBelow(menuRef, open)
 
   useEffect(() => {
     if (!open) return
@@ -155,12 +159,12 @@ export function ModelControl({
   const modelGroups = Array.from(new Set(models.map(model => model.providerName || '')))
 
   const itemCls = (selected: boolean) =>
-    `w-full text-left px-3 py-1.5 text-[12px] flex items-center gap-2 transition-colors ${
+    `w-full text-left px-3 py-1.5 text-sw-sm flex items-center gap-2 transition-colors ${
       selected ? 'text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-900/20' : 'text-surface-600 hover:bg-surface-50'
     }`
 
   const backRow = (title: string) => (
-    <button onClick={() => setPanel('main')} className="w-full text-left px-3 py-1.5 text-[11px] flex items-center gap-1 text-surface-400 hover:text-surface-600 border-b border-surface-100">
+    <button onClick={() => setPanel('main')} className="w-full text-left px-3 py-1.5 text-sw-xs flex items-center gap-1 text-surface-400 hover:text-surface-600 border-b border-surface-100">
       <ChevronLeft className="w-3 h-3" />
       {title}
     </button>
@@ -171,7 +175,7 @@ export function ModelControl({
     <button
       onClick={() => setPanel('model')}
       data-testid="model-control-model-row"
-      className="mx-auto justify-self-center flex items-center gap-0.5 max-w-full min-w-0 px-2 py-0.5 rounded-md text-[12px] text-surface-500 hover:text-surface-700 hover:bg-surface-100 transition-colors"
+      className="mx-auto justify-self-center flex items-center gap-0.5 max-w-full min-w-0 px-2 py-0.5 rounded-md text-sw-sm text-surface-500 hover:text-surface-700 hover:bg-surface-100 transition-colors"
     >
       <span className="truncate">{displayModel}</span>
       <ChevronRight className="w-3 h-3 shrink-0 text-surface-300" />
@@ -185,7 +189,7 @@ export function ModelControl({
         onClick={() => setOpen(!open)}
         data-testid={triggerTestId}
         title={t('chat.modelControl.title')}
-        className={`flex items-center gap-1 h-8 px-2 rounded-lg text-[12px] transition-colors min-w-0 max-w-full text-surface-500 hover:text-surface-700 hover:bg-surface-100 ${
+        className={`flex items-center gap-1 h-8 px-2 rounded-lg text-sw-sm transition-colors min-w-0 max-w-full text-surface-500 hover:text-surface-700 hover:bg-surface-100 ${
           open ? 'bg-surface-100 text-surface-700' : ''
         }`}
       >
@@ -195,19 +199,18 @@ export function ModelControl({
       </button>
 
       {open && (
-        <div data-testid={menuTestId} className="absolute bottom-full right-0 mb-1 w-[min(18rem,calc(100vw-2rem))] op-menu py-1 z-50 animate-fade-in">
+        <div ref={menuRef} data-testid={menuTestId} className={`absolute right-0 w-[min(18rem,calc(100vw-2rem))] op-menu py-1 z-50 animate-fade-in ${menuBelow ? 'top-full mt-1' : 'bottom-full mb-1'}`}>
           {notice && panel === 'main' && (
-            <div className="px-3 py-1.5 text-[11px] text-amber-600 dark:text-amber-400 border-b border-surface-100">{notice}</div>
+            <div className="px-3 py-1.5 text-sw-xs text-amber-600 dark:text-amber-400 border-b border-surface-100">{notice}</div>
           )}
 
           {panel === 'main' && (
             <div className="px-3 pt-2 pb-2.5">
+              {/* 左格留空，跟右边的重置按钮对称，档位名才居中 */}
               <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_1.5rem] items-center">
+                <span />
                 {supportsThinking
-                  ? <Zap className={`w-3.5 h-3.5 ${thinkingOn ? 'text-brand-600 dark:text-brand-400' : 'text-surface-300'}`} fill="currentColor" />
-                  : <span />}
-                {supportsThinking
-                  ? <span data-testid="model-control-level" className={`text-center text-[15px] font-medium ${thinkingOn ? 'text-brand-600 dark:text-brand-400' : 'text-surface-400'}`}>{thinkingValue}</span>
+                  ? <span data-testid="model-control-level" className={`text-center text-sw-base font-medium ${thinkingOn ? 'text-brand-600 dark:text-brand-400' : 'text-surface-400'}`}>{thinkingValue}</span>
                   : modelRow}
                 {resetRow ? (
                   <button
@@ -241,13 +244,13 @@ export function ModelControl({
                 const groupIsBuiltin = models.find(m => (m.providerName || '') === group)?.builtin
                 return (
                   <div key={group || '__ungrouped__'}>
-                    <div className="px-3 pt-1.5 pb-0.5 text-[10px] text-surface-400 select-none break-words">{displayModelGroupLabel(group, groupIsBuiltin, t)}</div>
+                    <div className="px-3 pt-1.5 pb-0.5 text-sw-xs text-surface-400 select-none break-words">{displayModelGroupLabel(group, groupIsBuiltin, t)}</div>
                     {models.filter(m => (m.providerName || '') === group).map(m => {
                       const selected = selectedId ? m.id === selectedId : m.active
                       return (
                         <button key={m.id} onClick={() => { onSelectModel(m.id); setOpen(false) }} className={`${itemCls(selected)} pl-5`}>
                           <span className="truncate flex-1">{displayModelEntryName(m, t)}</span>
-                          {m.active && <span className="text-[10px] text-surface-400 shrink-0">{t('chat.modelControl.globalDefault')}</span>}
+                          {m.active && <span className="text-sw-xs text-surface-400 shrink-0">{t('chat.modelControl.globalDefault')}</span>}
                           {selected && <span className="text-brand-500 shrink-0">✓</span>}
                         </button>
                       )

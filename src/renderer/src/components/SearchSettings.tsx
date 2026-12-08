@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Eye, EyeOff, Check, AlertCircle, Search } from 'lucide-react'
+import { Eye, EyeOff, Check, AlertCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toDisplayError, renderDisplayError, type DisplayError } from '../utils/mainError'
+import { Button, IconButton, PageHeader } from './ui'
+import { Notice, SettingGroup, SettingRow } from './settingsControls'
 
 type ConnectionStatus = 'idle' | 'testing' | 'success' | 'error'
 
@@ -79,132 +81,105 @@ export function SearchSettings() {
   }
 
   return (
-    <div className="space-y-4" data-testid="search-settings">
-      {/* Header */}
-      <div className="flex items-center gap-2 pb-2 border-b border-surface-100">
-        <Search className="w-4 h-4 text-brand-500" />
-        <h3 className="text-[13px] font-semibold text-surface-700">
-          {t('settings.search.title')}
-        </h3>
-      </div>
+    <div data-testid="search-settings">
+      <PageHeader title={t('settings.search.title')} subtitle={t('settings.search.description')} />
 
-      <p className="text-[11px] text-surface-400 leading-relaxed">
-        {t('settings.search.description')}
-      </p>
-
-      {/* 当前生效来源 */}
-      <div
-        className={`flex items-start gap-1.5 px-3 py-2 rounded-md text-[11px] ${
-          configured
-            ? 'bg-surface-50 text-surface-500'
-            : 'bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400'
-        }`}
-        data-testid="search-source"
-        data-source={configured ? (builtin ? 'builtin' : 'custom') : 'missing'}
-      >
-        {configured
-          ? <Check className="w-3 h-3 shrink-0 mt-0.5" />
-          : <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />}
-        <span className="min-w-0 break-words">
+      <div className="space-y-6">
+        {/* 当前生效来源 */}
+        <Notice
+          tone={configured ? 'neutral' : 'warning'}
+          icon={configured ? <Check /> : <AlertCircle />}
+          data-testid="search-source"
+          data-source={configured ? (builtin ? 'builtin' : 'custom') : 'missing'}
+        >
           {configured
             ? builtin
               ? t('settings.search.source.builtin')
               : t('settings.search.source.custom')
             : t('settings.search.source.missing')}
-        </span>
-      </div>
+        </Notice>
 
-      {/* Provider 选择（v1 只有 Tavily） */}
-      <div>
-        <label className="block text-[11px] font-medium text-surface-500 mb-1.5">
-          {t('settings.search.providerLabel')}
-        </label>
-        <select
-          defaultValue="tavily"
-          className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-surface-0 dark:bg-surface-50 text-surface-700 focus:outline-none focus:border-brand-500"
-          data-testid="search-provider-select"
-        >
-          {PROVIDERS.map((p) => (
-            <option key={p.key} value={p.key}>
-              {t(p.nameKey)}
-            </option>
-          ))}
-        </select>
-      </div>
+        <div>
+          <SettingGroup>
+            {/* Provider 选择（v1 只有 Tavily） */}
+            <SettingRow label={t('settings.search.providerLabel')}>
+              <select
+                defaultValue="tavily"
+                className="op-input w-auto max-w-full"
+                data-testid="search-provider-select"
+              >
+                {PROVIDERS.map((p) => (
+                  <option key={p.key} value={p.key}>
+                    {t(p.nameKey)}
+                  </option>
+                ))}
+              </select>
+            </SettingRow>
 
-      {/* API Key */}
-      <div>
-        <label className="block text-[11px] font-medium text-surface-500 mb-1.5">
-          {t('settings.search.apiKeyLabel')}
-        </label>
-        <div className="relative">
-          <input
-            type={showKey ? 'text' : 'password'}
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder={isCustom
-              ? t('settings.search.apiKeyKeepPlaceholder')
-              : t('settings.search.apiKeyPlaceholder')}
-            className="w-full px-3 py-1.5 pr-8 text-[12px] rounded-md border border-surface-200 bg-surface-0 dark:bg-surface-50 text-surface-700 focus:outline-none focus:border-brand-500 font-mono"
-            data-testid="search-apikey-input"
-          />
-          <button
-            type="button"
-            onClick={() => setShowKey((v) => !v)}
-            className="absolute right-2 top-1/2 -translate-y-1/2 text-surface-400 hover:text-surface-600"
-            title={showKey ? t('settings.search.hideApiKey') : t('settings.search.showApiKey')}
-          >
-            {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-          </button>
+            {/* API Key */}
+            <SettingRow stacked label={t('settings.search.apiKeyLabel')} description={t('settings.search.apiKeyHint')}>
+              <div className="relative">
+                <input
+                  type={showKey ? 'text' : 'password'}
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={isCustom
+                    ? t('settings.search.apiKeyKeepPlaceholder')
+                    : t('settings.search.apiKeyPlaceholder')}
+                  className="op-input pr-9 font-mono"
+                  data-testid="search-apikey-input"
+                />
+                <IconButton
+                  size="sm"
+                  onClick={() => setShowKey((v) => !v)}
+                  label={showKey ? t('settings.search.hideApiKey') : t('settings.search.showApiKey')}
+                  icon={showKey ? <EyeOff /> : <Eye />}
+                  className="absolute right-1 top-1/2 -translate-y-1/2"
+                />
+              </div>
+            </SettingRow>
+          </SettingGroup>
+
+          {/* 测试连接 + 恢复内置 + 保存：主操作在右 */}
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+            {connectionStatus === 'success' && (
+              <span className="mr-auto flex items-center gap-1 text-sw-sm text-success">
+                <Check className="h-3.5 w-3.5" /> {t('settings.search.status.connectionSuccess')}
+              </span>
+            )}
+            {connectionStatus === 'error' && (
+              <span className="mr-auto flex min-w-0 flex-1 basis-60 items-start gap-1 break-words text-sw-sm text-danger" title={renderDisplayError(t, connectionFailure)}>
+                <AlertCircle className="mt-px h-3.5 w-3.5 shrink-0" /> {renderDisplayError(t, connectionFailure)}
+              </span>
+            )}
+            <Button
+              onClick={handleTest}
+              disabled={connectionStatus === 'testing' || (!apiKey.trim() && !configured)}
+              loading={connectionStatus === 'testing'}
+              data-testid="search-test-btn"
+            >
+              {connectionStatus === 'testing' ? t('settings.search.actions.testing') : t('settings.search.actions.testConnection')}
+            </Button>
+            {isCustom && (
+              <Button onClick={handleRestoreBuiltin} data-testid="search-restore-btn">
+                {t('settings.search.actions.restoreBuiltin')}
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              onClick={handleSave}
+              disabled={!apiKey.trim()}
+              data-testid="search-save-btn"
+            >
+              {saveStatus === 'saved' ? t('settings.search.actions.saved') : t('settings.search.actions.save')}
+            </Button>
+          </div>
         </div>
-        <p className="text-[10px] text-surface-400 mt-1">
-          {t('settings.search.apiKeyHint')}
+
+        <p className="text-sw-sm text-ink-tertiary">
+          {t('settings.search.savedHint')}
         </p>
       </div>
-
-      {/* 测试连接 + 保存 + 恢复内置 */}
-      <div className="flex items-center gap-2 pt-2 flex-wrap">
-        <button
-          onClick={handleTest}
-          disabled={connectionStatus === 'testing' || (!apiKey.trim() && !configured)}
-          className="px-3 py-1.5 text-[12px] font-medium rounded-md border border-surface-200 text-surface-600 hover:bg-surface-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-          data-testid="search-test-btn"
-        >
-          {connectionStatus === 'testing' ? t('settings.search.actions.testing') : t('settings.search.actions.testConnection')}
-        </button>
-        <button
-          onClick={handleSave}
-          disabled={!apiKey.trim()}
-          className="px-3 py-1.5 text-[12px] font-medium rounded-md bg-brand-500 text-ink-on-accent hover:bg-brand-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-          data-testid="search-save-btn"
-        >
-          {saveStatus === 'saved' ? t('settings.search.actions.saved') : t('settings.search.actions.save')}
-        </button>
-        {isCustom && (
-          <button
-            onClick={handleRestoreBuiltin}
-            className="px-3 py-1.5 text-[12px] font-medium rounded-md border border-surface-200 text-surface-600 hover:bg-surface-100 transition-colors"
-            data-testid="search-restore-btn"
-          >
-            {t('settings.search.actions.restoreBuiltin')}
-          </button>
-        )}
-
-        {connectionStatus === 'success' && (
-          <span className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-            <Check className="w-3 h-3" /> {t('settings.search.status.connectionSuccess')}
-          </span>
-        )}
-        {connectionStatus === 'error' && (
-          <span className="text-[11px] text-rose-600 dark:text-rose-400 flex items-start gap-1 flex-1 min-w-0 break-words" title={renderDisplayError(t, connectionFailure)}>
-            <AlertCircle className="w-3 h-3 shrink-0 mt-px" /> {renderDisplayError(t, connectionFailure)}
-          </span>
-        )}
-      </div>
-
-      <p className="text-[10px] text-surface-300 pt-2 border-t border-surface-100">
-        {t('settings.search.savedHint')}
-      </p>
     </div>
   )
 }

@@ -17,7 +17,7 @@
 - [ ] `npm run typecheck` 0 错误
 - [ ] `npm run build` 成功（dist/index.js 生成）
 - [ ] `npm run test:protocol` 的 ACP v1/v2 离线兼容测试通过
-- [ ] 桌面端开着的情况下，`node scripts/e2e-stage4.mjs` / `e2e-stage5.mjs` / `e2e-stage6.mjs` 全部 PASS
+- [ ] 桌面端开着的情况下，`node scripts/e2e-stage4.mjs` / `e2e-stage6.mjs` 全部 PASS
 - [ ] README.md 配置 snippet 实测能跑通（在 Zed 里手测一次）
 - [ ] 同一候选、同一客户端实例完成 Computer Use 用户视角验收，并完成真实
       provider 与 Runtime 回滚链路；本地 deterministic fixture 不能代替它
@@ -82,7 +82,7 @@ npm deprecate openpipal-acp@0.1.0 "broken release, use 0.1.1"
 - [ ] Neovim 通过 acp.nvim
 - [ ] Obsidian Agent Client 插件
 
-## 当前开发状态（v0.2.0）
+## 当前开发状态（v0.3.0）
 
 - 现有开发记录将 Stage 1-7 标为实现完成；这不是当前候选的发布验收。
 - ACP v1 保持兼容：initialize / authenticate / session/new / session/prompt /
@@ -90,6 +90,9 @@ npm deprecate openpipal-acp@0.1.0 "broken release, use 0.1.1"
 - ACP v2 Draft 可通过 `OPENPIPAL_ACP_V2=1` 开启：版本协商、异步 prompt lifecycle、
   message ID、state update、config options、session list/resume/close/delete
 - OpenPipal 特色事件双轨 fallback：_meta + markdown
+- 图片与文件双向（v0.3.0）：握手声明 image + embeddedContext；收到的图片交给模型、二进制附件
+  存进本会话附件目录、本机文件链接转成附件路径；AI 交付的文件 / artifact / 可视化以内嵌资源块
+  随消息带出，单个超过 10 MB 只给链接；音频等未声明类型回 -32602
 - 早期开发过程中有 ACP typecheck 与 v1/v2 离线 protocol smoke 的通过记录，
   但尚未在一个干净、不可变的最终候选上重新封存。
 - 根目录 plain `npm ci` 仍受 peer graph 阻塞；当前仓库全量 lint 也未通过。

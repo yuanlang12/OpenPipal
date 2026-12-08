@@ -47,6 +47,11 @@ export interface SubagentProfile {
    * (stopReason='aborted')。借鉴 cc subagent 的 maxTurns 字段。
    */
   maxTurns?: number
+  /**
+   * frontmatter `scope: project`：只在项目对话里列出来、用得上（如独立验收帮手 verifier）。
+   * 不写 = 哪里都能用。没有这一条，项目专用的档位会混进所有 Pal 的 subagent 说明里（2026-12-02 前后对照测出来的）
+   */
+  projectOnly?: true
   /** 默认 system prompt（body 部分） */
   systemPrompt: string
   /** 该 profile 加载自的 md 路径（debug 用） */
@@ -180,6 +185,7 @@ function loadFromDir(dir: string, builtIn: boolean): SubagentProfile[] {
       tools: tools && tools.length > 0 ? tools : undefined,
       model: frontmatter.model || undefined,
       maxTurns,
+      ...(frontmatter.scope === 'project' ? { projectOnly: true as const } : {}),
       systemPrompt: body.trim(),
       filePath,
       builtIn,
@@ -213,9 +219,9 @@ export function reloadSubagents(): void {
   }
 }
 
-/** 列出所有可用 profile */
-export function listSubagentProfiles(): SubagentProfile[] {
-  return profiles.slice()
+/** 列出可用的 profile；项目专用的只在项目对话里给 */
+export function listSubagentProfiles(inProject = false): SubagentProfile[] {
+  return profiles.filter(p => inProject || !p.projectOnly)
 }
 
 /** 按名字取单个 profile */
@@ -224,7 +230,6 @@ export function getSubagentProfile(name: string): SubagentProfile | undefined {
 }
 
 /** 给主 agent 看的简短列表（用于工具描述） */
-export function describeAvailableProfiles(): string {
-  if (profiles.length === 0) return '(none)'
-  return profiles.map(p => `${p.name}: ${p.description}`).join('; ')
+export function describeAvailableProfiles(inProject = false): string {
+  return listSubagentProfiles(inProject).map(p => `${p.name}: ${p.description}`).join('; ') || '(none)'
 }

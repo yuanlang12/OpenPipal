@@ -49,17 +49,33 @@ export async function bootstrapChat(page: Page, opts: BootstrapChatOptions): Pro
  * 别为了「统一」把 locale-builtins 特意注入的 OPENAI_* 抹平。
  * ──────────────────────────────────────────────────────────────── */
 import { _electron as electron, type ElectronApplication } from 'playwright'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 export interface IsolatedElectronOptions {
   /** 写进 <home>/.openpipal/config.json,与隔离所需的默认值浅合并 */
   config?: Record<string, unknown>
+  /**
+   * 不写配置，改放一个指向本机 App 配置的链接：读它的是 App 自己，脚本从头到尾不打开它
+   * （要用设置里那把 key 的真机验收用，所有者 2026-09-28 定的做法）。config 会被忽略。
+   */
+  linkRealConfig?: boolean
   /** 追加到 process.env 之上的环境变量 */
   env?: Record<string, string>
   /** electron.launch 的 args[0]；默认整个仓库目录 */
   entry?: string
+  /** 放在 entry 前面的 Chromium 开关（如假麦克风） */
+  extraArgs?: string[]
+  /** 装好的 App（如 /Applications/OpenPipal.app）：起的是它自己的可执行文件，不带入口参数。不给就跑仓库里的构建 */
+  appPath?: string
+  /** App 起来之前往隔离 home 里放东西（如 remote-access.json：App 只在启动时读一次） */
+  beforeLaunch?: (home: string) => Promise<void>
+  /**
+   * 隔离 home 建在哪个目录下；默认系统临时目录。要在沙箱里真跑命令的验收给一个家目录下的真实路径：
+   * 系统临时目录在 /var → /private/var 这条软链后面，沙箱按真实路径判，数据目录会对不上、命令写不进去
+   */
+  homeParent?: string
 }
 
 export interface IsolatedElectron {
@@ -74,21 +90,28 @@ export interface IsolatedElectron {
 export async function launchIsolatedElectron(
   options: IsolatedElectronOptions = {}
 ): Promise<IsolatedElectron> {
-  const home = await mkdtemp(join(tmpdir(), 'openpipal-e2e-'))
+  if (options.homeParent) await mkdir(options.homeParent, { recursive: true })
+  const home = await mkdtemp(join(options.homeParent ?? tmpdir(), 'openpipal-e2e-'))
   await mkdir(join(home, '.openpipal'), { recursive: true })
-  await writeFile(
-    join(home, '.openpipal', 'config.json'),
-    JSON.stringify(
-      { configVersion: 2, onboardingCompleted: true, appFollowingEnabled: false, ...options.config },
-      null,
-      2
-    ),
-    'utf8'
-  )
+  if (options.linkRealConfig) {
+    await symlink(join(homedir(), '.openpipal', 'config.json'), join(home, '.openpipal', 'config.json'))
+  } else {
+    await writeFile(
+      join(home, '.openpipal', 'config.json'),
+      JSON.stringify(
+        { configVersion: 2, onboardingCompleted: true, appFollowingEnabled: false, ...options.config },
+        null,
+        2
+      ),
+      'utf8'
+    )
+  }
+
+  await options.beforeLaunch?.(home)
 
   const app = await electron.launch({
-    executablePath: electronExecutablePath(),
-    args: [options.entry ?? process.cwd()],
+    executablePath: options.appPath ? join(options.appPath, 'Contents', 'MacOS', 'OpenPipal') : electronExecutablePath(),
+    args: [...(options.extraArgs ?? []), ...(options.appPath ? [] : [options.entry ?? process.cwd()])],
     env: {
       ...process.env,
       HOME: home,

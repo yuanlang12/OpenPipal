@@ -1,18 +1,21 @@
-import { X, Plus, ListTree, FileText, Palette, Globe, BarChart3, ListChecks, BookOpen } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { X, Plus, FileText, Palette, Globe, BookOpen } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { useWorkspaceStore, SUMMARY_TAB_ID, SOURCES_TAB_ID, WorkspaceTab, WorkspaceTabKind } from '../../stores/workspaceStore'
+import { useWorkspaceStore, SOURCES_TAB_ID, WorkspaceTab, WorkspaceTabKind } from '../../stores/workspaceStore'
 import { useSourcesStore } from '../../stores/sourcesStore'
+import { IconButton } from '../ui'
 import { WorkspaceTabHost } from './WorkspaceTabHost'
 import { ResizeHandle } from './ResizeHandle'
+import { LaunchMenu, WORKSPACE_TOOLS } from './LaunchMenu'
 import { workspaceTabTitle } from './workspaceLabels'
 
 function iconFor(kind: WorkspaceTabKind) {
   switch (kind) {
-    case 'file': return FileText
     case 'artifact': return Palette
     case 'preview': return Globe
-    case 'visualizer': return BarChart3
-    case 'task': return ListChecks
+    case 'outputs': return WORKSPACE_TOOLS[0].icon
+    case 'files': return WORKSPACE_TOOLS[1].icon
+    case 'sources': return WORKSPACE_TOOLS[3].icon
     default: return FileText
   }
 }
@@ -36,48 +39,87 @@ function TabPill({
     <button
       type="button"
       onClick={onClick}
+      data-testid="workspace-tab"
+      aria-selected={active}
       className={[
-        'group relative flex items-center gap-1.5 px-2 h-6 rounded cursor-pointer select-none',
-        'text-[11px] border transition-colors max-w-[160px] shrink-0',
+        'group relative flex items-center gap-1.5 px-2 h-7 rounded-md cursor-pointer select-none',
+        'text-sw-sm border transition-colors max-w-[180px] shrink-0',
         active
-          ? 'bg-surface-0 dark:bg-surface-50 border-surface-200 text-surface-800'
-          : 'bg-transparent border-transparent text-surface-500 hover:bg-surface-50 dark:hover:bg-surface-50/50 hover:text-surface-700'
+          ? 'bg-surface-0 dark:bg-surface-50 border-surface-200 text-ink-primary'
+          : 'bg-transparent border-transparent text-ink-secondary hover:bg-surface-50 dark:hover:bg-surface-50/50 hover:text-ink-primary'
       ].join(' ')}
       title={title}
     >
-      <Icon size={11} className="shrink-0 opacity-70" />
+      <Icon size={14} strokeWidth={1.75} className="shrink-0 opacity-80" />
       <span className="truncate">{title}</span>
       {onClose && (
         <span
           role="button"
           aria-label={closeLabel}
+          data-testid="workspace-tab-close"
           onClick={onClose}
-          className="ml-0.5 shrink-0 opacity-0 group-hover:opacity-100 hover:bg-surface-200 rounded p-0.5 transition-opacity flex items-center"
+          className={`ml-0.5 shrink-0 hover:bg-surface-200 dark:hover:bg-surface-100 rounded p-0.5 transition-opacity flex items-center ${active ? 'opacity-60 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
         >
-          <X size={10} />
+          <X size={11} />
         </span>
       )}
     </button>
   )
 }
 
+/** 标签栏上的「+」：点开那张菜单。菜单贴着按钮往下弹，右边放不下就往左对齐 */
+function AddTabButton() {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const [alignRight, setAlignRight] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => { if (!wrapRef.current?.contains(e.target as Node)) setOpen(false) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey) }
+  }, [open])
+  return (
+    <div ref={wrapRef} className="relative shrink-0">
+      <IconButton
+        size="sm"
+        label={t('shell.workspace.addTab')}
+        icon={<Plus strokeWidth={1.75} />}
+        active={open}
+        data-testid="workspace-add-btn"
+        onClick={(e) => {
+          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+          setAlignRight(rect.left + 232 > window.innerWidth)
+          setOpen(v => !v)
+        }}
+      />
+      {open && (
+        <div className={`absolute top-full mt-1 z-50 ${alignRight ? 'right-0' : 'left-0'}`}>
+          <LaunchMenu variant="popover" onPicked={() => setOpen(false)} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 /**
- * Workspace 面板 —— 摘要（常驻）+ 浏览器预览 tabs。
+ * 侧边面板 —— 一条标签栏：AI 做出来的成品、用户从「+」开的成果 / 文件 / 浏览器 / 资料，都是其中一页。
+ * 一页都没开时，面板中间摆「+」那张菜单（WorkspaceTabHost）。
  *
  * 两种 layoutMode：
  *   - 'sidebar'（默认）：右侧固定宽度栏，左边缘 ResizeHandle 拖宽，header 右侧有关闭按钮
- *   - 'study'（Cave 模式 / 沉浸式学习）：升主舞台，flex-1 占主区，无 resize、无关闭按钮，
- *     视觉走更宽更克制的阅读体感（参考 NotebookLM / Reader View）
- *
- * Header 状态：
- *   - 无浏览器 tab：[ListTree] 摘要
- *   - 有浏览器 tab：[摘要 pinned][browser tabs...][+]
+ *   - 'study'（Cave 模式 / 沉浸式学习）：升主舞台，flex-1 占主区，无 resize、无关闭按钮；
+ *     标签栏最前面多一页常驻的资料区
  */
 interface Props {
   layoutMode?: 'sidebar' | 'study'
+  /** 窄窗：占满整栏（对话那一栏已经让位），不带拖宽把手。见 workspaceStore.narrow */
+  fill?: boolean
 }
 
-export function WorkspacePanel({ layoutMode = 'sidebar' }: Props) {
+export function WorkspacePanel({ layoutMode = 'sidebar', fill = false }: Props) {
   const { t } = useTranslation()
   const width = useWorkspaceStore(s => s.width)
   const setWidth = useWorkspaceStore(s => s.setWidth)
@@ -85,11 +127,9 @@ export function WorkspacePanel({ layoutMode = 'sidebar' }: Props) {
   const tabs = useWorkspaceStore(s => s.tabs)
   const activeTabId = useWorkspaceStore(s => s.activeTabId)
   const focusTab = useWorkspaceStore(s => s.focusTab)
-  const focusSummary = useWorkspaceStore(s => s.focusSummary)
   const closeTab = useWorkspaceStore(s => s.closeTab)
   const sourcesCount = useSourcesStore(s => s.sources.length)
 
-  const hasBrowserTabs = tabs.length > 0
   const isStudy = layoutMode === 'study'
   // study 模式下展示 Sources pinned tab 入口（其他模式即使有 sources 也不在 header 露出）
   const showSourcesPin = isStudy
@@ -100,70 +140,56 @@ export function WorkspacePanel({ layoutMode = 'sidebar' }: Props) {
         'relative flex flex-col bg-surface-0 dark:bg-surface-50',
         isStudy
           ? 'flex-1 min-w-0 border-r border-surface-100'
-          : 'shrink-0 border-l border-surface-100'
+          : fill ? 'flex-1 min-w-0' : 'shrink-0 border-l border-surface-100'
       ].join(' ')}
-      style={isStudy ? undefined : { width }}
+      style={isStudy || fill ? undefined : { width }}
+      data-testid="workspace-panel"
+      data-fill={fill || undefined}
     >
-      {/* Resize handle 仅 sidebar 模式有 —— study 模式由 chat 侧栏决定宽度 */}
-      {!isStudy && (
+      {/* Resize handle 仅 sidebar 模式有 —— study 模式由 chat 侧栏决定宽度；窄窗占满整栏时也没有可拖的边 */}
+      {!isStudy && !fill && (
         <ResizeHandle side="left" getWidth={() => useWorkspaceStore.getState().width} setWidth={setWidth} />
       )}
 
-      {/* 单行 header
-          - Study 模式：[Sources][摘要][browser tabs...]，Sources 默认 pinned
-          - Sidebar 模式：[ListTree] 摘要 + ×  或  [摘要 pinned][browser tabs...] + ×  */}
+      {/* 单行 header：[资料（仅学习模式）][标签…][+] ……… [×（仅侧栏模式）]
+          标签多了横向滚动；「+」和 × 不跟着滚（菜单不能被滚动区裁掉） */}
       <div className={[
-        'shrink-0 flex items-center gap-1.5 border-b border-surface-100 overflow-x-auto scrollbar-thin',
-        isStudy ? 'h-12 px-5' : 'h-10 px-3'
+        'shrink-0 flex items-center gap-1 border-b border-surface-100',
+        isStudy ? 'h-12 px-5' : 'h-10 pl-2 pr-1.5'
       ].join(' ')}>
-        {showSourcesPin && (
-          <TabPill
-            active={activeTabId === SOURCES_TAB_ID}
-            Icon={BookOpen}
-            title={sourcesCount > 0 ? t('shell.workspace.sourcesWithCount', { count: sourcesCount }) : t('shell.workspace.sources')}
-            closeLabel={t('shell.workspace.closeTab')}
-            onClick={() => focusTab(SOURCES_TAB_ID)}
-          />
-        )}
-
-        <TabPill
-          active={activeTabId === SUMMARY_TAB_ID}
-          Icon={ListTree}
-          title={t('shell.workspace.summary')}
-          closeLabel={t('shell.workspace.closeTab')}
-          onClick={focusSummary}
-        />
-        {tabs.map((tab: WorkspaceTab) => (
-          <TabPill
-            key={tab.id}
-            active={tab.id === activeTabId}
-            Icon={iconFor(tab.kind)}
-            title={workspaceTabTitle(tab, t)}
-            closeLabel={t('shell.workspace.closeTab')}
-            onClick={() => focusTab(tab.id)}
-            onClose={(e) => { e.stopPropagation(); closeTab(tab.id) }}
-          />
-        ))}
-        {hasBrowserTabs && (
-          <button
-            className="shrink-0 h-6 w-6 flex items-center justify-center rounded text-surface-400 hover:bg-surface-100 dark:hover:bg-surface-100/60 hover:text-surface-700 transition-colors"
-            title={t('shell.workspace.newTabUnavailable')}
-            disabled
-            aria-disabled
-          >
-            <Plus size={11} />
-          </button>
-        )}
+        <div className="min-w-0 flex items-center gap-1 overflow-x-auto scrollbar-thin" data-testid="workspace-tab-strip">
+          {showSourcesPin && (
+            <TabPill
+              active={activeTabId === SOURCES_TAB_ID}
+              Icon={BookOpen}
+              title={sourcesCount > 0 ? t('shell.workspace.sourcesWithCount', { count: sourcesCount }) : t('shell.workspace.sources')}
+              closeLabel={t('shell.workspace.closeTab')}
+              onClick={() => focusTab(SOURCES_TAB_ID)}
+            />
+          )}
+          {tabs.map((tab: WorkspaceTab) => (
+            <TabPill
+              key={tab.id}
+              active={tab.id === activeTabId}
+              Icon={iconFor(tab.kind)}
+              title={workspaceTabTitle(tab, t)}
+              closeLabel={t('shell.workspace.closeTab')}
+              onClick={() => focusTab(tab.id)}
+              onClose={(e) => { e.stopPropagation(); closeTab(tab.id) }}
+            />
+          ))}
+        </div>
+        <AddTabButton />
 
         {/* 关闭按钮仅 sidebar 模式 —— study 模式不允许关闭主舞台 */}
         {!isStudy && (
-          <button
+          <IconButton
+            size="sm"
+            className="ml-auto"
+            label={t('shell.workspace.collapsePanel')}
+            icon={<X strokeWidth={1.75} />}
             onClick={() => setOpen(false)}
-            className="ml-auto shrink-0 p-1 rounded-md text-surface-400 hover:text-surface-700 hover:bg-surface-100 dark:hover:bg-surface-100/60 transition-colors"
-            title={t('shell.workspace.collapsePanel')}
-          >
-            <X size={13} />
-          </button>
+          />
         )}
       </div>
 

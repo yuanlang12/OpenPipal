@@ -66,10 +66,10 @@ export function MermaidBlock({ code }: MermaidBlockProps) {
   if (error) {
     return (
       <div className="my-2 rounded-lg border border-red-200 dark:border-red-800 overflow-hidden">
-        <div className="px-3 py-1.5 bg-red-50 dark:bg-red-900/30 text-[11px] text-red-600 dark:text-red-400">
+        <div className="px-3 py-1.5 bg-red-50 dark:bg-red-900/30 text-sw-xs text-red-600 dark:text-red-400">
           {t('chat.mermaid.errorTitle')}: {error.detail || t('chat.mermaid.renderFailed')}
         </div>
-        <pre className="px-3 py-2 text-[12px] bg-surface-50 text-surface-600 overflow-x-auto">
+        <pre className="px-3 py-2 text-sw-sm bg-surface-50 text-surface-600 overflow-x-auto">
           <code>{code}</code>
         </pre>
       </div>

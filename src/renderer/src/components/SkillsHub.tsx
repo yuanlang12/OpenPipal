@@ -1,8 +1,11 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Search, ArrowLeft, FileText, Code, Zap, ExternalLink, FolderOpen, File, Image, Download, X, GitBranch, Trash2 } from 'lucide-react'
+import { Search, ArrowLeft, FileText, Code, ExternalLink, FolderOpen, File, Image, Download, X, GitBranch, Trash2 } from 'lucide-react'
 import { Markdown } from './shared/Markdown'
+import { Button, EmptyState, IconButton } from './ui'
 import { toDisplayError, type DisplayError } from '../utils/mainError'
+import { ItemIcon } from './icon-mark/ItemIcon'
+import { BUILTIN_SKILL_ICONS } from '../../../shared/icon-mark-builtins'
 
 /** 技能来源 —— main 侧 skills:list / skills:get-details 新增字段，标记 optional 以兼容尚未补齐该字段的返回值 */
 type SkillSource = 'builtin' | 'user' | 'plugin' | 'mcp'
@@ -50,18 +53,6 @@ type ImportApplyResult =
   | { ok: true; installed: string[]; skipped: string[] }
   | { ok: false; error: string }
 
-// 根据文件扩展名选择渲染方式
-function getFileLanguage(filename: string): string | null {
-  const ext = filename.slice(filename.lastIndexOf('.')).toLowerCase()
-  const map: Record<string, string> = {
-    '.py': 'python', '.js': 'javascript', '.ts': 'typescript',
-    '.json': 'json', '.yaml': 'yaml', '.yml': 'yaml',
-    '.sh': 'bash', '.css': 'css', '.html': 'html',
-    '.toml': 'toml', '.cfg': 'ini', '.ini': 'ini'
-  }
-  return map[ext] || null
-}
-
 function isMarkdownFile(filename: string): boolean {
   return filename.endsWith('.md') || filename.endsWith('.txt')
 }
@@ -88,6 +79,64 @@ function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+// ======== 插件页几个标签共用的小部件 ========
+
+/** 列表的一个样：一张描边卡片，行与行之间一条细线，悬停整行垫底色（插件 / 技能 / 工具 / 规则四个标签同一个样） */
+export const LIST_CARD = 'op-card overflow-hidden divide-y divide-border'
+export const LIST_ROW = 'transition-colors hover:bg-[var(--sw-list-hover)]'
+
+/** 开关：样式是 openpipal-ds.css 里现成的 .sw-toggle（32×18），这里只补上 switch 语义和键盘聚焦环 */
+export function Switch({ checked, label, onClick, disabled }: {
+  checked: boolean
+  label: string
+  onClick: (event: MouseEvent<HTMLButtonElement>) => void
+  disabled?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+      className={`sw-toggle ${checked ? 'on' : ''} shrink-0 focus-visible:outline-none focus-visible:[box-shadow:var(--op-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50`}
+    />
+  )
+}
+
+/** 行内二次确认：一句问话 + 删除（红）+ 取消。删除按钮紧挨着问话（测试按这个顺序找它） */
+export function ConfirmDelete({ prompt, confirmLabel, onConfirm, onCancel }: {
+  prompt: string
+  confirmLabel: string
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex shrink-0 items-center gap-1.5" onClick={e => e.stopPropagation()}>
+      <span className="text-sw-sm text-ink-secondary">{prompt}</span>
+      <Button size="sm" variant="danger" onClick={onConfirm}>{confirmLabel}</Button>
+      <Button size="sm" variant="ghost" onClick={onCancel}>{t('common.actions.cancel')}</Button>
+    </div>
+  )
+}
+
+/** 技能的来源标签：内置 / 插件 · X / MCP · X / 自定义 */
+function OriginBadge({ origin, pluginName, mcpServer, pluginTitle, mcpTitle }: {
+  origin: SkillSource
+  pluginName?: string
+  mcpServer?: string
+  pluginTitle: string
+  mcpTitle: string
+}) {
+  const { t } = useTranslation()
+  if (origin === 'builtin') return <span className="sw-badge">{t('toolsHub.badges.builtIn')}</span>
+  if (origin === 'plugin') return <span className="sw-badge inline-block min-w-0 max-w-full truncate" title={pluginTitle}>{t('toolsHub.badges.pluginWithName', { name: pluginName })}</span>
+  if (origin === 'mcp') return <span className="sw-badge inline-block min-w-0 max-w-full truncate" title={mcpTitle}>{t('toolsHub.badges.mcpWithName', { name: mcpServer })}</span>
+  return <span className="sw-badge">{t('toolsHub.badges.custom')}</span>
 }
 
 // ======== 主组件 ========
@@ -156,91 +205,84 @@ export function SkillsHub() {
   // 列表视图
   return (
     <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-surface-300" />
+      <div className="flex items-center gap-2">
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-tertiary" />
           <input type="text" placeholder={t('toolsHub.skills.searchPlaceholder')} aria-label={t('toolsHub.skills.searchLabel')} value={search} onChange={e => setSearch(e.target.value)}
-            className="w-full pl-10 pr-4 py-2.5 rounded-md bg-surface-0 dark:bg-surface-50 border border-surface-100 text-[13px] text-surface-600 placeholder:text-surface-300 focus:outline-none focus:border-brand-300 focus:ring-1 focus:ring-brand-100 transition-colors" />
+            className="op-input pl-8" />
         </div>
-        <button onClick={() => setShowImport(true)}
-          className="shrink-0 flex items-center gap-1.5 px-3 py-2.5 rounded-md border border-surface-100 text-[12px] font-medium text-surface-500 hover:border-brand-200 dark:hover:border-brand-700 hover:text-brand-600 dark:hover:text-brand-400 transition-colors">
-          <Download className="w-3.5 h-3.5" />
+        <Button icon={<Download />} onClick={() => setShowImport(true)}>
           {t('toolsHub.skills.import')}
-        </button>
+        </Button>
       </div>
 
       {feedback && (
-        <div role="status" className={`px-3 py-2 rounded-md text-[12px] break-words ${feedback.kind === 'error' ? 'bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-300' : 'bg-brand-50 dark:bg-brand-900/20 text-brand-600 dark:text-brand-300'}`}>
+        <div role="status" className={`op-enter break-words rounded-md px-3 py-2 text-sw-sm ${feedback.kind === 'error' ? 'bg-danger-bg text-danger' : 'bg-success-bg text-success'}`}>
           {feedback.raw || (feedback.key ? t(feedback.key, feedback.values) : '')}
         </div>
       )}
 
-      <div className="flex items-center gap-3 text-[11px] text-surface-400">
-        <span>{t('toolsHub.skills.totalCount', { count: skills.length })}</span>
-        <span>·</span>
-        <span>{t('toolsHub.skills.enabledCount', { count: skills.filter(s => s.enabled).length })}</span>
-      </div>
+      <p className="text-sw-xs text-ink-tertiary">
+        {t('toolsHub.skills.totalCount', { count: skills.length })}
+        <span className="mx-2">·</span>
+        {t('toolsHub.skills.enabledCount', { count: skills.filter(s => s.enabled).length })}
+      </p>
 
       {loading ? (
-        <div className="py-16 text-center text-surface-300 text-[13px]">{t('common.status.loading')}</div>
+        <p className="py-16 text-center text-sw-base text-ink-tertiary">{t('common.status.loading')}</p>
       ) : filtered.length === 0 ? (
-        <div className="py-16 text-center text-surface-300 text-[13px]">{t('toolsHub.skills.noMatches')}</div>
+        <EmptyState icon={<Search />} title={t('toolsHub.skills.noMatches')} />
       ) : (
-        <div className="space-y-2">
+        <div className={LIST_CARD}>
           {filtered.map(skill => {
             const origin = skillOrigin(skill)
             return (
-            <div key={skill.name}
-              className="flex flex-wrap items-center gap-4 p-4 rounded-lg border border-surface-100 hover:border-brand-200 dark:hover:border-brand-700 transition-colors group">
-              <button onClick={() => setSelectedSkill(skill.name)} className="flex-1 min-w-0 text-left rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-300">
-                <span className="flex items-center gap-2">
-                  <span className="text-[13px] font-semibold text-surface-700 truncate" title={skill.name}>{skill.name}</span>
-                  {origin === 'builtin' ? (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-100 text-surface-400">{t('toolsHub.badges.builtIn')}</span>
-                  ) : origin === 'plugin' ? (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 truncate max-w-full" title={t('toolsHub.skills.pluginOriginTitle', { name: skill.pluginName })}>
-                      {t('toolsHub.badges.pluginWithName', { name: skill.pluginName })}
-                    </span>
-                  ) : origin === 'mcp' ? (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 truncate max-w-full" title={t('toolsHub.skills.mcpOriginTitle', { name: skill.mcpServer })}>
-                      {t('toolsHub.badges.mcpWithName', { name: skill.mcpServer })}
-                    </span>
-                  ) : (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-50 text-surface-400 border border-surface-100">{t('toolsHub.badges.custom')}</span>
-                  )}
+            <div key={skill.name} className={`group flex items-center gap-3 px-4 py-2.5 ${LIST_ROW}`}>
+              <ItemIcon {...(origin === 'builtin' ? BUILTIN_SKILL_ICONS[skill.name] : {})} seed={`skill:${skill.name}`} name={skill.name} dim={!skill.enabled} />
+              <button type="button" onClick={() => setSelectedSkill(skill.name)} className="min-w-0 flex-1 rounded-sm text-left focus-visible:outline-none focus-visible:[box-shadow:var(--op-focus-ring)]">
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-sw-base font-medium text-ink-primary" title={skill.name}>{skill.name}</span>
+                  <OriginBadge
+                    origin={origin}
+                    pluginName={skill.pluginName}
+                    mcpServer={skill.mcpServer}
+                    pluginTitle={t('toolsHub.skills.pluginOriginTitle', { name: skill.pluginName })}
+                    mcpTitle={t('toolsHub.skills.mcpOriginTitle', { name: skill.mcpServer })}
+                  />
                 </span>
-                {skill.description && <span className="block text-[12px] text-surface-400 line-clamp-2 mt-0.5">{skill.description}</span>}
+                {skill.description && <span className="mt-0.5 block truncate text-sw-sm text-ink-secondary" title={skill.description}>{skill.description}</span>}
               </button>
               {origin === 'user' && (
                 confirmDeleteName === skill.name ? (
-                  <div className="flex items-center gap-1.5 shrink-0" onClick={e => e.stopPropagation()}>
-                    <span className="text-[11px] text-surface-400">{t('common.confirmDelete')}</span>
-                    <button onClick={() => handleDelete(skill.name)} className="text-[11px] text-red-500 hover:text-red-600 font-medium">{t('common.actions.delete')}</button>
-                    <button onClick={() => setConfirmDeleteName(null)} className="text-[11px] text-surface-400 hover:text-surface-600">{t('common.actions.cancel')}</button>
-                  </div>
+                  <ConfirmDelete
+                    prompt={t('common.confirmDelete')}
+                    confirmLabel={t('common.actions.delete')}
+                    onConfirm={() => { void handleDelete(skill.name) }}
+                    onCancel={() => setConfirmDeleteName(null)}
+                  />
                 ) : (
-                  <button onClick={(e) => { e.stopPropagation(); setConfirmDeleteName(skill.name); setTimeout(() => setConfirmDeleteName(n => n === skill.name ? null : n), 4000) }}
-                    className="shrink-0 p-1.5 rounded hover:bg-surface-100 transition-colors" title={t('toolsHub.skills.deleteNamed', { name: skill.name })}>
-                    <Trash2 className="w-3.5 h-3.5 text-surface-300 hover:text-red-400" />
-                  </button>
+                  <IconButton
+                    size="sm"
+                    icon={<Trash2 />}
+                    label={t('toolsHub.skills.deleteNamed', { name: skill.name })}
+                    onClick={(e) => { e.stopPropagation(); setConfirmDeleteName(skill.name); setTimeout(() => setConfirmDeleteName(n => n === skill.name ? null : n), 4000) }}
+                  />
                 )
               )}
-              <button onClick={(e) => { e.stopPropagation(); toggleSkill(skill.name, skill.enabled) }}
-                role="switch" aria-checked={skill.enabled} aria-label={t('toolsHub.skills.toggleNamed', { name: skill.name })}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ${skill.enabled ? 'bg-brand-500' : 'bg-surface-200'}`}>
-                <span className={`pointer-events-none inline-block h-5 w-5 mt-0.5 transform rounded-full bg-white shadow transition duration-200 ${skill.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
-              </button>
+              <Switch
+                checked={skill.enabled}
+                label={t('toolsHub.skills.toggleNamed', { name: skill.name })}
+                onClick={(e) => { e.stopPropagation(); toggleSkill(skill.name, skill.enabled) }}
+              />
             </div>
             )
           })}
         </div>
       )}
 
-      <div className="mt-4 p-4 rounded-lg bg-surface-50 border border-surface-100">
-        <p className="text-[11px] text-surface-400 leading-relaxed">
-          {t('toolsHub.skills.infoPrefix')} <code className="px-1 py-0.5 bg-surface-100 rounded text-brand-600 text-[10px] break-all">~/.openpipal/skills/</code> {t('toolsHub.skills.infoSuffix')}
-        </p>
-      </div>
+      <p className="text-sw-xs leading-relaxed text-ink-tertiary">
+        {t('toolsHub.skills.infoPrefix')} <code className="break-all rounded-xs bg-surface-secondary px-1 py-0.5 font-mono text-ink-secondary">~/.openpipal/skills/</code> {t('toolsHub.skills.infoSuffix')}
+      </p>
 
       {showImport && <ImportSkillsModal onClose={() => setShowImport(false)} onImported={handleImported} />}
     </div>
@@ -329,92 +371,82 @@ function ImportSkillsModal({ onClose, onImported }: {
   const busy = scanning || applying
 
   return (
-    <div className="fixed inset-0 z-[60] bg-black/40 dark:bg-black/60 flex items-center justify-center p-4" onClick={() => !busy && onClose()}>
-      <div role="dialog" aria-modal="true" aria-labelledby="import-skills-title" className="bg-surface-0 dark:bg-surface-50 rounded-xl shadow-2xl border border-surface-100 w-full max-w-[440px] max-h-[80vh] flex flex-col overflow-hidden animate-fade-in" onClick={e => e.stopPropagation()}>
-        <div className="px-4 py-3 border-b border-surface-100 flex items-center justify-between shrink-0">
-          <h3 id="import-skills-title" className="text-[13px] font-semibold text-surface-700">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-surface-overlay p-4" onClick={() => !busy && onClose()}>
+      <div role="dialog" aria-modal="true" aria-labelledby="import-skills-title" className="op-pop flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-border bg-surface-primary shadow-xl" onClick={e => e.stopPropagation()}>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3">
+          <h3 id="import-skills-title" className="text-sw-base font-semibold text-ink-primary">
             {step === 'source' ? t('toolsHub.skills.import') : t('toolsHub.skills.selectToImport')}
           </h3>
-          <button aria-label={t('common.actions.close')} onClick={onClose} disabled={busy} className="p-1 rounded hover:bg-surface-100 disabled:opacity-40 transition-colors">
-            <X className="w-4 h-4 text-surface-400" />
-          </button>
+          <IconButton icon={<X />} label={t('common.actions.close')} onClick={onClose} disabled={busy} />
         </div>
 
-        <div className="px-4 py-3 overflow-y-auto flex-1">
+        <div className="flex-1 overflow-y-auto px-4 py-3">
           {step === 'source' ? (
             <div className="space-y-2">
-              <button onClick={handlePickFolder} disabled={busy}
-                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg border border-surface-100 hover:border-brand-200 dark:hover:border-brand-700 text-[12px] text-surface-600 disabled:opacity-50 transition-colors">
-                <FolderOpen className="w-4 h-4 text-surface-400 shrink-0" />
+              <Button size="lg" icon={<FolderOpen />} onClick={handlePickFolder} disabled={busy} className="w-full justify-start">
                 {t('toolsHub.skills.fromLocalFolder')}
-              </button>
+              </Button>
 
               {!githubMode ? (
-                <button onClick={() => setGithubMode(true)} disabled={busy}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg border border-surface-100 hover:border-brand-200 dark:hover:border-brand-700 text-[12px] text-surface-600 disabled:opacity-50 transition-colors">
-                  <GitBranch className="w-4 h-4 text-surface-400 shrink-0" />
+                <Button size="lg" icon={<GitBranch />} onClick={() => setGithubMode(true)} disabled={busy} className="w-full justify-start">
                   {t('toolsHub.skills.fromGithub')}
-                </button>
+                </Button>
               ) : (
-                <div className="p-3 rounded-lg border border-surface-100 space-y-2">
+                <div className="op-card space-y-2 p-3">
                   <input value={githubUrl} onChange={e => setGithubUrl(e.target.value)} disabled={busy} autoFocus
                     placeholder="https://github.com/anthropics/skills"
-                    className="w-full px-3 py-1.5 text-[12px] rounded-md border border-surface-200 bg-white dark:bg-surface-0 text-surface-700 placeholder:text-surface-300 focus:outline-none focus:border-brand-400 focus:ring-1 focus:ring-brand-100 disabled:opacity-50" />
-                  <div className="flex gap-2">
-                    <button onClick={handleGithubConfirm} disabled={busy || !githubUrl.trim()}
-                      className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-md bg-brand-500 hover:bg-brand-600 text-ink-on-accent disabled:opacity-50 transition-colors">
-                      {scanning ? t('toolsHub.skills.scanning') : t('common.actions.confirm')}
-                    </button>
-                    <button onClick={() => { setGithubMode(false); setGithubUrl('') }} disabled={busy}
-                      className="px-3 py-1.5 text-[12px] rounded-md border border-surface-200 text-surface-500 hover:bg-surface-50 disabled:opacity-50 transition-colors">
+                    className="op-input" />
+                  <div className="flex justify-end gap-2">
+                    <Button variant="ghost" onClick={() => { setGithubMode(false); setGithubUrl('') }} disabled={busy}>
                       {t('common.actions.cancel')}
-                    </button>
+                    </Button>
+                    <Button variant="primary" onClick={handleGithubConfirm} disabled={busy || !githubUrl.trim()}>
+                      {scanning ? t('toolsHub.skills.scanning') : t('common.actions.confirm')}
+                    </Button>
                   </div>
                 </div>
               )}
 
-              {scanning && !githubMode && <p className="text-[11px] text-surface-400">{t('toolsHub.skills.scanning')}</p>}
-              {error && <p role="alert" className="text-[11px] text-red-500 whitespace-pre-wrap leading-relaxed break-words">{error.raw || (error.key ? t(error.key, error.values) : '')}</p>}
+              {scanning && !githubMode && <p className="text-sw-sm text-ink-tertiary">{t('toolsHub.skills.scanning')}</p>}
+              {error && <p role="alert" className="whitespace-pre-wrap break-words text-sw-sm leading-relaxed text-danger">{error.raw || (error.key ? t(error.key, error.values) : '')}</p>}
             </div>
           ) : (
             <div className="space-y-2">
               {candidates.length === 0 ? (
-                <p className="text-[12px] text-surface-400 text-center py-6">{t('toolsHub.skills.noImportCandidates')}</p>
+                <p className="py-6 text-center text-sw-sm text-ink-tertiary">{t('toolsHub.skills.noImportCandidates')}</p>
               ) : candidates.map(c => {
                 const disabled = c.conflict === 'builtin'
                 return (
                   <label key={c.name}
-                    className={`flex items-start gap-2.5 p-2.5 rounded-lg border border-surface-100 dark:border-surface-100 transition-colors ${disabled ? 'opacity-50' : 'cursor-pointer hover:border-brand-200 dark:hover:border-brand-700'}`}>
+                    className={`flex items-start gap-2.5 rounded-md border border-border p-2.5 transition-colors ${disabled ? 'opacity-50' : 'cursor-pointer hover:bg-[var(--sw-list-hover)]'}`}>
                     <input type="checkbox" checked={selected.has(c.name)} disabled={disabled} onChange={() => toggle(c.name)}
                       className="sw-checkbox mt-0.5" />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="min-w-0 break-all text-[12px] font-medium text-surface-700">{c.name}</span>
-                        {c.conflict === 'builtin' && <span className="text-[10px] text-surface-400">{t('toolsHub.skills.conflicts.builtIn')}</span>}
-                        {c.conflict === 'user' && <span className="text-[10px] text-amber-600 dark:text-amber-400">{t('toolsHub.skills.conflicts.user')}</span>}
-                        {c.conflict === 'plugin' && <span className="text-[10px] text-amber-600 dark:text-amber-400">{t('toolsHub.skills.conflicts.plugin')}</span>}
-                        {c.conflict === 'mcp' && <span className="text-[10px] text-surface-400">{t('toolsHub.skills.conflicts.mcp')}</span>}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="min-w-0 break-all text-sw-base font-medium text-ink-primary">{c.name}</span>
+                        {c.conflict === 'builtin' && <span className="text-sw-xs text-ink-tertiary">{t('toolsHub.skills.conflicts.builtIn')}</span>}
+                        {c.conflict === 'user' && <span className="text-sw-xs text-warning">{t('toolsHub.skills.conflicts.user')}</span>}
+                        {c.conflict === 'plugin' && <span className="text-sw-xs text-warning">{t('toolsHub.skills.conflicts.plugin')}</span>}
+                        {c.conflict === 'mcp' && <span className="text-sw-xs text-ink-tertiary">{t('toolsHub.skills.conflicts.mcp')}</span>}
                       </div>
-                      {c.description && <p className="text-[11px] text-surface-400 mt-0.5 line-clamp-2">{c.description}</p>}
+                      {c.description && <p className="mt-0.5 line-clamp-2 text-sw-sm text-ink-secondary">{c.description}</p>}
                     </div>
                   </label>
                 )
               })}
-              {error && <p role="alert" className="text-[11px] text-red-500 whitespace-pre-wrap leading-relaxed break-words">{error.raw || (error.key ? t(error.key, error.values) : '')}</p>}
+              {error && <p role="alert" className="whitespace-pre-wrap break-words text-sw-sm leading-relaxed text-danger">{error.raw || (error.key ? t(error.key, error.values) : '')}</p>}
             </div>
           )}
         </div>
 
         {step === 'candidates' && (
-          <div className="px-4 py-3 border-t border-surface-100 flex items-center gap-2 shrink-0">
-            <button onClick={() => { setStep('source'); setError(null) }} disabled={applying}
-              className="px-3 py-1.5 text-[12px] rounded-md border border-surface-200 text-surface-500 hover:bg-surface-50 disabled:opacity-50 transition-colors">
+          <div className="flex shrink-0 items-center gap-2 border-t border-border px-4 py-3">
+            <Button onClick={() => { setStep('source'); setError(null) }} disabled={applying}>
               {t('common.actions.back')}
-            </button>
-            <button onClick={handleApply} disabled={applying || selected.size === 0}
-              className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-md bg-brand-500 hover:bg-brand-600 text-ink-on-accent disabled:opacity-50 transition-colors">
+            </Button>
+            <Button variant="primary" onClick={handleApply} disabled={applying || selected.size === 0} className="flex-1">
               {applying ? t('toolsHub.skills.importing') : t('toolsHub.skills.importSelected', { count: selected.size })}
-            </button>
+            </Button>
           </div>
         )}
       </div>
@@ -469,101 +501,96 @@ function SkillDetailView({ name, onBack, onToggle, onDelete }: {
     else setConfirmDelete(false)
   }, [details, onDelete, onBack])
 
-  if (loading) return <div className="py-16 text-center text-surface-300 text-[13px]">{t('common.status.loading')}</div>
-  if (!details) return <div className="py-16 text-center text-surface-300 text-[13px]">{t('toolsHub.skills.notFound')}</div>
+  if (loading) return <p className="py-16 text-center text-sw-base text-ink-tertiary">{t('common.status.loading')}</p>
+  if (!details) return <EmptyState title={t('toolsHub.skills.notFound')} />
 
   const groups = groupFilesByDir(details.files)
   const selectedNode = details.files.find(f => f.path === selectedFile)
   const origin = skillOrigin(details)
 
   return (
-    <div className="space-y-0">
+    <div className="space-y-3">
       {/* 头部：返回 + 技能名 + 开关 */}
-      <div className="flex flex-wrap items-center gap-3 mb-4">
-        <button onClick={onBack} className="p-1.5 rounded hover:bg-surface-100 transition-colors" title={t('toolsHub.skills.backToList')}>
-          <ArrowLeft className="w-4 h-4 text-surface-400" />
-        </button>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
-            <Zap className="w-4 h-4 text-brand-500" />
-            <h3 className="text-[14px] font-semibold text-surface-700 truncate" title={details.name}>{details.name}</h3>
-            {origin === 'builtin' ? (
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-100 text-surface-400">{t('toolsHub.badges.builtIn')}</span>
-            ) : origin === 'plugin' ? (
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 truncate max-w-full" title={t('toolsHub.skills.providedByPlugin', { name: details.pluginName })}>
-                {t('toolsHub.badges.pluginWithName', { name: details.pluginName })}
-              </span>
-            ) : origin === 'mcp' ? (
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 truncate max-w-full" title={t('toolsHub.skills.providedByMcp', { name: details.mcpServer })}>
-                {t('toolsHub.badges.mcpWithName', { name: details.mcpServer })}
-              </span>
-            ) : (
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-50 text-surface-400 border border-surface-100">{t('toolsHub.badges.custom')}</span>
-            )}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <IconButton icon={<ArrowLeft />} label={t('toolsHub.skills.backToList')} onClick={onBack} />
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <h3 className="truncate text-sw-lg font-semibold text-ink-primary" title={details.name}>{details.name}</h3>
+            <OriginBadge
+              origin={origin}
+              pluginName={details.pluginName}
+              mcpServer={details.mcpServer}
+              pluginTitle={t('toolsHub.skills.providedByPlugin', { name: details.pluginName })}
+              mcpTitle={t('toolsHub.skills.providedByMcp', { name: details.mcpServer })}
+            />
           </div>
-          <p className="text-[11px] text-surface-400 line-clamp-2 mt-0.5">{details.description}</p>
+          <p className="mt-0.5 line-clamp-2 text-sw-sm text-ink-secondary">{details.description}</p>
         </div>
-        {origin === 'user' && (
-          confirmDelete ? (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <span className="text-[11px] text-surface-400">{t('common.confirmDelete')}</span>
-              <button onClick={handleDeleteClick} className="text-[11px] text-red-500 hover:text-red-600 font-medium">{t('common.actions.delete')}</button>
-              <button onClick={() => setConfirmDelete(false)} className="text-[11px] text-surface-400 hover:text-surface-600">{t('common.actions.cancel')}</button>
-            </div>
-          ) : (
-            <button onClick={() => { setConfirmDelete(true); setTimeout(() => setConfirmDelete(false), 4000) }}
-              className="p-1.5 rounded hover:bg-surface-100 transition-colors" title={t('toolsHub.skills.deleteNamed', { name: details.name })}>
-              <Trash2 className="w-3.5 h-3.5 text-surface-400 hover:text-red-400" />
-            </button>
-          )
-        )}
-        <button onClick={handleReveal} className="p-1.5 rounded hover:bg-surface-100 transition-colors" title={t('toolsHub.skills.openInFinder')}>
-          <ExternalLink className="w-3.5 h-3.5 text-surface-400" />
-        </button>
-        <button onClick={handleToggle}
-          role="switch" aria-checked={details.enabled} aria-label={t('toolsHub.skills.toggleNamed', { name: details.name })}
-          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ${details.enabled ? 'bg-brand-500' : 'bg-surface-200'}`}>
-          <span className={`pointer-events-none inline-block h-5 w-5 mt-0.5 transform rounded-full bg-white shadow transition duration-200 ${details.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          {origin === 'user' && (
+            confirmDelete ? (
+              <ConfirmDelete
+                prompt={t('common.confirmDelete')}
+                confirmLabel={t('common.actions.delete')}
+                onConfirm={() => { void handleDeleteClick() }}
+                onCancel={() => setConfirmDelete(false)}
+              />
+            ) : (
+              <IconButton
+                icon={<Trash2 />}
+                label={t('toolsHub.skills.deleteNamed', { name: details.name })}
+                onClick={() => { setConfirmDelete(true); setTimeout(() => setConfirmDelete(false), 4000) }}
+              />
+            )
+          )}
+          <IconButton icon={<ExternalLink />} label={t('toolsHub.skills.openInFinder')} onClick={() => { void handleReveal() }} />
+          <span className="ml-1 inline-flex">
+            <Switch
+              checked={details.enabled}
+              label={t('toolsHub.skills.toggleNamed', { name: details.name })}
+              onClick={() => { void handleToggle() }}
+            />
+          </span>
+        </div>
       </div>
 
       {/* 文件树 */}
-      <div className="rounded-lg border border-surface-100 overflow-hidden">
-        <div className="px-3 py-2 bg-surface-50 border-b border-surface-100 flex items-center justify-between">
-          <span className="text-[11px] font-medium text-surface-500">
+      <div className="op-card overflow-hidden">
+        <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-2">
+          <span className="shrink-0 text-sw-xs font-medium text-ink-secondary">
             {t('toolsHub.skills.fileCount', { count: details.files.length })}
           </span>
-          <span className="text-[10px] text-surface-300 font-mono truncate max-w-[60%]" title={details.dir}>
+          <span className="min-w-0 truncate font-mono text-sw-xs text-ink-tertiary" title={details.dir}>
             {details.dir?.replace(/^.*\/(resources|\.openpipal)\//, '$1/')}
           </span>
         </div>
-        <div className="max-h-56 overflow-y-auto">
+        <div className="max-h-64 overflow-y-auto py-1">
           {groups.map(({ dir, files }) => (
             <div key={dir || '__root'}>
               {dir && (
-                <div className="px-3 py-1 flex items-center gap-1.5 text-[10px] text-surface-300 font-medium bg-surface-50/50">
-                  <FolderOpen className="w-3 h-3" />
+                <div className="flex items-center gap-1.5 px-4 pb-1 pt-2 text-sw-xs font-medium text-ink-tertiary">
+                  <FolderOpen className="h-3.5 w-3.5" />
                   {dir}/
                 </div>
               )}
               {files.map(f => (
-                <button key={f.path} onClick={() => setSelectedFile(f.path)}
+                <button type="button" key={f.path} onClick={() => setSelectedFile(f.path)}
                   aria-current={selectedFile === f.path ? 'true' : undefined}
-                  className={`w-full flex items-center gap-1.5 px-3 py-1.5 text-[11px] transition-colors text-left ${
-                    dir ? 'pl-6' : ''
+                  className={`flex min-h-row w-full items-center gap-2 px-4 text-left text-sw-sm transition-colors focus-visible:outline-none focus-visible:[box-shadow:inset_0_0_0_2px_var(--sw-border-focus)] ${
+                    dir ? 'pl-8' : ''
                   } ${
                     selectedFile === f.path
-                      ? 'bg-brand-50 dark:bg-brand-900/20 text-brand-600 dark:text-brand-400'
-                      : 'text-surface-500 hover:bg-surface-50 dark:hover:bg-surface-50/50'
+                      ? 'bg-[var(--sw-list-active)] text-ink-primary'
+                      : 'text-ink-secondary hover:bg-[var(--sw-list-hover)]'
                   }`}>
                   {f.isBinary
-                    ? <Image className="w-3 h-3 shrink-0 opacity-60" />
+                    ? <Image className="h-3.5 w-3.5 shrink-0 text-ink-tertiary" />
                     : isMarkdownFile(f.name)
-                      ? <FileText className="w-3 h-3 shrink-0 opacity-60" />
-                      : <Code className="w-3 h-3 shrink-0 opacity-60" />
+                      ? <FileText className="h-3.5 w-3.5 shrink-0 text-ink-tertiary" />
+                      : <Code className="h-3.5 w-3.5 shrink-0 text-ink-tertiary" />
                   }
-                  <span className="truncate font-mono flex-1">{f.name}</span>
-                  <span className="text-[9px] text-surface-300 shrink-0">{formatSize(f.size)}</span>
+                  <span className="flex-1 truncate font-mono">{f.name}</span>
+                  <span className="shrink-0 text-sw-xs text-ink-tertiary">{formatSize(f.size)}</span>
                 </button>
               ))}
             </div>
@@ -572,29 +599,29 @@ function SkillDetailView({ name, onBack, onToggle, onDelete }: {
       </div>
 
       {/* 文件内容预览 */}
-      <div className="mt-3 rounded-lg border border-surface-100 overflow-hidden">
+      <div className="op-card overflow-hidden">
         {selectedNode ? (
           <>
-            <div className="flex items-center gap-1.5 px-3 py-2 bg-surface-50 border-b border-surface-100">
-              <File className="w-3 h-3 text-surface-400" />
-              <span className="flex-1 min-w-0 truncate text-[11px] font-mono text-surface-500" title={selectedNode.path}>{selectedNode.path}</span>
+            <div className="flex items-center gap-1.5 border-b border-border px-4 py-2">
+              <File className="h-3.5 w-3.5 shrink-0 text-ink-tertiary" />
+              <span className="min-w-0 flex-1 truncate font-mono text-sw-xs text-ink-secondary" title={selectedNode.path}>{selectedNode.path}</span>
             </div>
-            <div className="p-3 max-h-[50vh] overflow-y-auto">
+            <div className="max-h-[50vh] overflow-y-auto p-4">
               {selectedNode.isBinary ? (
-                <p className="text-[11px] text-surface-300 italic">{t('toolsHub.skills.binaryFile', { size: formatSize(selectedNode.size) })}</p>
+                <p className="text-sw-sm italic text-ink-tertiary">{t('toolsHub.skills.binaryFile', { size: formatSize(selectedNode.size) })}</p>
               ) : isMarkdownFile(selectedNode.name) ? (
-                <div className="prose-light text-[12px] [&_h1]:text-[14px] [&_h2]:text-[13px] [&_h3]:text-[12px] [&_p]:text-[12px]">
+                <div className="prose-light text-sw-sm [&_h1]:text-sw-base [&_h2]:text-sw-base [&_h3]:text-sw-sm [&_p]:text-sw-sm">
                   <Markdown content={selectedNode.content || ''} />
                 </div>
               ) : (
-                <pre className="text-[11px] leading-relaxed font-mono text-surface-600 whitespace-pre-wrap break-words overflow-x-auto">
+                <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-sw-xs leading-relaxed text-ink-secondary">
                   <code>{selectedNode.content || ''}</code>
                 </pre>
               )}
             </div>
           </>
         ) : (
-          <p className="text-[11px] text-surface-300 text-center py-8">
+          <p className="py-8 text-center text-sw-sm text-ink-tertiary">
             {t('toolsHub.skills.selectFileHint')}
           </p>
         )}

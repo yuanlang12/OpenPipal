@@ -1,36 +1,34 @@
-import { useWorkspaceStore, SUMMARY_TAB_ID, SOURCES_TAB_ID } from '../../stores/workspaceStore'
-import { WorkspaceSidebar } from './WorkspaceSidebar'
+import { useWorkspaceStore, SOURCES_TAB_ID } from '../../stores/workspaceStore'
 import { ArtifactTab } from './tabs/ArtifactTab'
 import { FileTab } from './tabs/FileTab'
 import { PreviewTab } from './tabs/PreviewTab'
+import { OutputsTab } from './tabs/OutputsTab'
+import { FilesTab } from './tabs/FilesTab'
+import { SourcesTab } from './tabs/SourcesTab'
 import { SourcesPanel } from './SourcesPanel'
+import { LaunchMenu } from './LaunchMenu'
 import { useTranslation } from 'react-i18next'
-import { workspaceRendererName, workspaceTabTitle } from './workspaceLabels'
+import { workspaceTabTitle } from './workspaceLabels'
 
 /**
  * Tab 内容宿主 —— 按 tab.kind 分发到对应渲染器。
  * 所有 tab 同时挂载（visibility 隐藏非激活的），保留 iframe/滚动/状态，切 tab 不丢。
- * 两个虚拟 pinned tab：
- *   - SUMMARY_TAB_ID：摘要（WorkspaceSidebar）
- *   - SOURCES_TAB_ID：Cave 模式资料区（SourcesPanel）—— 只在 learner+study 下从 header 入口
+ * 一页都没开（activeTabId 为 ''）时，中间摆「+」那张菜单。
+ * 学习模式另有一页常驻的资料区（SOURCES_TAB_ID → SourcesPanel），只在 learner+study 下从 header 进。
  */
 export function WorkspaceTabHost() {
   const { t } = useTranslation()
   const tabs = useWorkspaceStore(s => s.tabs)
   const activeTabId = useWorkspaceStore(s => s.activeTabId)
+  const nothingOpen = !tabs.some(tab => tab.id === activeTabId) && activeTabId !== SOURCES_TAB_ID
 
   return (
     <div className="flex-1 min-h-0 relative flex flex-col">
-      {/* 摘要 pinned tab —— 常驻挂载 */}
-      <div
-        className={[
-          'absolute inset-0 flex flex-col',
-          activeTabId === SUMMARY_TAB_ID ? '' : 'invisible pointer-events-none'
-        ].join(' ')}
-        aria-hidden={activeTabId !== SUMMARY_TAB_ID}
-      >
-        <WorkspaceSidebar />
-      </div>
+      {nothingOpen && (
+        <div className="absolute inset-0 flex items-center justify-center p-6">
+          <LaunchMenu variant="inline" />
+        </div>
+      )}
 
       {/* Sources pinned tab —— Cave 模式专属,常驻挂载（即使 header 不显示入口） */}
       <div
@@ -64,14 +62,12 @@ export function WorkspaceTabHost() {
               <PreviewTab
                 url={tab.url}
                 srcdoc={tab.srcdoc}
-                title={workspaceTabTitle(tab, t)}
+                title={tab.url || tab.srcdoc ? workspaceTabTitle(tab, t) : undefined}
               />
             )}
-            {!['artifact', 'file', 'preview'].includes(tab.kind) && (
-              <div className="flex-1 flex items-center justify-center text-surface-400 text-xs">
-                {t('shell.workspace.rendererComingSoon', { name: workspaceRendererName(tab.kind, t) })}
-              </div>
-            )}
+            {tab.kind === 'outputs' && <OutputsTab />}
+            {tab.kind === 'files' && <FilesTab />}
+            {tab.kind === 'sources' && <SourcesTab />}
           </div>
         )
       })}

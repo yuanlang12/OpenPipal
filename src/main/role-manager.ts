@@ -86,8 +86,10 @@ export const COMMON_TOOLS = [
   'execute_code',
   // 任务管理（定时 / webhook / 门控）
   'manage_task',
-  // 团队自己的事（改名 / 章程 / 名单）——只在团队话题里、只给 Lead 注入
+  // 项目自己的事（改名 / 章程）——只在主人在场的项目对话里注入（任务里没有）；普通对话里只有「组建」
   'manage_team',
+  // 项目主对话里把活开成任务 / 跟进 / 看进展（team-threads）——只在项目的主对话里注入
+  'team_thread',
   // 跨会话：列 / 读 / 发消息到这台机器上的其他单对话（conversation-peer）。内置角色默认有；
   // 独立 Pal 要在 tools/config.json 的 enabledTools 里点名（PAL_OPT_IN_TOOLS）
   'conversations',
@@ -119,7 +121,10 @@ export const COMMON_TOOLS = [
   'edit',
   'ls',
   'find',
-  'grep'
+  'grep',
+  // 上网名单外的网站由它申请，名单写在它的说明里。两种时候才有实体（都在 pi-core-execution-tools）：
+  // 云电脑只放名单里的网站时；本机开着 OS 沙箱时（批过的只管这条对话）
+  'request_site_access'
 ]
 
 /**

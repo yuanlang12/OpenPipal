@@ -28,7 +28,7 @@ import fs from 'fs'
 import path from 'path'
 import { homedir } from 'os'
 import { assembleOfflineDc, sanitizeName, dcRuntimeDir, prepareDcForExport, artifactSourceDir } from './dc-export'
-import { collectSidecarNames, readSidecarFiles, injectSidecarData } from './dc-headless'
+import { collectSidecarNames, readSidecarFiles, injectSidecarData, loadHeadlessHtml } from './dc-headless'
 import {
   evalChecked,
   pollUntil,
@@ -630,7 +630,7 @@ export async function exportArtifactHandoff(
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
     })
     const w = win!
-    await w.loadURL('data:text/html;base64,' + Buffer.from(html, 'utf8').toString('base64'))
+    await loadHeadlessHtml(w, html)
 
     const dbg = w.webContents.debugger
     try {

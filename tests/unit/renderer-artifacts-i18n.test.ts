@@ -12,7 +12,6 @@ const MIGRATED_FILES = [
   'src/renderer/src/components/workspace/tabs/artifactExportOptions.ts',
   'src/renderer/src/components/artifacts/CodePreview.tsx',
   'src/renderer/src/components/SelfCheckPreview.tsx',
-  'src/renderer/src/components/ArtifactPanel.tsx',
 ]
 
 describe('artifact shell i18n', () => {

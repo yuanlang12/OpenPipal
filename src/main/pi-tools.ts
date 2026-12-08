@@ -86,12 +86,13 @@ function createOpenPipalBoundedShellOps(shell: LegacyShellKind): BashOperations 
   }
 }
 
-/** Preserve the existing legacy tool list, order, schemas, and filtering. */
+/** Preserve the existing legacy tool list, order, schemas, and filtering.
+ * AgentTool<any>: Pi 1.5 types tool params from the schema, so typed tools only fit the untyped form. */
 export function buildPiTools(
   source: ChatSource,
   askUserResolver: AskUserResolver,
   overrides?: OpenPipalProductToolOptions
-): AgentTool[] {
+): AgentTool<any>[] {
   const productTools = buildOpenPipalProductTools(source, askUserResolver, {
     ...overrides,
     executeCodeBackend: executeCodeWithLegacyPi

@@ -333,6 +333,24 @@ describe('瞬时断流自动重连', () => {
     expect(calls).toBe(1)
   })
 
+  it('子代理 / 团队成员：工具参数流到一半断了也重连，第二次成功就拿到完整结果', async () => {
+    let calls = 0
+    const provider: StreamFn = async () => {
+      calls++
+      const result = createAssistantMessageEventStream()
+      result.push({ type: 'toolcall_start', contentIndex: 0, partial: doneMessage })
+      if (calls > 1) result.push({ type: 'done', reason: 'stop', message: doneMessage })
+      result.end()
+      return result
+    }
+    const stream = await isolateAbortSignalForStream(provider, { streamRetryDelaysMs: [0], retryAfterToolCallStart: true })(model, context)
+    const events: AssistantMessageEvent[] = []
+    for await (const event of stream) events.push(event)
+
+    expect(calls).toBe(2)
+    expect(events.at(-1)?.type).toBe('done')
+  })
+
   it('用户按停止时立刻醒来，不等满退避', async () => {
     const parent = new AbortController()
     const provider = flakyProvider(99)

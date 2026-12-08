@@ -37,6 +37,7 @@ const pal = (id: string, name: string): void => {
   writeFileSync(join(dir, 'meta.json'), JSON.stringify({ id, name, icon: '🤖', description: '', createdAt: 1, updatedAt: 1 }), 'utf8')
   writeFileSync(join(dir, 'agent.md'), `# ${name}\n`, 'utf8')
 }
+// 一个普通 Pal：团队（项目）这一路的整理碰不到它
 const LEAD = 'pal-lead-0000-4000-8000-000000000001'
 pal(LEAD, '组长')
 
@@ -50,8 +51,8 @@ const reply = (json: unknown) => provider.complete.mockResolvedValue({ stopReaso
 describe('团队话题的记忆整理', () => {
   beforeEach(() => provider.complete.mockReset())
 
-  it('记忆落团队 memory/、提示词是团队版、组长人设不动、回执带文件名、面板收到通知', async () => {
-    const team = store.createTeam({ name: '物理教研组', members: [LEAD], charter: '练习题先出后审。' })
+  it('记忆落团队 memory/、提示词是项目版（没有成员和组长）、任何 Pal 的人设都不动、回执带文件名、面板收到通知', async () => {
+    const team = store.createTeam({ name: '物理教研组', charter: '练习题先出后审。' })
     const scope = store.resolveTeamScope(team.id)!
     reply({
       memories: [{ name: '练习题带解析', description: '练习题必须带答案和解析', content: '---\ndescription: 练习题必须带答案和解析\ntype: convention\nmodified: 2026-09-14\n---\n\n主人定的。\n', action: 'create' }],
@@ -72,15 +73,17 @@ describe('团队话题的记忆整理', () => {
     expect(heard).toEqual([team.id])
 
     const [, ctx] = provider.complete.mock.calls[0] as [unknown, { systemPrompt: string }]
-    expect(ctx.systemPrompt).toContain('团队「物理教研组」')
+    expect(ctx.systemPrompt).toContain('项目「物理教研组」')
     expect(ctx.systemPrompt).toContain('练习题先出后审。')
+    expect(ctx.systemPrompt).not.toContain('## 成员')
+    expect(ctx.systemPrompt).not.toContain('组长')
     expect(ctx.systemPrompt).toContain('decision | convention | gotcha | reference')
     expect(ctx.systemPrompt).not.toContain('Agent 记忆更新引擎')
     expect(ctx.systemPrompt).not.toContain('agentMdUpdate')
   })
 
   it('频道有自己的 memory/ 就落频道；已有记忆进提示词让引擎判断 update 还是 create', async () => {
-    const team = store.createTeam({ name: '带频道', members: [LEAD] })
+    const team = store.createTeam({ name: '带频道' })
     const cdir = join(team.dir, 'channels', '批改')
     mkdirSync(join(cdir, 'memory'), { recursive: true })
     writeFileSync(join(cdir, 'memory', '给分口径.md'), '---\ndescription: 给分要有依据\ntype: convention\n---\n\n扣分写理由。\n', 'utf8')

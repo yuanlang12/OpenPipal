@@ -91,7 +91,7 @@ describe('artifact canvas i18n', () => {
 
     expect(panel).toContain('w-full max-w-[340px]')
     expect(panel).toContain('leading-tight break-words')
-    expect(preview).toContain('min-w-0 text-[10px]')
+    expect(preview).toContain('min-w-0 text-sw-xs')
     expect(preview).toContain('wrapperW - (MARGIN * 2)')
     expect(preview).toContain('wrapperRectHost.width - 8')
     expect(preview).toContain('wrapperRectHost.width <= 8')

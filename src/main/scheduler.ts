@@ -11,14 +11,17 @@
 import { BrowserWindow } from 'electron'
 import { randomUUID } from 'crypto'
 import {
-  listTasks, getTask, updateTask, recordTaskExecution,
+  listTasks, getTask, updateTask, deleteTask, recordTaskExecution,
   migrateLegacyTasks,
   type Task, type ScheduleConfig, type TaskTrigger, type TaskResult, type SilentLogEntry
 } from './task-store'
 import { getAgentRuntime } from './agent-runtime'
 import type { ChatMessage, AgentOverrides } from './agent-runtime/contracts'
 import { resolveAgentOverrides } from './agent-overrides'
-import { resolveTeamScope } from './team-store'
+import { resolveTeamScope, teamHaltReason } from './team-store'
+import { ensureTeamMain } from './team-threads'
+import { notifyHeadlessTurn } from './conversation-peer'
+import { composeAutomationTrigger } from '../shared/team-thread'
 import {
   appendMessages,
   createConversation,
@@ -79,9 +82,16 @@ function parseCronField(field: string, min: number, max: number): CronField {
           start = parseInt(range, 10)
         }
       }
+      // step 为 0 / NaN 时下面的循环永不结束——任务文件先落盘再调度，会让每次启动都卡死主进程
+      if (!Number.isInteger(step) || step < 1 || !Number.isInteger(start) || !Number.isInteger(end) || start < min || end > max || start > end) {
+        throw new Error(`Cron field "${part}" invalid for range [${min}-${max}]`)
+      }
       for (let i = start; i <= end; i += step) values.add(i)
     } else if (part.includes('-')) {
       const [start, end] = part.split('-').map(Number)
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < min || end > max || start > end) {
+        throw new Error(`Cron field "${part}" invalid for range [${min}-${max}]`)
+      }
       for (let i = start; i <= end; i++) values.add(i)
     } else {
       const num = parseInt(part, 10)
@@ -186,25 +196,30 @@ interface EnsuredConversation {
   conversationId: string
   /** 本轮是否刚创建了一个尚未持久化消息的空会话。 */
   createdNow: boolean
+  /** 团队的自动化：跑在团队（频道）的主对话里 */
+  teamMain?: boolean
 }
 
 /**
  * 确保会话存在并返回本轮是否刚创建。
+ * 团队的自动化 → 团队（频道）的主对话，per-run / persistent 都一样；
  * persistent + 已绑定 → 复用；否则新建（per-run 或首次 persistent）。
  */
 async function ensureConversation(task: Task): Promise<EnsuredConversation> {
+  // 团队的自动化到点发进主对话，照平常分流（当场答，或开任务、任务汇报再回到主对话）。
+  // 以前的跑法是每次另开一条老形态话题、在那里自己做——那些已经开出来的话题原样留着，不迁
+  if (task.teamId) {
+    const main = await ensureTeamMain(task.teamId, task.channel)
+    if (!main.ok) throw new Error(`任务绑定的项目 ${task.teamId}${task.channel ? ` › ${task.channel}` : ''} 不存在，已停止执行`)
+    return { conversationId: main.conversationId, createdNow: false, teamMain: true }
+  }
   if (task.conversationMode === 'persistent' && task.boundConversationId) {
     if (!await getConversation(task.boundConversationId)) {
       throw new Error(`任务绑定的会话 ${task.boundConversationId} 不存在，已停止执行`)
     }
     return { conversationId: task.boundConversationId, createdNow: false }
   }
-  // 团队级任务：开一条团队话题，由频道的 Lead 跑（人设的定时 / webhook 是团队话题的两个"前门"之一）
-  const team = task.teamId ? resolveTeamScope(task.teamId, task.channel) : null
-  if (task.teamId && !team) {
-    throw new Error(`任务绑定的团队 ${task.teamId}${task.channel ? ` › ${task.channel}` : ''} 不存在或没有成员，已停止执行`)
-  }
-  const workspaceId = team ? team.lead : task.workspaceId
+  const workspaceId = task.workspaceId
   // 新建会话：Pal 的任务 role 槽位给默认角色（人设在它自己的目录里，槽位只是老结构的技术字段）；
   // 内置角色的任务用记录的 role，缺失则回落默认角色（通用助手）
   const role = workspaceId ? DEFAULT_AGENT_ID : (task.role || DEFAULT_AGENT_ID)
@@ -213,8 +228,7 @@ async function ensureConversation(task: Task): Promise<EnsuredConversation> {
     `[自动化] ${task.name}`,
     undefined,
     workspaceId,
-    'scheduler',
-    team ? { teamId: team.teamId, ...(team.channel ? { channel: team.channel } : {}) } : undefined
+    'scheduler'
   )
 
   // persistent 模式首次执行：绑定会话
@@ -309,6 +323,8 @@ interface RunResult {
   silent: boolean
   message: string              // 静默时为理由，否则为 response 的前 200 字
   silentEntry?: SilentLogEntry
+  /** 跑在团队主对话里、有东西落盘：跑完让界面重载 / 点亮这条主对话 */
+  teamMainId?: string
 }
 
 /**
@@ -359,7 +375,7 @@ function throwIfTaskAborted(signal: AbortSignal): void {
  * 而是把理由写进 task.silentLog 供审计。
  */
 async function runTask(task: Task, signal: AbortSignal, payload?: WebhookPayload): Promise<RunResult> {
-  const { conversationId, createdNow } = await ensureConversation(task)
+  const { conversationId, createdNow, teamMain } = await ensureConversation(task)
   const execution = await acquireConversationExecution({
     conversationId,
     owner: { entrypoint: 'scheduler', ownerId: task.id },
@@ -383,7 +399,8 @@ async function runTask(task: Task, signal: AbortSignal, payload?: WebhookPayload
         conversationId,
         createdNow,
         conversation,
-        payload
+        payload,
+        teamMain
       )
       const finished = await finishConversationOperation(
         conversationId,
@@ -423,7 +440,8 @@ async function runTaskInConversation(
   conversationId: string,
   createdNow: boolean,
   conversation: NonNullable<Awaited<ReturnType<typeof getConversation>>>,
-  payload?: WebhookPayload
+  payload?: WebhookPayload,
+  teamMain = false
 ): Promise<RunResult> {
 
   // Keep the scheduler's previous fail-closed behavior for stale task targets;
@@ -432,7 +450,7 @@ async function runTaskInConversation(
     throw new Error(`Workspace ${task.workspaceId} 未找到`)
   }
   if (task.teamId && !resolveTeamScope(task.teamId, task.channel)) {
-    throw new Error(`团队 ${task.teamId}${task.channel ? ` › ${task.channel}` : ''} 未找到或没有成员`)
+    throw new Error(`项目 ${task.teamId}${task.channel ? ` › ${task.channel}` : ''} 未找到`)
   }
 
   // Use the same persisted conversation config and Agent/workspace resolution
@@ -447,8 +465,10 @@ async function runTaskInConversation(
   const now = Date.now()
   // 智能免打扰默认开启；false 时强制关闭
   const smartSilenceEnabled = task.smartSilence !== false
-  // 用户 prompt 只含任务说明 + webhook 数据（不污染对话记录里的 user message）
-  const finalPrompt = buildPromptWithPayload(task.prompt || '请执行任务', payload)
+  // 用户 prompt 只含任务说明 + webhook 数据（不污染对话记录里的 user message）。
+  // 团队主对话里第一行标上是哪条自动化（AI 知道不是主人在说话，界面据此标来源）
+  const basePrompt = buildPromptWithPayload(task.prompt || '请执行任务', payload)
+  const finalPrompt = teamMain ? composeAutomationTrigger(task.name, basePrompt) : basePrompt
   // 静默指令作为 systemPrompt 注入（用户看不到，但 Agent 能读到）
   if (smartSilenceEnabled && overrides) {
     const existingSys = overrides.systemPrompt || ''
@@ -465,7 +485,8 @@ async function runTaskInConversation(
   }
 
   // persistent 任务的下一轮从已有会话继续；serialized 读会先等待在飞的 append。
-  const messages: ChatMessage[] = task.conversationMode === 'persistent'
+  // 团队主对话本来就是一条长对话：不管哪种模式都带着它的历史跑
+  const messages: ChatMessage[] = task.conversationMode === 'persistent' || teamMain
     ? (await getConversationMessagesSerialized(conversationId))
         .filter(shouldReplayStoredMessage)
         .map(storedMessageToChatMessage)
@@ -499,7 +520,9 @@ async function runTaskInConversation(
 
   // 静默检测：首段匹配 NO_REPLY 格式 → 不 append 到对话，删除空会话，仅记审计日志
   if (smartSilenceEnabled) {
-    const silent = parseSilentReply(fullResponse)
+    // 主对话这一轮开了任务就不算静默：不落盘的话，任务汇报回来时主对话里找不到开它的那一步
+    const openedThread = teamMain && transcript.some(entry => entry.kind === 'tool' && entry.toolName === 'team_thread')
+    const silent = openedThread ? null : parseSilentReply(fullResponse)
     if (silent) {
       const entry: SilentLogEntry = {
         timestamp: Date.now(),
@@ -553,6 +576,8 @@ async function runTaskInConversation(
       const timestamp = Date.now()
       // 定时任务里定下的规则也要留那行提醒（带撤销入口），否则只有插件页看得到
       if (entry.kind === 'hook') { toAppend.push(hookNoticeToStoredMessage(entry.notice, timestamp)); continue }
+      // 开了任务又回 NO_REPLY 的那一轮（见上，照常落盘）：任务卡留下，「不打扰」那句话不进对话——和界面对静默回复的处理一致
+      if (entry.kind !== 'tool' && smartSilenceEnabled && parseSilentReply(entry.content)) continue
       toAppend.push(entry.kind === 'tool'
         ? {
           id: randomUUID(),
@@ -561,7 +586,9 @@ async function runTaskInConversation(
           timestamp,
           toolName: entry.toolName,
           toolCallId: entry.toolCallId,
-          toolArgs: entry.toolArgs,
+          // 卡片数据（交接的成员过程和用量）进 toolArgs，给模型回放的入参另存——见 conversation-peer.runHeadlessTurn 同一处
+          toolArgs: entry.cardArgs ?? entry.toolArgs,
+          ...(entry.cardArgs ? { modelToolArgs: entry.toolArgs } : {}),
           ...(entry.searchResults ? { searchResults: entry.searchResults } : {})
         }
         : {
@@ -584,7 +611,8 @@ async function runTaskInConversation(
     silent: false,
     message: fullResponse.trim()
       ? resultMessage.substring(0, 200)
-      : `[仅工具结果] ${resultMessage}`.substring(0, 200)
+      : `[仅工具结果] ${resultMessage}`.substring(0, 200),
+    ...(teamMain && transcript.length > 0 ? { teamMainId: conversationId } : {})
   }
 }
 
@@ -620,6 +648,12 @@ export async function executeTask(taskId: string, options?: ExecuteOptions): Pro
 
   const task = getTask(taskId)
   if (!task || !task.enabled) return
+  // 团队停着（暂停 / 归档）：它的自动化到点不跑，也不记成出错；下一次的时间照排，恢复之后自然接上
+  if (task.teamId && teamHaltReason(task.teamId)) {
+    console.log(`[Task] 团队停着，跳过: ${task.name}`)
+    scheduleTask(task) // 定时的：到点那一次已经过去，scheduleTask 会从现在重算下一次
+    return
+  }
 
   const abort = new AbortController()
   runningControllers.set(taskId, abort)
@@ -640,6 +674,8 @@ export async function executeTask(taskId: string, options?: ExecuteOptions): Pro
     const nextRun = computeFreshNextRun(taskId)
     recordTaskExecution(taskId, result, nextRun)
     notifyRenderer(taskId, result, run.silent)
+    // 主对话正开着就重载、在后台就点亮（与任务汇报同一条 conv:peer-turn）；这时这一轮已收尾、执行权已放开
+    if (run.teamMainId) notifyHeadlessTurn(run.teamMainId, task.name)
     console.log(`[Task] ${run.silent ? '静默完成' : '执行成功'}: ${task.name}`)
   } catch (err: any) {
     const result: TaskResult = { status: 'error', message: err.message, timestamp: Date.now() }
@@ -684,7 +720,9 @@ export function scheduleTask(task: Task): void {
 
   clearTaskTimer(task.id)
 
-  let nextRun = task.nextRun
+  // 已经过去的 nextRun 不能照用：禁用期间错过的那次，重新启用时会被当成"已到点"1 秒后就跑。
+  // 错过的要不要补跑只在启动时按 24 小时窗口决定（initScheduler 直接调 executeTask），这里一律从现在重算。
+  let nextRun = task.nextRun && task.nextRun > Date.now() ? task.nextRun : undefined
   if (!nextRun) {
     const computed = computeNextRunTime(task.trigger)
     if (!computed) return
@@ -774,6 +812,19 @@ export function unscheduleTask(taskId: string): void {
   abortRunningTask(taskId, '任务已禁用或删除，执行已取消')
 }
 
+/**
+ * 团队删掉了：绑在它上面的自动化一起删（先停表、中止正在跑的那次）。不删的话到点照样触发，每次都报"团队不存在"。
+ * 对照 Claude Projects：删项目会关掉它的定时任务。返回删了几条。
+ */
+export function removeTeamTasks(teamId: string): number {
+  const tasks = listTasks({ teamId })
+  for (const task of tasks) {
+    unscheduleTask(task.id)
+    deleteTask(task.id)
+  }
+  return tasks.length
+}
+
 export function rescheduleTask(taskId: string): void {
   const task = getTask(taskId)
   if (!task) {
@@ -793,7 +844,8 @@ export function rescheduleTask(taskId: string): void {
 registerTaskSchedulerControl({
   schedule: scheduleTask,
   unschedule: unscheduleTask,
-  reschedule: rescheduleTask
+  reschedule: rescheduleTask,
+  nextRun: (trigger) => computeNextRunTime(trigger)
 })
 
 // ---- 生命周期 ----
@@ -827,7 +879,13 @@ export function initScheduler(getWindow?: () => BrowserWindow | null): void {
         console.error(`[Task] 补执行异常: ${task.name}`, err)
       })
     } else {
-      scheduleTask(task)
+      // 一条坏任务（比如非法 cron）不能挡住它后面所有任务的调度
+      try {
+        // 错过超过 24 小时的不补跑：scheduleTask 遇到已过期的 nextRun 会从现在重算
+        scheduleTask(task)
+      } catch (err: any) {
+        console.error(`[Task] 调度失败，已跳过: ${task.name}`, err?.message)
+      }
     }
   }
 }

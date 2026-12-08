@@ -66,7 +66,7 @@ const STEP_TITLES = ['欢迎使用 OpenPipal', '给自己捏一个专属帮手',
 async function boot(page: Page, extra = FRESH_ONBOARDING): Promise<void> {
   await page.addInitScript({ content: BASE_API + extra })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
 }
 
 test.describe('首启引导 · 宽窗（首次启动铺满工作区）', () => {

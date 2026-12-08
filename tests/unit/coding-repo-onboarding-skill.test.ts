@@ -37,7 +37,7 @@ const body = raw.slice(raw.indexOf('---', 3) + 3)
 describe('接线', () => {
   it('真的 skill 引擎能加载出来 —— 目录层级与 frontmatter 都对', () => {
     const index = skills.buildSkillIndexForContext({ roleName: 'coding' })
-    expect(index).toContain('<name>repo-onboarding</name>')
+    expect(index).toContain('\n- repo-onboarding: ')
   })
 
   it('只有编码助手看得见，不外溢到别的角色', () => {

@@ -12,7 +12,7 @@
  * 也不进对话流的工具卡片（只留主进程日志）。
  */
 import type { AgentTool } from '@earendil-works/pi-agent-core'
-import { validateToolArguments } from '@earendil-works/pi-ai'
+import { validateToolArguments, type JsonObject } from '@earendil-works/pi-ai'
 import { resultDetailsSignalError } from '../agent-runtime/pi-core-tool-adapter'
 import { authorizeToolCall, type ToolAuthorizationOptions } from '../pi-security'
 import type { HookToolCaller } from './hook-chain'
@@ -53,7 +53,7 @@ export function createHookToolCaller(options: HookToolCallerOptions): HookToolCa
     try {
       const raw = tool.prepareArguments ? tool.prepareArguments(input) : input
       // 与 Agent 循环同一个校验器：内部先 structuredClone，所以规则手里那份对象之后再改也影响不到执行
-      prepared = validateToolArguments(tool, { type: 'toolCall', id: toolCallId, name: toolName, arguments: raw as Record<string, unknown> }) as Record<string, unknown>
+      prepared = validateToolArguments(tool, { type: 'toolCall', id: toolCallId, name: toolName, arguments: raw as JsonObject }) as Record<string, unknown>
     } catch (error) {
       throw new Error(`参数不合法：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -71,7 +71,8 @@ export function createHookToolCaller(options: HookToolCallerOptions): HookToolCa
       return {
         content: (result.content ?? []) as HookContent[],
         details: result.details,
-        isError: resultDetailsSignalError(result.details)
+        // Pi 1.5 tools report some failures (bash's non-zero exit) as an isError result instead of throwing
+        isError: result.isError === true || resultDetailsSignalError(result.details)
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

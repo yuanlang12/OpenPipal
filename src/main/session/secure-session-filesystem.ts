@@ -10,9 +10,8 @@ import {
   ok,
   type FileErrorCode,
   type FileInfo,
-  type JsonlSessionRepoFileSystem,
   type Result,
-} from '@earendil-works/pi-agent-core'
+} from '../execution-env'
 
 const NO_FOLLOW = fsConstants.O_NOFOLLOW || 0
 
@@ -54,14 +53,14 @@ function kindOf(stats: Stats): FileInfo['kind'] {
 }
 
 /**
- * Pi v4 owns the JSONL/tree semantics, while this adapter keeps OpenPipal's
- * local privacy boundary: every path is confined below one root, directories
- * are private, log leaves cannot be symlinks, and writes use O_NOFOLLOW.
+ * OpenPipal's local privacy boundary for session storage (V4SessionRepo and
+ * the sidebar index): every path is confined below one root, directories are
+ * private, log leaves cannot be symlinks, and writes use O_NOFOLLOW.
  *
- * FileSystem methods intentionally return Result instead of throwing because
- * that is the public pi-agent-core filesystem contract.
+ * Methods return Result instead of throwing, matching the file-system
+ * contract the rest of the runtime uses.
  */
-export class SecureSessionFileSystem implements JsonlSessionRepoFileSystem {
+export class SecureSessionFileSystem {
   readonly cwd: string
   readonly root: string
   private readonly rootReady: Promise<void>
@@ -296,7 +295,15 @@ export class SecureSessionFileSystem implements JsonlSessionRepoFileSystem {
       )
       try {
         await handle.chmod(0o600)
-        await handle.writeFile(content)
+        // 写到一半失败（磁盘满 / IO 错）会留下半行；调用方不知道这半行存在，下一条会接在它后面，
+        // 而打开时只会修"最后一行"是坏的——中间坏一行整份日志就再也打不开。失败就退回写之前的长度。
+        const sizeBefore = (await handle.stat()).size
+        try {
+          await handle.writeFile(content)
+        } catch (error) {
+          await handle.truncate(sizeBefore).catch(() => undefined)
+          throw error
+        }
         this.checkAbort(abortSignal)
       } finally {
         await handle.close()

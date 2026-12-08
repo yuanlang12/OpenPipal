@@ -83,7 +83,7 @@ window.api = {
 async function setup(page: Page): Promise<void> {
   await page.addInitScript({ content: MOCK_API })
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await page.waitForSelector('#root > *', { state: 'attached' })
   await page.waitForSelector('textarea', { timeout: 10000 })
   // 让 view 切到 ChatPanel（InputBar 渲染处）——同 pending-messages.spec.ts 套路
   await page.evaluate(async () => {

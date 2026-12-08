@@ -6,7 +6,7 @@
  * 非产物 tab（file/preview）跨会话保留不受影响。
  */
 import { describe, it, expect, beforeEach } from 'vitest'
-import { useWorkspaceStore, SUMMARY_TAB_ID } from '../../src/renderer/src/stores/workspaceStore'
+import { useWorkspaceStore } from '../../src/renderer/src/stores/workspaceStore'
 
 const CONV = 'conv-tab-memory'
 
@@ -14,7 +14,7 @@ function resetStore(): void {
   useWorkspaceStore.setState({
     open: false,
     tabs: [],
-    activeTabId: SUMMARY_TAB_ID,
+    activeTabId: '',
     rehydrating: false,
     visibilityMemory: {},
     artifactTabsMemory: {},
@@ -58,13 +58,13 @@ describe('restoreArtifactTabsForConversation：恢复语义', () => {
     expect(artifactTabIds()).toEqual(['a2'])
   })
 
-  it('全关记忆（空数组）→ 一个产物 tab 都不开，落在摘要', () => {
+  it('全关记忆（空数组）→ 一个产物 tab 都不开，面板落回「+」菜单', () => {
     enterConversation(CONV, [{ id: 'a1', title: 'A1' }])
     const ws = useWorkspaceStore.getState()
     ws.closeTab(ws.tabs.find(t => t.artifactId === 'a1')!.id)
     enterConversation(CONV, [{ id: 'a1', title: 'A1' }])
     expect(artifactTabIds()).toEqual([])
-    expect(useWorkspaceStore.getState().activeTabId).toBe(SUMMARY_TAB_ID)
+    expect(useWorkspaceStore.getState().activeTabId).toBe('')
   })
 
   it('记忆里已删产物剔除、标题以重灌现值为准', () => {

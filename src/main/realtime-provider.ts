@@ -213,6 +213,3 @@ export function getRealtimeProvider(name: string = 'openai'): RealtimeProvider {
   return provider
 }
 
-export function listRealtimeProviders(): string[] {
-  return Object.keys(providers)
-}

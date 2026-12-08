@@ -151,8 +151,17 @@ describe('renderer settings and process i18n', () => {
     const model = read('src/renderer/src/components/ModelSettings.tsx')
     const voice = read('src/renderer/src/components/VoiceSettings.tsx')
     const memory = read('src/renderer/src/components/MemorySettings.tsx')
+    const controls = read('src/renderer/src/components/settingsControls.tsx')
 
-    expect(model).toContain('grid grid-cols-1 sm:grid-cols-3')
+    // 设置页共用控件：一行放不下时控件整体换到下一行（名字一栏能收缩），
+    // 分段选择的每一段能收缩、字能折行——长英文标签不把整排撑出卡片。
+    expect(controls).toContain('flex flex-wrap items-center justify-between')
+    expect(controls).toContain('min-w-0 flex-1 basis-48')
+    expect(controls).toContain('max-w-full grid-flow-col auto-cols-fr')
+    expect(controls).toContain('min-w-0 rounded-sm')
+    expect(controls).toContain('leading-tight break-words')
+    // 接口格式三选一走分段选择并占满一行（原来是 grid-cols-1 sm:grid-cols-3 的三个按钮）
+    expect(model).toMatch(/<Segmented\s+fill/)
     // 服务商标题行现在是可折叠卡片的展开按钮:同样要能收缩(min-w-0),
     // 长英文服务商名靠 truncate 收口而不是撑破布局 —— 比原来的 flex-wrap 更硬。
     expect(model).toContain('flex flex-1 min-w-0 items-center gap-2 text-left')
@@ -160,9 +169,15 @@ describe('renderer settings and process i18n', () => {
     // 一次纯调色就会让这条「截断契约」无辜变红。
     expect(model).toContain('flex flex-1 min-w-0 items-center gap-2 text-left')
     expect(model).toMatch(/font-medium[^"']*truncate/)
-    expect(model).toContain('text-red-500 break-words')
-    expect(voice).toContain('grid grid-cols-1 sm:grid-cols-2')
-    expect(voice).toContain('flex items-center gap-2 pt-2 flex-wrap')
+    expect(model).toContain('text-danger break-words')
+    // 音色卡片按可用宽度自动排列，最窄时一列也不溢出；模型 / 部署名各占一整行的输入框
+    expect(voice).toContain('minmax(min(180px,100%),1fr)')
+    expect(voice).toContain('className="op-input font-mono"')
+    // 测试 / 保存那一排能换行，报错文字能收缩换行
+    expect(voice).toContain('flex flex-wrap items-center justify-end gap-2')
+    expect(voice).toContain('min-w-0 flex-1 basis-60 items-start gap-1 break-words')
+    // 下拉框按内容定宽但不超过所在一行，不写死会被长文案撑破的宽度
+    expect(voice).toContain('op-input w-auto max-w-full')
     expect(voice).not.toContain('max-w-[200px] truncate')
     expect(memory).not.toContain('w-12 text-right')
   })

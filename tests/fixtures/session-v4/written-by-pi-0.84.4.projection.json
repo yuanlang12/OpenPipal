@@ -1,0 +1,37 @@
+{
+  "openOperations": [
+    "01a1ab82-fdaa-7643-87b8-fb723ce16983"
+  ],
+  "projection": {
+    "id": "fixture-conversation",
+    "title": "登录页 500",
+    "role": "coding",
+    "workspaceId": "ws-1",
+    "agent": "coding",
+    "teamId": "team-1",
+    "config": {
+      "workingDir": "/tmp/project"
+    },
+    "createdAt": 1730000000000,
+    "updatedAt": 1730000005000,
+    "messages": [
+      {
+        "id": "u1",
+        "role": "user",
+        "content": "登录页报 500",
+        "timestamp": 1730000001000,
+        "messageVersion": 2,
+        "messageKind": "user"
+      },
+      {
+        "id": "a2",
+        "role": "assistant",
+        "content": "重新生成的完整回答",
+        "timestamp": 1730000005000,
+        "thinkingContent": "想了想",
+        "messageVersion": 2,
+        "messageKind": "assistant"
+      }
+    ]
+  }
+}

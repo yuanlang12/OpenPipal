@@ -4,9 +4,11 @@
  */
 
 import { useState, useEffect, useCallback } from 'react'
-import { Trash2, RefreshCw, ChevronDown, ChevronRight, FolderOpen } from 'lucide-react'
+import { Trash2, RefreshCw, ChevronRight, FolderOpen } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { formatLocaleDate, formatRelativeTime } from '../i18n/formatters'
+import { Button, Collapse, EmptyState, IconButton, PageHeader } from './ui'
+import { Notice, SettingGroup, SettingRow, Switch } from './settingsControls'
 
 interface MemoryHeader {
   filename: string
@@ -28,11 +30,13 @@ interface MemoryFile {
   updated: string
 }
 
+// 类型标签走语义色：用户=信息、反馈=提醒、项目=成功；引用和认不出的类型用中性底
+const NEUTRAL_TYPE_COLOR = 'bg-[var(--sw-list-active)] text-ink-secondary'
 const TYPE_LABELS: Record<string, { labelKey: string; color: string }> = {
-  user: { labelKey: 'settings.memory.types.user', color: 'bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400' },
-  feedback: { labelKey: 'settings.memory.types.feedback', color: 'bg-amber-50 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400' },
-  project: { labelKey: 'settings.memory.types.project', color: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400' },
-  reference: { labelKey: 'settings.memory.types.reference', color: 'bg-purple-50 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400' },
+  user: { labelKey: 'settings.memory.types.user', color: 'bg-info-bg text-info' },
+  feedback: { labelKey: 'settings.memory.types.feedback', color: 'bg-warning-bg text-warning' },
+  project: { labelKey: 'settings.memory.types.project', color: 'bg-success-bg text-success' },
+  reference: { labelKey: 'settings.memory.types.reference', color: NEUTRAL_TYPE_COLOR },
 }
 
 type DreamResult =
@@ -127,207 +131,208 @@ export function MemorySettings() {
   }, [loadMemories])
 
   return (
-    <div className="max-w-2xl">
-      <h2 className="text-lg font-bold text-surface-700 tracking-tight mb-4">{t('settings.memory.title')}</h2>
+    <div>
+      <PageHeader title={t('settings.memory.title')} />
 
-      {/* 自动记忆开关 */}
-      <div className="flex items-center justify-between mb-6 p-3 rounded-lg bg-surface-50 border border-surface-100">
-        <div>
-          <p className="text-[13px] font-medium text-surface-700">{t('settings.memory.auto.title')}</p>
-          <p className="text-[11px] text-surface-400 mt-0.5">{t('settings.memory.auto.description')}</p>
-        </div>
-        <button
-          onClick={handleToggleAuto}
-          role="switch"
-          aria-checked={autoEnabled}
-          aria-label={t('settings.memory.auto.title')}
-          className={`relative shrink-0 w-11 h-6 rounded-full transition-colors ${
-            autoEnabled ? 'bg-brand-500' : 'bg-surface-200'
-          }`}
+      <div className="space-y-6">
+        {/* 自动记忆开关 */}
+        <SettingGroup>
+          <SettingRow label={t('settings.memory.auto.title')} description={t('settings.memory.auto.description')}>
+            <Switch
+              role="switch"
+              checked={autoEnabled}
+              onChange={() => { void handleToggleAuto() }}
+              label={t('settings.memory.auto.title')}
+            />
+          </SettingRow>
+        </SettingGroup>
+
+        {/* 记忆列表 */}
+        <SettingGroup
+          plain
+          title={t('settings.memory.globalCount', { count: memories.length })}
+          actions={
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleDream}
+              disabled={dreaming}
+              icon={<RefreshCw className={dreaming ? 'animate-spin' : ''} />}
+            >
+              {dreaming ? t('settings.memory.dream.organizing') : t('settings.memory.dream.organizeNow')}
+            </Button>
+          }
         >
-          <div className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
-            autoEnabled ? 'translate-x-5' : 'translate-x-0.5'
-          }`} />
-        </button>
-      </div>
+          {/* Dream 结果提示 */}
+          {dreamResult && (
+            <Notice tone={dreamResult.kind === 'error' ? 'danger' : 'info'} className="op-enter mb-3">
+              {dreamResult.kind === 'applied'
+                ? t('settings.memory.dream.applied', {
+                    count: dreamResult.count,
+                    summary: dreamResult.summary,
+                  })
+                : dreamResult.kind === 'clean'
+                  ? t('settings.memory.dream.clean')
+                  : t('settings.memory.dream.error')}
+            </Notice>
+          )}
 
-      {/* 记忆列表标题 */}
-      <div className="flex items-center justify-between mb-3">
-        <p className="text-[13px] font-medium text-surface-600">
-          {t('settings.memory.globalCount', { count: memories.length })}
-        </p>
-        <button
-          onClick={handleDream}
-          disabled={dreaming}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-900/20 rounded-md hover:bg-brand-100 dark:hover:bg-brand-900/40 transition-colors disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${dreaming ? 'animate-spin' : ''}`} />
-          {dreaming ? t('settings.memory.dream.organizing') : t('settings.memory.dream.organizeNow')}
-        </button>
-      </div>
-
-      {/* Dream 结果提示 */}
-      {dreamResult && (
-        <div className="mb-3 px-3 py-2 text-[12px] text-brand-600 dark:text-brand-400 bg-brand-50/60 dark:bg-brand-900/20 rounded-md border border-brand-100/50 dark:border-brand-800/40">
-          {dreamResult.kind === 'applied'
-            ? t('settings.memory.dream.applied', {
-                count: dreamResult.count,
-                summary: dreamResult.summary,
-              })
-            : dreamResult.kind === 'clean'
-              ? t('settings.memory.dream.clean')
-              : t('settings.memory.dream.error')}
-        </div>
-      )}
-
-      {/* 记忆列表 */}
-      {loading ? (
-        <div className="py-8 text-center text-[12px] text-surface-300">{t('settings.memory.loading')}</div>
-      ) : memories.length === 0 ? (
-        <div className="py-8 text-center">
-          <p className="text-[12px] text-surface-300">{t('settings.memory.empty.title')}</p>
-          <p className="text-[11px] text-surface-300 mt-1">
-            {t('settings.memory.empty.description')}
-          </p>
-        </div>
-      ) : (
-        <div className="border border-surface-100 rounded-lg overflow-hidden divide-y divide-surface-100">
-          {memories.map(mem => {
-            const isExpanded = expandedFile === mem.filePath
-            const typeInfo = TYPE_LABELS[mem.type || '']
-            const typeLabel = typeInfo ? t(typeInfo.labelKey) : mem.type || '?'
-            const typeColor = typeInfo?.color || 'bg-surface-100 text-surface-500'
-
-            return (
-              <div key={mem.filePath}>
-                <button
-                  onClick={() => handleExpand(mem)}
-                  className="group w-full text-left px-3 py-2.5 hover:bg-surface-50 dark:hover:bg-surface-50/50 transition-colors"
-                >
-                  <div className="flex items-center gap-2">
-                    {isExpanded
-                      ? <ChevronDown className="w-3.5 h-3.5 text-surface-400 shrink-0" />
-                      : <ChevronRight className="w-3.5 h-3.5 text-surface-400 shrink-0" />
-                    }
-                    <span className="text-[13px] text-surface-700 truncate flex-1">
-                      {mem.name || mem.filename}
-                    </span>
-                    <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${typeColor}`}>
-                      {typeLabel}
-                    </span>
-                    <span className="text-[10px] text-surface-300 shrink-0 whitespace-nowrap text-right">
-                      {formatRelativeTime(mem.mtimeMs, locale)}
-                    </span>
-                    {/* 删除按钮 */}
-                    <div className="opacity-0 group-hover:opacity-100 transition-opacity shrink-0 ml-1">
-                      {confirmDelete === mem.filePath ? (
-                        <span
-                          onClick={(e) => { e.stopPropagation(); handleDelete(mem.filePath) }}
-                          className="text-[10px] text-red-500 hover:text-red-600 cursor-pointer px-1"
-                        >
-                          {t('settings.memory.confirmDelete')}
-                        </span>
-                      ) : (
-                        <Trash2
-                          className="w-3.5 h-3.5 text-surface-300 hover:text-red-400 cursor-pointer"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setConfirmDelete(mem.filePath)
-                            setTimeout(() => setConfirmDelete(null), 3000)
-                          }}
-                        />
-                      )}
-                    </div>
-                  </div>
-                  {mem.description && (
-                    <p className="text-[11px] text-surface-400 mt-0.5 pl-[22px] truncate">
-                      {mem.description}
-                    </p>
-                  )}
-                </button>
-
-                {/* 展开内容 */}
-                {isExpanded && expandedContent && (
-                  <div className="px-4 py-3 bg-surface-50/50 border-t border-surface-100">
-                    <pre className="text-[12px] text-surface-600 whitespace-pre-wrap leading-relaxed font-sans">
-                      {expandedContent.content}
-                    </pre>
-                    <div className="mt-2 flex items-center gap-3 text-[10px] text-surface-300">
-                      <span>{t('settings.memory.created', {
-                        date: formatLocaleDate(expandedContent.created, locale),
-                      })}</span>
-                      <span>{t('settings.memory.updated', {
-                        date: formatLocaleDate(expandedContent.updated, locale),
-                      })}</span>
-                      <span>{expandedContent.filename}</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-      {/* 已归档记忆 */}
-      {archived.length > 0 && (
-        <div className="mt-4">
-          <button
-            onClick={() => setShowArchived(v => !v)}
-            className="w-full text-left"
-          >
-            <div className="flex items-center gap-2">
-              {showArchived
-                ? <ChevronDown className="w-3.5 h-3.5 text-surface-400 shrink-0" />
-                : <ChevronRight className="w-3.5 h-3.5 text-surface-400 shrink-0" />
-              }
-              <span className="text-[13px] font-medium text-surface-500">
-                {t('settings.memory.archived.count', { count: archived.length })}
-              </span>
+          {loading ? (
+            <div className="op-card py-8 text-center text-sw-sm text-ink-tertiary">{t('settings.memory.loading')}</div>
+          ) : memories.length === 0 ? (
+            <div className="op-card">
+              <EmptyState
+                title={t('settings.memory.empty.title')}
+                hint={t('settings.memory.empty.description')}
+              />
             </div>
-            <p className="text-[11px] text-surface-300 mt-0.5 pl-[22px]">
-              {t('settings.memory.archived.description')}
-            </p>
-          </button>
-
-          {showArchived && (
-            <div className="mt-2 border border-surface-100 rounded-lg overflow-hidden divide-y divide-surface-100">
-              {archived.map(mem => {
+          ) : (
+            <div className="op-card divide-y divide-border-light overflow-hidden">
+              {memories.map(mem => {
+                const isExpanded = expandedFile === mem.filePath
                 const typeInfo = TYPE_LABELS[mem.type || '']
                 const typeLabel = typeInfo ? t(typeInfo.labelKey) : mem.type || '?'
-                const typeColor = typeInfo?.color || 'bg-surface-100 text-surface-500'
+                const typeColor = typeInfo?.color || NEUTRAL_TYPE_COLOR
+
                 return (
-                  <div key={mem.filePath} className="flex items-center gap-2 px-3 py-2.5">
-                    <span className="text-[13px] text-surface-500 truncate flex-1">
-                      {mem.name || mem.filename}
-                    </span>
-                    <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${typeColor}`}>
-                      {typeLabel}
-                    </span>
-                    <span className="text-[10px] text-surface-300 shrink-0 whitespace-nowrap text-right">
-                      {formatRelativeTime(mem.mtimeMs, locale)}
-                    </span>
-                    <button
-                      onClick={() => handleRestore(mem.filePath)}
-                      className="text-[11px] text-brand-600 dark:text-brand-400 hover:text-brand-700 dark:hover:text-brand-300 shrink-0 ml-1"
-                    >
-                      {t('settings.memory.archived.restore')}
-                    </button>
+                  <div key={mem.filePath}>
+                    <div className="group flex items-center gap-1 pr-2 transition-colors duration-fast ease-smooth hover:bg-[var(--sw-list-hover)]">
+                      <button
+                        type="button"
+                        onClick={() => handleExpand(mem)}
+                        aria-expanded={isExpanded}
+                        className="min-w-0 flex-1 py-3 pl-4 pr-1 text-left focus-visible:outline-none focus-visible:shadow-[var(--op-focus-ring)]"
+                      >
+                        <div className="flex items-center gap-2">
+                          <ChevronRight
+                            className={`h-3.5 w-3.5 shrink-0 text-ink-tertiary transition-transform duration-fast ease-smooth ${isExpanded ? 'rotate-90' : ''}`}
+                          />
+                          <span className="min-w-0 flex-1 truncate text-sw-base text-ink-primary">
+                            {mem.name || mem.filename}
+                          </span>
+                          <span className={`shrink-0 rounded-sm px-1.5 py-0.5 text-sw-xs font-medium ${typeColor}`}>
+                            {typeLabel}
+                          </span>
+                          <span className="shrink-0 whitespace-nowrap text-right text-sw-sm text-ink-tertiary">
+                            {formatRelativeTime(mem.mtimeMs, locale)}
+                          </span>
+                        </div>
+                        {mem.description && (
+                          <p className="mt-0.5 truncate pl-[22px] text-sw-sm text-ink-secondary">
+                            {mem.description}
+                          </p>
+                        )}
+                      </button>
+                      {/* 删除：悬停才出；第一下变成「确认」，3 秒不点自己退回去 */}
+                      <div className="shrink-0 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100">
+                        {confirmDelete === mem.filePath ? (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            onClick={() => handleDelete(mem.filePath)}
+                          >
+                            {t('settings.memory.confirmDelete')}
+                          </Button>
+                        ) : (
+                          <IconButton
+                            size="sm"
+                            label={t('common.actions.delete')}
+                            icon={<Trash2 />}
+                            onClick={() => {
+                              setConfirmDelete(mem.filePath)
+                              setTimeout(() => setConfirmDelete(null), 3000)
+                            }}
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 展开内容 */}
+                    {isExpanded && expandedContent && (
+                      <div className="op-enter border-t border-border-light bg-surface-secondary px-4 py-3">
+                        <pre className="whitespace-pre-wrap font-sans text-sw-sm leading-relaxed text-ink-primary">
+                          {expandedContent.content}
+                        </pre>
+                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sw-xs text-ink-tertiary">
+                          <span>{t('settings.memory.created', {
+                            date: formatLocaleDate(expandedContent.created, locale),
+                          })}</span>
+                          <span>{t('settings.memory.updated', {
+                            date: formatLocaleDate(expandedContent.updated, locale),
+                          })}</span>
+                          <span>{expandedContent.filename}</span>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )
               })}
             </div>
           )}
-        </div>
-      )}
+        </SettingGroup>
 
-      {/* 存储路径 */}
-      {globalDir && (
-        <div className="mt-4 flex items-center gap-1.5 text-[11px] text-surface-300">
-          <FolderOpen className="w-3.5 h-3.5" />
-          <span className="font-mono">{globalDir.replace(/^\/Users\/[^/]+/, '~')}</span>
-        </div>
-      )}
+        {/* 已归档记忆 */}
+        {archived.length > 0 && (
+          <SettingGroup>
+            <button
+              type="button"
+              onClick={() => setShowArchived(v => !v)}
+              aria-expanded={showArchived}
+              className="w-full px-4 py-3 text-left transition-colors duration-fast ease-smooth hover:bg-[var(--sw-list-hover)] focus-visible:outline-none focus-visible:bg-[var(--sw-list-hover)]"
+            >
+              <div className="flex items-center gap-2">
+                <ChevronRight
+                  className={`h-3.5 w-3.5 shrink-0 text-ink-tertiary transition-transform duration-fast ease-smooth ${showArchived ? 'rotate-90' : ''}`}
+                />
+                <span className="text-sw-base text-ink-primary">
+                  {t('settings.memory.archived.count', { count: archived.length })}
+                </span>
+              </div>
+              <p className="mt-0.5 pl-[22px] text-sw-sm text-ink-secondary">
+                {t('settings.memory.archived.description')}
+              </p>
+            </button>
+
+            <Collapse open={showArchived}>
+              <div className="divide-y divide-border-light border-t border-border-light">
+                {archived.map(mem => {
+                  const typeInfo = TYPE_LABELS[mem.type || '']
+                  const typeLabel = typeInfo ? t(typeInfo.labelKey) : mem.type || '?'
+                  const typeColor = typeInfo?.color || NEUTRAL_TYPE_COLOR
+                  return (
+                    <div key={mem.filePath} className="flex items-center gap-2 py-2 pl-4 pr-2">
+                      <span className="min-w-0 flex-1 truncate text-sw-base text-ink-secondary">
+                        {mem.name || mem.filename}
+                      </span>
+                      <span className={`shrink-0 rounded-sm px-1.5 py-0.5 text-sw-xs font-medium ${typeColor}`}>
+                        {typeLabel}
+                      </span>
+                      <span className="shrink-0 whitespace-nowrap text-right text-sw-sm text-ink-tertiary">
+                        {formatRelativeTime(mem.mtimeMs, locale)}
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleRestore(mem.filePath)}
+                      >
+                        {t('settings.memory.archived.restore')}
+                      </Button>
+                    </div>
+                  )
+                })}
+              </div>
+            </Collapse>
+          </SettingGroup>
+        )}
+
+        {/* 存储路径 */}
+        {globalDir && (
+          <div className="flex items-center gap-1.5 text-sw-sm text-ink-tertiary">
+            <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 truncate font-mono">{globalDir.replace(/^\/Users\/[^/]+/, '~')}</span>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

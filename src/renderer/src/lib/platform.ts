@@ -23,8 +23,9 @@ export function platformClassName(platform: RendererPlatform): string {
 }
 
 /**
- * 要不要自绘窗口按钮。macOS 的无边框窗靠 Cmd+W / 托盘，用户习惯里也没有右上角的 ×；
- * Windows 用户找不到 × 就会以为程序关不掉。Linux 暂与 Windows 同样处理不做（等有人真用再说）。
+ * 要不要自绘窗口按钮。macOS 用系统自己的红绿灯（主进程 platform-window.ts），不自绘；
+ * Windows 的窗口没有系统标题栏，找不到 × 就会以为程序关不掉，所以右上角自绘 — / ×。
+ * Linux 暂不做（等有人真用再说）。
  */
 export function showsCustomWindowControls(platform: RendererPlatform): boolean {
   return platform === 'win32'

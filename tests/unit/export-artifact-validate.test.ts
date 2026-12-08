@@ -218,6 +218,13 @@ describe('formatMp4ValidationText（mp4 校验文本）', () => {
     const text = formatMp4ValidationText('/x/demo.mp4', { width: 640, height: 360, durationSec: 12.345, frames: 300 }, 500 * 1024)
     expect(text).toContain('12.3s')
   })
+
+  it('成片里读到音频流时带上「带声音 Ns」；没有音频流时文本与以前一字不差', () => {
+    const probe = { width: 1280, height: 720, durationSec: 6, frames: 180 }
+    expect(formatMp4ValidationText('/x/demo.mp4', { ...probe, audioSec: 6.02 }, 500 * 1024))
+      .toBe('已导出 mp4：/x/demo.mp4（1280x720，6.0s，180 帧，带声音 6.0s，500.0KB）')
+    expect(formatMp4ValidationText('/x/demo.mp4', probe, 500 * 1024)).toBe('已导出 mp4：/x/demo.mp4（1280x720，6.0s，180 帧，500.0KB）')
+  })
 })
 
 describe('formatPptxValidationText（pptx 校验文本）', () => {

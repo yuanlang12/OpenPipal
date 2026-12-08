@@ -60,7 +60,7 @@ function ExtractedContent({ memories, t }: { memories: MemoryNotice['memories'];
   return <span>📝 {t('chat.memoryNotice.rememberedMany', { parts: parts.join(' + ') })}</span>
 }
 
-/** 整理完成。团队话题（team 有值）落的是团队记忆：说清是哪个团队、记了什么（summary = 文件名列表） */
+/** 整理完成。项目对话（team 有值）落的是项目记忆：说清是哪个项目、记了什么（summary = 文件名列表） */
 function DreamedContent({ team, actionsApplied, summary, t }: { team?: string; actionsApplied?: number; summary?: string; t: TFunction }) {
   const count = actionsApplied || 0
   const base = team ? 'chat.memoryNotice.teamOrganized' : 'chat.memoryNotice.organized'

@@ -19,6 +19,7 @@
  */
 import fs from 'fs'
 import path from 'path'
+import { randomUUID } from 'crypto'
 import { rewriteFromAttrs } from './dc-siblings'
 import { compileJsxArtifact } from './artifact-store'
 import { MIME_BY_EXT } from './chat-uploads'
@@ -34,7 +35,9 @@ function injectBeforeBodyEnd(html: string, scripts: string[]): string {
 // 关键事实：基名字面量（如 .image-slots.state.json）**只存在于组件源码里**（image-slot.js），
 // 产物 HTML 自己一个字都没有。所以扫描必须发生在兄弟预制件内联/收集**之后**，
 // 在原始 content 上扫恒为空——那正是 PDF / 独立 HTML / MP4 / zip 一直拿不到用户拖图的原因。
-const SIDECAR_REF_RE = /[A-Za-z0-9._-]+\.state\.json/g
+// 开头的「前面不是名字字符」不能省：少了它，每个字符都当一次起点，遇到几 MB 同类字符连排（内联进来的图）就是平方级——
+// 2026-11-27 实测 20 万字符 21 秒，400 万字符主进程卡死几小时
+const SIDECAR_REF_RE = /(?<![A-Za-z0-9._-])[A-Za-z0-9._-]+\.state\.json/g
 const SIDECAR_MAX_REFS = 4
 
 export function collectSidecarNames(...texts: (string | null | undefined)[]): string[] {
@@ -111,8 +114,21 @@ export function inlineDcForHeadless(content: string, baseDir?: string, prescript
     if (/^\.\/image-slot\.js$/.test(p)) { s = readRt('image-slot.js'); return s ? { key: 'image-slot.js', source: s } : null }
     if (/^\.\/doc-page\.js$/.test(p)) { s = readRt('doc-page.js'); return s ? { key: 'doc-page.js', source: s } : null }
     const am = /^\.\/(artifact-[A-Za-z0-9_-]+)\.(jsx|js)$/.exec(p)
-    if (am) { s = readSidecar(am[1], am[2]); return s ? { key: am[1], source: s } : null }
+    if (am) { s = readSidecar(am[1], am[2]); return s ? { key: am[1], source: inlineUploadLiterals(s) } : null }
     return null
+  }
+  // 场景源码里的素材图是字符串字面量（`src: "uploads/x.png"`），不是下面那条规则认的 `src="…"` 属性——
+  // 动画的图（ImageSprite）写在场景里，只换薄壳的话导出的片子里没有图（2026-11-27 真导出实测：那一块是底色）。
+  // 只换图片类型且读得到的；音频（AudioSprite）原样留着，导出器另走混音。
+  const inlineUploadLiterals = (source: string): string => {
+    if (!baseDir || !/uploads\//.test(source)) return source
+    return source.replace(/(["'`])(?:\.\/)?uploads\/([A-Za-z0-9._-]+)\1/g, (m, q, name) => {
+      const mime = MIME_BY_EXT[path.extname(name).toLowerCase()]
+      if (!mime) return m
+      try {
+        return `${q}data:${mime};base64,${fs.readFileSync(path.join(baseDir, 'uploads', name)).toString('base64')}${q}`
+      } catch { return m }
+    })
   }
   // 3D 舞台预制脚本内联（裸 HTML 路径，不经 x-dc from 机制）：headless/导出没有相对路径可解析。
   // 官方 three-d-stage.js 的 JSDoc 用法示例字面含 "</script>"，内联前必须转义（同下方 KNOWN_SIBLINGS 处理）。
@@ -173,4 +189,43 @@ export function inlineDcForHeadless(content: string, baseDir?: string, prescript
     out = injectBeforeBodyEnd(out, [supportSrc])
   }
   return out
+}
+
+const PAGE_SCHEME = 'openpipal-page'
+/** data: 网址的长度上限。实测（Electron 43）：1.87MB 能开，2.13MB 报 ERR_INVALID_URL——页面本身约 1.5MB 封顶 */
+const DATA_URL_MAX_CHARS = 2_000_000
+const pendingPages = new Map<string, string>()
+
+type PageProtocol = Pick<Electron.Protocol, 'handle' | 'isProtocolHandled'>
+
+/**
+ * 把一份组装好的页面装进隐藏窗口。页面小就走 data: 网址（一直以来的做法，行为不变）；
+ * 内联了大图以后装不进 data: 网址，改由自定义协议从内存里给——页面的来源身份和 data: 一样是 null，
+ * localStorage 同样不可用（两条都实测过）。这条路上页面不能 fetch 自己的地址，也不能重载。
+ */
+export async function loadHeadlessHtml(
+  win: Pick<Electron.BrowserWindow, 'loadURL'>,
+  html: string,
+  protocol: PageProtocol = require('electron').protocol
+): Promise<void> {
+  const dataUrl = 'data:text/html;base64,' + Buffer.from(html, 'utf8').toString('base64')
+  if (dataUrl.length < DATA_URL_MAX_CHARS) {
+    await win.loadURL(dataUrl)
+    return
+  }
+  if (!protocol.isProtocolHandled(PAGE_SCHEME)) {
+    protocol.handle(PAGE_SCHEME, (request) => {
+      const page = pendingPages.get(new URL(request.url).hostname)
+      return page === undefined
+        ? new Response('', { status: 404 })
+        : new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+    })
+  }
+  const id = randomUUID()
+  pendingPages.set(id, html)
+  try {
+    await win.loadURL(`${PAGE_SCHEME}://${id}/`)
+  } finally {
+    pendingPages.delete(id)
+  }
 }

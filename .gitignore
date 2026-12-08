@@ -61,5 +61,39 @@ __pycache__/
 tests/artifacts/hook-rule-live/
 # 团队真机验收（tests/e2e/team-live.spec.ts）留下的证据，同上：隔离 HOME 里的 Pal / 团队目录与 run.log 每跑一次整批重写
 tests/artifacts/team-live/
+tests/artifacts/pal-live/
+tests/artifacts/action-review-live/
 tests/artifacts/team-founding-live/
+tests/artifacts/team-project-live/
+tests/artifacts/team-threads-live/
+tests/artifacts/team-bench/
 tests/artifacts/team-scenario-live/
+# 其余真机验收 / 对照实验 / 冒烟留下的证据，同上：每跑一次整批重写的过程物
+tests/artifacts/cloud-computer-live/
+tests/artifacts/cloud-computer-network-live/
+tests/artifacts/local-site-access-live/
+tests/artifacts/design-video-assets-live/
+tests/artifacts/hook-turn-store-live/
+tests/artifacts/long-context-regen-live/
+tests/artifacts/member-subagent-experiment/
+tests/artifacts/release-smoke/
+
+# 评测用的钉住构建副本（scripts/bench/pin-build.sh）
+.bench-pin/
+tests/artifacts/team-cloud-host-live/
+# 界面 / 性能审计（scripts/diagnostics/ux-audit）的产物：隔离 HOME、启动录屏（录的是真实桌面）、截图和数字，同上不进版本
+tests/artifacts/ux-audit/
+# 「做应用」真模型验收（tests/e2e/app-builder-live.spec.ts）的产物：隔离 HOME、对话记录、模型写出来的应用、截图，同上不进版本
+tests/artifacts/app-builder-live/
+tests/artifacts/app-on-demand/
+# 评测与探针（code-bench / quick-bench / fixed-context-probe / pal-parity-export / skill-index-live / tool-table-cache-probe）的产物，同上不进版本
+tests/artifacts/code-bench/
+tests/artifacts/quick-bench/
+tests/artifacts/fixed-context/
+tests/artifacts/pal-parity/
+tests/artifacts/skill-index-live/
+tests/artifacts/tool-table-cache/
+/test-results-*/
+
+# E2E 用的静态页面包（playwright.config.ts 每次现打）
+/.e2e-renderer/

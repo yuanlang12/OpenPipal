@@ -9,7 +9,8 @@
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -180,6 +181,46 @@ const server = createServer(async (req, res) => {
     }
   }
 
+  // 思考深度：可选值由"这条会话的模型"定。工作目录里带 no-dial 的当作既调不了档位也关不了思考的模型，
+  // 带 toggle-only 的当作只能开关的模型，带 old-desktop 的当作还没有这条路由的老版本桌面端。
+  const thinkingMatch = url.pathname.match(/^\/api\/conversations\/([^/]+)\/thinking$/)
+  if (thinkingMatch) {
+    const conversation = conversations.get(thinkingMatch[1])
+    if (!conversation || conversation.config?.workingDir?.includes('old-desktop')) {
+      return json(res, 404, { error: 'Not found' })
+    }
+    const workingDir = conversation.config?.workingDir || ''
+    const levels = workingDir.includes('no-dial') ? []
+      : workingDir.includes('toggle-only') ? ['off', 'on']
+        : ['off', 'low', 'medium', 'high']
+    if (req.method === 'GET') {
+      const level = levels.includes('off') && conversation.config?.thinkingEnabled === false ? 'off'
+        : levels.includes('on') ? 'on'
+          : conversation.config?.thinkingLevel ?? 'low'
+      return json(res, 200, { level, levels })
+    }
+    if (req.method === 'POST') {
+      const body = await readBody(req)
+      dynamicRequest.body = body
+      if (!levels.includes(body.level)) {
+        // 措辞与真桌面端（http-server.ts 的 /thinking 路由）一致
+        return json(res, 400, {
+          error: levels.length > 0
+            ? `Unsupported thinking level. This conversation's model supports: ${levels.join(', ')}`
+            : "This conversation's model has no adjustable thinking level",
+          levels,
+        })
+      }
+      const patch = body.level === 'off' ? { thinkingEnabled: false }
+        : body.level === 'on' ? { thinkingEnabled: true }
+          : { thinkingLevel: body.level, thinkingEnabled: true }
+      conversation.config = { ...(conversation.config || {}), ...patch }
+      // 和真桌面端一样：mutateConversationConfig 写完就发 config（适配器自己改的也会收到回声）
+      broadcastConversationChange(conversation.id, 'config')
+      return json(res, 200, { level: body.level, levels })
+    }
+  }
+
   const messagesMatch = url.pathname.match(/^\/api\/conversations\/([^/]+)\/messages$/)
   if (messagesMatch && req.method === 'GET') {
     const conversation = conversations.get(messagesMatch[1])
@@ -307,6 +348,23 @@ const server = createServer(async (req, res) => {
         { type: 'artifact_delta', id: 'art-1', title: '报告', delta: 'Hello</h1>', offset: 4 },
         { type: 'tool_end', mcpResult: 'artifact created' },
         { type: 'text', content: '写好了' },
+        { type: 'done' },
+      ]) {
+        res.write(`data: ${JSON.stringify(event)}\n\n`)
+      }
+      return res.end()
+    }
+    if (userText.includes('deliver-files')) {
+      // 桌面端已经读好的交付文件（acp-attachments.ts）：带内容的、太大只给路径的、被挡的
+      for (const event of [
+        { type: 'tool_start', name: 'export_artifact', toolCallId: 'file-1' },
+        { type: 'tool_end', name: 'export_artifact', toolCallId: 'file-1', mcpResult: '已导出', file: { name: 'report.pdf', path: '/tmp/out/report.pdf', sizeBytes: 9, mimeType: 'application/pdf', data: 'JVBERi0xLjQK' } },
+        { type: 'tool_start', name: 'export_artifact', toolCallId: 'file-2' },
+        { type: 'tool_end', name: 'export_artifact', toolCallId: 'file-2', mcpResult: '已导出', file: { name: 'demo.mp4', path: '/tmp/out/demo.mp4', sizeBytes: 42 * 1024 * 1024, mimeType: 'video/mp4', omitted: 'too-large' } },
+        { type: 'tool_start', name: 'generate_document', toolCallId: 'file-3' },
+        { type: 'tool_end', name: 'generate_document', toolCallId: 'file-3', mcpResult: '已注册', file: { name: 'id_rsa', omitted: 'blocked' } },
+        { type: 'artifact', artifact: { id: 'art-9', type: 'html', title: '海报', content: '<h1>海报</h1>' } },
+        { type: 'artifact', artifact: { id: 'art-10', type: 'todos', title: '待办', content: '[]' } },
         { type: 'done' },
       ]) {
         res.write(`data: ${JSON.stringify(event)}\n\n`)
@@ -1382,6 +1440,228 @@ async function testV2() {
 }
 
 /**
+ * 思考深度：外部应用在 session/new 的 `_meta` 里带初始档位，或用 ACP 的会话配置项
+ * （category: thought_level）中途改。守的是"带了就真写进这条会话、不带一个字节都不多写"。
+ */
+async function testThinkingLevel() {
+  const client = launch({ OPENPIPAL_ACP_V2: '1' })
+  const thinkingPosts = (sessionId) => dynamicRequests.filter((request) => (
+    request.method === 'POST' && request.pathname === `/api/conversations/${sessionId}/thinking`
+  ))
+  const option = (configOptions, key, id) => configOptions.find((item) => item[key] === id)
+  try {
+    await client.call('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: 'openpipal-smoke-thinking', version: '1.0.0' },
+    })
+
+    // 不带：行为不变——不往桌面端写任何思考档位，报出来的当前值是默认的 low
+    const plain = await client.call('session/new', { cwd: '/tmp/openpipal-acp-thinking-plain', mcpServers: [] })
+    assert.equal(thinkingPosts(plain.result.sessionId).length, 0, '没带思考深度时不该写会话配置')
+    assert.equal(conversations.get(plain.result.sessionId).config.thinkingLevel, undefined)
+    const plainThinking = option(plain.result.configOptions, 'id', 'openpipal.thinking')
+    assert.equal(plainThinking.category, 'thought_level')
+    assert.equal(plainThinking.currentValue, 'low')
+    assert.deepEqual(plainThinking.options.map((item) => item.value), ['off', 'low', 'medium', 'high'])
+    // 认配置项的客户端只看 configOptions、不看 modes，所以人格也得在里面，且与 modes 同值
+    const plainPersona = option(plain.result.configOptions, 'id', 'openpipal.role')
+    assert.equal(plainPersona.category, 'mode')
+    assert.equal(plainPersona.currentValue, plain.result.modes.currentModeId)
+    assert.equal(plain.result._meta?.['openpipal.io/thinkingLevel'], undefined, '没带就不回落实情况')
+
+    // 带了：写进这条会话的配置，响应里的当前值就是它
+    const deep = await client.call('session/new', {
+      cwd: '/tmp/openpipal-acp-thinking-high',
+      mcpServers: [],
+      _meta: { 'openpipal.io/thinkingLevel': 'high' },
+    })
+    assert.equal(conversations.get(deep.result.sessionId).config.thinkingLevel, 'high')
+    assert.equal(option(deep.result.configOptions, 'id', 'openpipal.thinking').currentValue, 'high')
+    assert.deepEqual(deep.result._meta['openpipal.io/thinkingLevel'], {
+      requested: 'high', applied: 'high', levels: ['off', 'low', 'medium', 'high'],
+    })
+    // 思考深度是在 workingDir / acp 标记之后单独写的，不能把它们盖掉
+    assert.equal(conversations.get(deep.result.sessionId).config.workingDir, '/tmp/openpipal-acp-thinking-high')
+    assert.equal(conversations.get(deep.result.sessionId).config.acp.adapter, 'openpipal-acp')
+
+    // 值写错：建会话之前就拒，不留半截会话
+    const before = conversations.size
+    const typo = await client.call('session/new', {
+      cwd: '/tmp/openpipal-acp-thinking-typo',
+      mcpServers: [],
+      _meta: { 'openpipal.io/thinkingLevel': 'ultra' },
+    })
+    assert.equal(typo.error.code, -32602)
+    assert.match(typo.error.message, /low \/ medium \/ high \/ max/)
+    assert.equal(conversations.size, before, '值非法时不该已经建出会话')
+
+    // 这个模型没有这一档 / 根本调不了档位：会话照建，按默认档位跑，配置项如实反映，
+    // 而且响应 _meta 里写明没设上、为什么——不许悄悄吞掉（外部应用 2026-11-16 的要求）
+    const noMax = await client.call('session/new', {
+      cwd: '/tmp/openpipal-acp-thinking-max',
+      mcpServers: [],
+      _meta: { 'openpipal.io/thinkingLevel': 'max' },
+    })
+    assert.ok(noMax.result.sessionId)
+    assert.equal(conversations.get(noMax.result.sessionId).config.thinkingLevel, undefined)
+    assert.equal(option(noMax.result.configOptions, 'id', 'openpipal.thinking').currentValue, 'low')
+    const noMaxReport = noMax.result._meta['openpipal.io/thinkingLevel']
+    assert.equal(noMaxReport.requested, 'max')
+    assert.equal(noMaxReport.applied, 'low')
+    assert.deepEqual(noMaxReport.levels, ['off', 'low', 'medium', 'high'])
+    assert.match(noMaxReport.reason, /supports: off, low, medium, high/)
+    const noDial = await client.call('session/new', {
+      cwd: '/tmp/openpipal-acp-thinking-no-dial',
+      mcpServers: [],
+      _meta: { 'openpipal.io/thinkingLevel': 'high' },
+    })
+    assert.ok(noDial.result.sessionId)
+    assert.equal(option(noDial.result.configOptions, 'id', 'openpipal.thinking'), undefined)
+    assert.ok(option(noDial.result.configOptions, 'id', 'openpipal.role'))
+    const noDialReport = noDial.result._meta['openpipal.io/thinkingLevel']
+    assert.equal(noDialReport.applied, null)
+    assert.deepEqual(noDialReport.levels, [])
+    assert.match(noDialReport.reason, /no adjustable thinking level/)
+
+    // 只能开关的模型：两格 off / on，建会话时就能关
+    const toggleOff = await client.call('session/new', {
+      cwd: '/tmp/openpipal-acp-thinking-toggle-only',
+      mcpServers: [],
+      _meta: { 'openpipal.io/thinkingLevel': 'off' },
+    })
+    const toggleThinking = option(toggleOff.result.configOptions, 'id', 'openpipal.thinking')
+    assert.deepEqual(toggleThinking.options.map((item) => item.value), ['off', 'on'])
+    assert.equal(toggleThinking.currentValue, 'off')
+    assert.equal(conversations.get(toggleOff.result.sessionId).config.thinkingEnabled, false)
+    assert.equal(toggleOff.result._meta['openpipal.io/thinkingLevel'].applied, 'off')
+
+    // 老版本桌面端没有这条路由：会话照建，只是没有思考深度这一项
+    const oldDesktop = await client.call('session/new', {
+      cwd: '/tmp/openpipal-acp-thinking-old-desktop',
+      mcpServers: [],
+      _meta: { 'openpipal.io/thinkingLevel': 'high' },
+    })
+    assert.ok(oldDesktop.result.sessionId)
+    assert.equal(option(oldDesktop.result.configOptions, 'id', 'openpipal.thinking'), undefined)
+    assert.equal(oldDesktop.result._meta['openpipal.io/thinkingLevel'].applied, null)
+    assert.match(oldDesktop.result._meta['openpipal.io/thinkingLevel'].reason, /版本太旧/)
+
+    // 中途改：session/set_config_option，回的是整份配置
+    const changed = await client.call('session/set_config_option', {
+      sessionId: plain.result.sessionId,
+      configId: 'openpipal.thinking',
+      value: 'medium',
+    })
+    assert.equal(option(changed.result.configOptions, 'id', 'openpipal.thinking').currentValue, 'medium')
+    assert.ok(option(changed.result.configOptions, 'id', 'openpipal.role'), '响应必须是整份配置，不只是改的那一项')
+    assert.equal(conversations.get(plain.result.sessionId).config.thinkingLevel, 'medium')
+    const rejected = await client.call('session/set_config_option', {
+      sessionId: plain.result.sessionId,
+      configId: 'openpipal.thinking',
+      value: 'max',
+    })
+    assert.equal(rejected.error.code, -32602)
+    assert.equal(conversations.get(plain.result.sessionId).config.thinkingLevel, 'medium')
+
+    // 关掉思考：只翻 thinkingEnabled，档位留着；之后再选档位会自动打开（见下面 afterChat）
+    const off = await client.call('session/set_config_option', {
+      sessionId: plain.result.sessionId,
+      configId: 'openpipal.thinking',
+      value: 'off',
+    })
+    assert.equal(option(off.result.configOptions, 'id', 'openpipal.thinking').currentValue, 'off')
+    assert.equal(conversations.get(plain.result.sessionId).config.thinkingEnabled, false)
+    assert.equal(conversations.get(plain.result.sessionId).config.thinkingLevel, 'medium')
+
+    // v1 也能用配置项换人格（认配置项的客户端不会再发 session/set_mode）
+    const persona = await client.call('session/set_config_option', {
+      sessionId: plain.result.sessionId,
+      configId: 'openpipal.role',
+      value: 'design',
+    })
+    assert.equal(option(persona.result.configOptions, 'id', 'openpipal.role').currentValue, 'design')
+    assert.equal(conversations.get(plain.result.sessionId).role, 'design')
+
+    // 开聊之后照样能改（不像人格那样锁死），下一轮生效
+    await client.call('session/prompt', {
+      sessionId: plain.result.sessionId,
+      prompt: [{ type: 'text', text: 'hello thinking' }],
+    })
+    const afterChat = await client.call('session/set_config_option', {
+      sessionId: plain.result.sessionId,
+      configId: 'openpipal.thinking',
+      value: 'high',
+    })
+    assert.equal(option(afterChat.result.configOptions, 'id', 'openpipal.thinking').currentValue, 'high')
+    assert.equal(conversations.get(plain.result.sessionId).config.thinkingEnabled, true, '选档位即重新打开思考')
+
+    // 桌面端那边改了档位：下一轮开跑前对账，把新值推给客户端
+    conversations.get(plain.result.sessionId).config.thinkingLevel = 'low'
+    const driftStart = client.updates.length
+    await client.call('session/prompt', {
+      sessionId: plain.result.sessionId,
+      prompt: [{ type: 'text', text: 'hello again' }],
+    })
+    const pushed = client.updates.slice(driftStart)
+      .find(({ update }) => update.sessionUpdate === 'config_option_update')
+    assert.ok(pushed, '桌面端改了思考深度，客户端应收到 config_option_update')
+    assert.equal(option(pushed.update.configOptions, 'id', 'openpipal.thinking').currentValue, 'low')
+    // 没变的那一轮不重复推
+    const quietStart = client.updates.length
+    await client.call('session/prompt', {
+      sessionId: plain.result.sessionId,
+      prompt: [{ type: 'text', text: 'hello once more' }],
+    })
+    assert.equal(
+      client.updates.slice(quietStart).filter(({ update }) => update.sessionUpdate === 'config_option_update').length,
+      0,
+    )
+
+    // 不等下一轮：桌面端改完档位喊一声 config，客户端当场收到新值
+    await waitFor(() => eventSubscribers.size > 0, '思考深度用例的推送通道')
+    const liveStart = client.updates.length
+    conversations.get(plain.result.sessionId).config.thinkingLevel = 'medium'
+    broadcastConversationChange(plain.result.sessionId, 'config')
+    await waitFor(() => client.updates.slice(liveStart).some(({ update }) => (
+      update.sessionUpdate === 'config_option_update'
+      && option(update.configOptions, 'id', 'openpipal.thinking')?.currentValue === 'medium'
+    )), '桌面端改档位后立刻推 config_option_update')
+  } finally {
+    client.stop()
+  }
+
+  // v2：同一份配置项，字段名是 configId
+  const v2Client = launch({ OPENPIPAL_ACP_V2: '1' })
+  try {
+    await v2Client.call('initialize', {
+      protocolVersion: 2,
+      capabilities: {},
+      info: { name: 'openpipal-smoke-thinking-v2', version: '1.0.0' },
+    })
+    const created = await v2Client.call('session/new', {
+      cwd: '/tmp/openpipal-acp-thinking-v2',
+      mcpServers: [],
+      _meta: { 'openpipal.io/thinkingLevel': 'medium' },
+    })
+    const thinking = option(created.result.configOptions, 'configId', 'openpipal.thinking')
+    assert.equal(thinking.category, 'thought_level')
+    assert.equal(thinking.currentValue, 'medium')
+    const changed = await v2Client.call('session/set_config_option', {
+      sessionId: created.result.sessionId,
+      configId: 'openpipal.thinking',
+      type: 'id',
+      value: 'high',
+    })
+    assert.equal(option(changed.result.configOptions, 'configId', 'openpipal.thinking').currentValue, 'high')
+    assert.equal(conversations.get(created.result.sessionId).config.thinkingLevel, 'high')
+    console.log('✓ ACP 思考深度（_meta 初始值 + thought_level 配置项）')
+  } finally {
+    v2Client.stop()
+  }
+}
+
+/**
  * 编辑器结束适配器的方式是关 stdio，不发信号。常驻推送通道握着活 handle，
  * 不显式收摊就会留下孤儿进程 —— 这条用真进程验，不看代码。
  */
@@ -1410,9 +1690,101 @@ async function testShutdownOnStdinClose() {
   }
 }
 
+/**
+ * 图片与文件双向：握手声明了什么、收到的内容怎么转给桌面端、AI 交付的文件怎么带回客户端。
+ * v1/v2 走同一套转换，这里两个版本各握一次手，内容只在 v1 上验。
+ */
+async function testRichContent() {
+  const v2Client = launch({ OPENPIPAL_ACP_V2: '1' })
+  try {
+    const init = await v2Client.call('initialize', {
+      protocolVersion: 2,
+      info: { name: 'openpipal-smoke-rich-v2', version: '1.0.0' },
+      capabilities: {},
+    })
+    assert.deepEqual(init.result.capabilities.session.prompt, { image: {}, embeddedContext: {} })
+  } finally {
+    v2Client.stop()
+  }
+
+  const client = launch()
+  try {
+    const init = await client.call('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: 'openpipal-smoke-rich', version: '1.0.0' },
+    })
+    assert.deepEqual(init.result.agentCapabilities.promptCapabilities, { image: true, embeddedContext: true })
+    const created = await client.call('session/new', { cwd: '/tmp/openpipal-acp-rich', mcpServers: [] })
+    const sessionId = created.result.sessionId
+
+    // 没声明的类型按协议回 -32602，不开跑、不悄悄丢掉
+    const streamsBefore = dynamicRequests.filter((r) => r.pathname === '/chat/stream').length
+    const audio = await client.call('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: '听听' }, { type: 'audio', mimeType: 'audio/wav', data: 'UklGRg==' }],
+    })
+    assert.equal(audio.error.code, -32602)
+    assert.equal(dynamicRequests.filter((r) => r.pathname === '/chat/stream').length, streamsBefore)
+
+    const localFile = join(smokeHome, 'local-notes.xlsx')
+    writeFileSync(localFile, 'fake xlsx')
+    const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    const sendStart = dynamicRequests.length
+    await client.call('session/prompt', {
+      sessionId,
+      prompt: [
+        { type: 'text', text: '看看这些' },
+        { type: 'image', mimeType: 'image/png', data: PNG },
+        { type: 'image', mimeType: 'image/heic', data: 'AAAA', uri: 'file:///phone/IMG_1.heic' },
+        { type: 'resource', resource: { uri: 'file:///remote/report.pdf', mimeType: 'application/pdf', blob: 'JVBERi0xLjQ=' } },
+        { type: 'resource', resource: { uri: 'file:///remote/huge.zip', blob: Buffer.alloc(10 * 1024 * 1024 + 1).toString('base64') } },
+        { type: 'resource_link', uri: pathToFileURL(localFile).href, name: 'local-notes.xlsx' },
+        { type: 'resource_link', uri: 'file:///cloud-machine/data.xlsx', name: 'data.xlsx' },
+      ],
+    })
+    const sent = dynamicRequests.slice(sendStart).find((r) => r.pathname === '/chat/stream').body.messages.at(-1)
+    // 模型认得的图片当图片；heic 这类当附件存盘；二进制内嵌资源当附件
+    assert.deepEqual(sent.images, [PNG])
+    assert.deepEqual(sent.files, [{ name: 'IMG_1.heic', data: 'AAAA' }, { name: 'report.pdf', data: 'JVBERi0xLjQ=' }])
+    assert.deepEqual(sent.fileAttachments, [{ fileName: 'local-notes.xlsx', path: localFile, sizeBytes: 9 }])
+    assert.match(sent.content, /^看看这些/)
+    assert.match(sent.content, /huge\.zip.*超过 10 MB 的上限，没有收到/)
+    assert.match(sent.content, /data\.xlsx.*这台电脑上没有这个文件/)
+
+    // 只发图、不打字也是一轮正常对话，不能报「空提示」
+    const imageOnlyStart = dynamicRequests.length
+    await client.call('session/prompt', { sessionId, prompt: [{ type: 'image', mimeType: 'image/png', data: PNG }] })
+    assert.deepEqual(
+      dynamicRequests.slice(imageOnlyStart).find((r) => r.pathname === '/chat/stream').body.messages.at(-1).images,
+      [PNG],
+    )
+
+    client.updates.length = 0
+    await client.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'deliver-files' }] })
+    const chunks = client.updates
+      .filter(({ update }) => update.sessionUpdate === 'agent_message_chunk')
+      .map(({ update }) => update.content)
+    const resources = chunks.filter((content) => content.type !== 'text')
+    assert.deepEqual(resources, [
+      { type: 'resource', resource: { uri: 'file:///tmp/out/report.pdf', mimeType: 'application/pdf', blob: 'JVBERi0xLjQK' } },
+      { type: 'resource_link', uri: 'file:///tmp/out/demo.mp4', name: 'demo.mp4', mimeType: 'video/mp4', size: 42 * 1024 * 1024 },
+      { type: 'resource', resource: { uri: 'openpipal://artifact/art-9', mimeType: 'text/html', text: '<h1>海报</h1>' } },
+    ], '带内容的发内嵌资源、太大的只给链接、被挡的和待办这类过程物不带内容')
+    const texts = chunks.filter((content) => content.type === 'text').map((content) => content.text).join('')
+    assert.match(texts, /demo\.mp4.*超过 10 MB，没有随消息发送。文件在用户电脑上：`\/tmp\/out\/demo\.mp4`/)
+    assert.match(texts, /id_rsa.*没有随消息发送（它在受保护的位置）/)
+    console.log('✓ ACP 图片与文件双向')
+  } finally {
+    client.stop()
+  }
+}
+
 try {
   await testV1()
   await testV2()
+  await testRichContent()
+  await testThinkingLevel()
   await testShutdownOnStdinClose()
   assert.ok(dynamicRequests.length > 0, 'protocol smoke must exercise authenticated dynamic routes')
   for (const request of dynamicRequests) {

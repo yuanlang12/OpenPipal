@@ -3,7 +3,7 @@
  *   1. 对话 B 记住一个暗号
  *   2. 对话 A 用 conversations 工具 list → send 问 B 暗号 → 把 B 的回复带回来
  *   3. B 的对话文件里多了一条 peer-message 用户消息 + 它的回复；左栏 B 亮未读；切到 B 看得到"来自另一条对话"小字
- * 跑法：npx electron-vite build && npx playwright test peer-conversations-live
+ * 跑法：npx electron-vite build && OPENPIPAL_PEER_LIVE=1 npx playwright test peer-conversations-live
  *      （默认端点配额用完时 OPENPIPAL_LIVE_PRESET=deepseek）
  * 判据落磁盘与 DOM 属性，只在"把对方回复带回来"这一步看回话里有没有暗号。
  */
@@ -29,6 +29,8 @@ type PeerStoreWindow = StoreWindow & {
 }
 
 test('A 用 conversations 工具问 B 暗号：B 在自己的对话里回复，A 拿到答案，界面标来源 + 未读', async () => {
+  // 真模型、花额度、读本机设置里的模型 key：和别的真机验收一样，要开关才跑（2026-11-16 所有者定；此前每跑一次全量 E2E 都会花一次钱）
+  test.skip(!process.env.OPENPIPAL_PEER_LIVE, '真模型，默认不跑。OPENPIPAL_PEER_LIVE=1 npx playwright test peer-conversations-live')
   test.setTimeout(12 * 60 * 1000)
   const modelConfig = await realModelConfig()
   expect(modelConfig, '本机没有模型配置').not.toBeNull()

@@ -27,6 +27,20 @@ describe('detectHomeWideScan：应拦截', () => {
   })
 })
 
+describe('detectHomeWideScan：heredoc 里的文件内容不是命令', () => {
+  it('cat 写 package.json，正文里有 find 和 "/" 也不弹确认', () => {
+    const cmd = `cd game && cat > package.json <<'EOF'\n{ "name": "x", "scripts": { "find": "node tools/find.js", "base": "/" } }\nEOF`
+    expect(detectHomeWideScan(cmd)).toBeNull()
+  })
+  it('heredoc 之后接着的真命令照样查', () => {
+    const cmd = `cat > a.txt <<EOF\nhello\nEOF\nfind / -name x`
+    expect(detectHomeWideScan(cmd)).toBeTruthy()
+  })
+  it('喂给 bash 的 heredoc 是真命令，照样查', () => {
+    expect(detectHomeWideScan(`bash <<'EOF'\nfind / -name x\nEOF`)).toBeTruthy()
+  })
+})
+
 describe('detectHomeWideScan：不应误伤', () => {
   it.each([
     ['find ./src -name "*.ts"'],

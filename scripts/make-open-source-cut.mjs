@@ -121,6 +121,52 @@ for (const mod of roleModules) {
   seams.push(`${mod.rel} → 空实现（不含${mod.what}）`)
 }
 
+// 1b) 默认之外的实时语音通道同理：主进程和设置页各一个接缝文件，被裁就换成空实现，
+//     realtime-session 和 VoiceSettings 一行不用改。替身里的类型要和私仓那两份对得上——
+//     对不上时公开树的类型检查会直接红，不会悄悄漂。
+const voiceSeams = [
+  {
+    rel: 'src/main/optional-voice.ts',
+    body: [
+      "import type { VoiceConfig } from './config-manager'",
+      "import type { OptionalVoiceChannel } from './realtime-session'",
+      '',
+      "export function optionalVoiceChannel(_config: Pick<VoiceConfig, 'provider'>): OptionalVoiceChannel | null {",
+      '  return null',
+      '}'
+    ]
+  },
+  {
+    rel: 'src/shared/optional-voice-presets.ts',
+    body: [
+      'export interface OptionalVoicePreset {',
+      '  name: { zh: string; en: string }',
+      '  keyPlaceholder: { zh: string; en: string }',
+      '  baseUrl: string',
+      '  modelPlaceholder: string',
+      '}',
+      '',
+      'export const OPTIONAL_VOICE_PRESETS: Record<string, OptionalVoicePreset> = {}'
+    ]
+  }
+]
+for (const seam of voiceSeams) {
+  const dest = join(args.outDir, seam.rel)
+  if (existsSync(dest)) continue // 本发行版带着它，原样保留
+  mkdirSync(dirname(dest), { recursive: true })
+  writeFileSync(dest, [
+    '/**',
+    ' * 本发行版不含默认之外的实时语音通道。',
+    ' *',
+    ' * 发行裁剪脚本（scripts/make-open-source-cut.mjs）把本文件换成空实现，',
+    ' * 用到它的地方因此一行不用改。',
+    ' */',
+    ...seam.body,
+    ''
+  ].join('\n'), 'utf8')
+  seams.push(`${seam.rel} → 空实现（不含默认之外的实时语音通道）`)
+}
+
 // 2) dcRuntime 用编译期 ?raw 内联设计运行时；被裁掉的那几件 import 会让构建直接失败。
 //    **按文件在不在树里逐条判定**，不整组置空——自研替换是逐件完成的，
 //    整组置空会把已经能发行的运行时也一起哑掉：文件在树里、却没有任何代码内联它。

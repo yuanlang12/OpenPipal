@@ -61,6 +61,18 @@ export function convertHistoryToPiMessages(
   const messages: AgentMessage[] = []
   const pendingText: string[] = []
   let toolSeq = 0
+  // 一条会话里可能有两条工具消息共用一个 toolCallId：execute_code / bash 直写产物文件后，渲染端会补一条
+  // create_artifact 卡，借的是那次调用的 id。原样回放就是两次调用同一个 id，严格的服务整条请求 400
+  // （「duplicate tool call ID」），这条对话往后每一句都发不出去。第二次起加 -2 / -3 后缀；
+  // 后缀按出现顺序定，每轮回放字节不变，不伤前缀缓存。
+  const usedCallIds = new Set<string>()
+  const uniqueCallId = (id: string | undefined): string | undefined => {
+    if (!id) return id
+    let unique = id
+    for (let n = 2; usedCallIds.has(unique); n++) unique = `${id}-${n}`
+    usedCallIds.add(unique)
+    return unique
+  }
 
   const takePendingBlocks = (): Array<{ type: 'text'; text: string }> => {
     if (pendingText.length === 0) return []
@@ -85,9 +97,13 @@ export function convertHistoryToPiMessages(
     }
 
     if (msg.role === 'tool') {
-      const replay = !msg.screenshot && msg.screenshotRef && conversationId
-        ? { ...msg, screenshot: loadConversationAttachment(conversationId, msg.screenshotRef) || undefined }
-        : msg
+      const replay = {
+        ...msg,
+        toolCallId: uniqueCallId(msg.toolCallId),
+        ...(!msg.screenshot && msg.screenshotRef && conversationId
+          ? { screenshot: loadConversationAttachment(conversationId, msg.screenshotRef) || undefined }
+          : {})
+      }
       const [assistantMsg, toolResultMsg] = buildToolPairMessages(
         replay,
         toolSeq++,

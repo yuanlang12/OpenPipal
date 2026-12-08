@@ -179,6 +179,10 @@ describe('红线：内置信息不出主进程', () => {
     expect(builtin.model).toBe('内置模型')
   })
 
+  it('builtinModelNames：内置服务商名下的模型名（用量按模型归并时拿它换成「内置模型」），自己配的不在里面', () => {
+    expect(Array.from(cm.builtinModelNames())).toEqual(['gpt-4o'])
+  })
+
   it('getModelPresetFull 对内置预设带 builtin 标记（IPC 边界据此拒发）；getModelProviderFull 对内置直接拒', () => {
     expect(cm.getModelPresetFull('p4')!.builtin).toBe(true)
     const builtinProvId = cm.loadConfig().modelPresets!.find(p => p.id === 'p4')!.providerId!

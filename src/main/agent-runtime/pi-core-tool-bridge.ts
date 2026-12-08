@@ -1,8 +1,6 @@
-import type {
-  AgentHarnessTool,
-  AgentTool,
-  ExecutionToolContext
-} from '@earendil-works/pi-agent-core'
+import type { AgentTool } from '@earendil-works/pi-agent-core'
+import { taskRepoSource } from '../team-repo'
+import type { ContextTool, ExecutionToolContext } from '../execution-env'
 import { buildMcpBridgeTools } from '../pi-mcp-bridge'
 import {
   AskUserResolver,
@@ -10,7 +8,7 @@ import {
   filterOpenPipalTools
 } from '../openpipal-product-tools'
 import type { AgentOverrides, ChatSource } from './contracts'
-import { buildPiCoreExecutionTools } from './pi-core-execution-tools'
+import { buildPiCoreExecutionTools, type PiCoreExecutionToolBundle } from './pi-core-execution-tools'
 import {
   bindHarnessToolsContext,
   toSequentialHarnessTool
@@ -23,10 +21,12 @@ export interface PiCoreToolBuildOptions {
   workingDir: string
   disabledTools?: string[]
   mcpServers?: string[]
+  /** 云电脑开着时由调用方先开好机器、传进来（开机是异步的）；不传 = 本机，与原来一样 */
+  execution?: PiCoreExecutionToolBundle
 }
 
 export interface PiCoreHarnessToolBundle {
-  tools: AgentHarnessTool<ExecutionToolContext>[]
+  tools: ContextTool<ExecutionToolContext>[]
   toolContext: ExecutionToolContext
   askUserResolver: AskUserResolver
   dispose(): Promise<void>
@@ -43,7 +43,12 @@ export interface PiCoreAgentToolBundle extends Omit<PiCoreHarnessToolBundle, 'to
  */
 export function buildPiCoreHarnessTools(options: PiCoreToolBuildOptions): PiCoreHarnessToolBundle {
   const askUserResolver = new AskUserResolver()
-  const execution = buildPiCoreExecutionTools(options.workingDir, {}, options.overrides?.conversationId)
+  // 身份与安全员的 scope 同源（pi-core-runtime 的 PiCoreToolAuthorizer 也取这两个字段）：文字检查与 OS 沙箱判的是同一个人
+  const execution = options.execution ?? buildPiCoreExecutionTools(options.workingDir, {}, options.overrides?.conversationId, {
+    workspaceId: options.overrides?.workspaceId,
+    teamId: options.overrides?.teamId,
+    ...(options.overrides?.teamId ? { keepOut: taskRepoSource(options.workingDir) } : {})
+  })
   const productTools = buildOpenPipalProductTools(options.source, askUserResolver, {
     tools: options.overrides?.tools,
     disabledTools: options.disabledTools,
@@ -56,9 +61,10 @@ export function buildPiCoreHarnessTools(options: PiCoreToolBuildOptions): PiCore
     executeCodeBackend: execution.executeCode,
     permissionTier: options.overrides?.permissionTier,
     teamId: options.overrides?.teamId,
-    channel: options.overrides?.channel
+    channel: options.overrides?.channel,
+    cloudComputer: options.execution !== undefined
   })
-  const productAndExecutionTools = filterOpenPipalTools<AgentHarnessTool<ExecutionToolContext>>(
+  const productAndExecutionTools = filterOpenPipalTools<ContextTool<ExecutionToolContext>>(
     [
       ...productTools.map((tool) => toSequentialHarnessTool<ExecutionToolContext>(tool)),
       ...execution.tools

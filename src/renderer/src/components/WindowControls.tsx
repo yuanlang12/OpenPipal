@@ -3,8 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { detectRendererPlatform, showsCustomWindowControls } from '../lib/platform'
 
 /**
- * Windows 的窗口按钮（— / ×）。窗口是 frame:false，系统不画按钮；macOS 用户靠 Cmd+W 与托盘，
- * Windows 用户找不到右上角的 × 会以为程序关不掉。× 与 macOS 的关闭行为一致：收进托盘，不退出。
+ * Windows 的窗口按钮（— / ×）。窗口是 frame:false，系统不画按钮；macOS 那边是系统的红绿灯，不走这里。
+ * Windows 用户找不到右上角的 × 会以为程序关不掉。× 与 macOS 红色按钮的行为一致：收进托盘，不退出。
  * 只在 win32 渲染；按钮本体 no-drag，否则点击会被当成拖动标题栏。
  */
 export function WindowControls() {

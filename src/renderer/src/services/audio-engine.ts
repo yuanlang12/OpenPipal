@@ -3,6 +3,8 @@
  * 用于 OpenAI Realtime API 的音频 I/O
  */
 
+import { VOICE_PLAYBACK_LEAD_MS } from '../../../shared/voice-playback'
+
 const DEFAULT_SAMPLE_RATE = 24000 // OpenAI Realtime API 要求 24kHz;豆包同传走 16000
 
 export class AudioEngine {
@@ -15,16 +17,14 @@ export class AudioEngine {
   private sourceNode: MediaStreamAudioSourceNode | null = null
   private processorNode: ScriptProcessorNode | null = null
 
-  // 播放队列
-  private playbackQueue: Float32Array[] = []
-  private isPlaying = false
+  // 播放：每段一到就排在时间轴上、紧接上一段（不等上一段 onended 再起播——那样每个接缝空出 1–3ms，
+  // 48k 小块一秒十几个接缝，听着就是电流音；2026-11-06 真 App 录音实测每秒 9.3 处空白）
   private playbackContext: AudioContext | null = null
+  private scheduled: Array<{ source: AudioBufferSourceNode; start: number; ms: number }> = []
 
-  // Barge-in 支持：追踪当前正在播放的 source + 本轮已播放 ms（用于 conversation.item.truncate）
-  private currentSource: AudioBufferSourceNode | null = null
+  // Barge-in 支持：本轮已播放 ms（用于 conversation.item.truncate）
   private playedMs = 0           // 当前这段 AI 回复已实际播放的毫秒数
   private receivedMs = 0         // 当前这段 AI 回复已入队的音频总时长(用于把转录揭示节流到音频时钟)
-  private chunkStartCtxTime = 0  // 当前 chunk 在 playbackContext 时间轴上的起播时刻
 
   // 音量级别
   private _inputLevel = 0
@@ -152,14 +152,12 @@ export class AudioEngine {
 
     // 累计本段已入队音频时长 —— 转录揭示按 playedMs/receivedMs 比例推进(见 getAudioProgress)
     this.receivedMs += (float32.length / this.outRate) * 1000
-    this.playbackQueue.push(float32)
-    this.processPlaybackQueue()
+    this.schedule(float32)
   }
 
   /**
    * 一段新的 AI 音频回复开始 —— 重置已播/已收计时。
-   * 由上层在收到「新 item_id 的 response.audio.delta」时调用,作为 burst 的权威起点
-   * (不再依赖 processPlaybackQueue 的队列空→非空跃迁,避免音频欠载时被误重置)。
+   * 由上层在收到「新 item_id 的 response.audio.delta」时调用,作为 burst 的权威起点。
    */
   beginAudioTurn(): void {
     this.playedMs = 0
@@ -171,25 +169,21 @@ export class AudioEngine {
    * 上层用 playedMs/receivedMs 比例把转录文字揭示节流到音频时钟(嘴和字同步)。
    */
   getAudioProgress(): { playedMs: number; receivedMs: number } {
-    let played = this.playedMs
-    if (this.currentSource && this.playbackContext) {
-      played += Math.max(0, (this.playbackContext.currentTime - this.chunkStartCtxTime) * 1000)
-    }
-    return { playedMs: played, receivedMs: this.receivedMs }
+    return { playedMs: this.playedMs + this.headPlayedMs(), receivedMs: this.receivedMs }
+  }
+
+  /** 正在播的那一段（队头）已经播了多少 ms；还没轮到它（在起播余量里）就是 0 */
+  private headPlayedMs(): number {
+    const head = this.scheduled[0]
+    if (!head || !this.playbackContext) return 0
+    return Math.min(head.ms, Math.max(0, (this.playbackContext.currentTime - head.start) * 1000))
   }
 
   /** 停止播放并清空队列（完全销毁用，会 close context） */
   stopPlayback(): void {
-    this.playbackQueue = []
-    this.isPlaying = false
-    this.currentSource = null
-    this.playedMs = 0
-    this.receivedMs = 0
-    this._outputLevel = 0
-    if (this.playbackContext) {
-      this.playbackContext.close()
-      this.playbackContext = null
-    }
+    this.flushPlayback()
+    this.playbackContext?.close()
+    this.playbackContext = null
   }
 
   /**
@@ -198,25 +192,18 @@ export class AudioEngine {
    * 返回值用于 conversation.item.truncate 的 audio_end_ms —— 告诉服务端用户实际听到了多少。
    */
   flushPlayback(): number {
-    // 累加当前正在播放 chunk 的已播部分
-    if (this.currentSource && this.playbackContext) {
-      const partial = Math.max(0, (this.playbackContext.currentTime - this.chunkStartCtxTime) * 1000)
-      this.playedMs += partial
-    }
-    const ms = Math.round(this.playedMs)
+    const ms = Math.round(this.playedMs + this.headPlayedMs())
 
-    // 立即停掉当前 source + 清空队列
-    if (this.currentSource) {
+    // 立即停掉所有已排上时间轴的段（正在播的和还没轮到的）
+    for (const { source } of this.scheduled) {
       try {
-        this.currentSource.onended = null
-        this.currentSource.stop()
+        source.onended = null
+        source.stop()
       } catch {
         // 已停止/已结束的 source 再 stop 会抛错，忽略
       }
-      this.currentSource = null
     }
-    this.playbackQueue = []
-    this.isPlaying = false
+    this.scheduled = []
     this._outputLevel = 0
     this.playedMs = 0  // 重置，下一段 AI 回复从 0 计
     this.receivedMs = 0
@@ -315,44 +302,32 @@ export class AudioEngine {
     }
   }
 
-  private processPlaybackQueue(): void {
-    if (this.isPlaying || this.playbackQueue.length === 0) return
-    this.isPlaying = true
-    // 注意:不在此重置 playedMs —— burst 起点由 beginAudioTurn 控制。
-    // 若在此重置,音频流欠载(队列短暂排空又续上)会被误判为新 burst → 计时归零 → 字幕回跳。
-
+  private schedule(data: Float32Array): void {
     if (!this.playbackContext) {
       this.playbackContext = new AudioContext({ sampleRate: this.outRate })
     }
+    const ctx = this.playbackContext
+    const buffer = ctx.createBuffer(1, data.length, this.outRate)
+    // AudioBuffer 要求普通 ArrayBuffer 视图；复制同时隔离潜在的 SharedArrayBuffer 输入。
+    buffer.copyToChannel(new Float32Array(data), 0)
+    const source = ctx.createBufferSource()
+    source.buffer = buffer
+    source.connect(ctx.destination)
 
-    const playNext = (): void => {
-      if (this.playbackQueue.length === 0) {
-        this.isPlaying = false
-        this.currentSource = null
-        this._outputLevel = 0
-        return
-      }
-
-      const float32Data = this.playbackQueue.shift()!
-      const buffer = this.playbackContext!.createBuffer(1, float32Data.length, this.outRate)
-      // AudioBuffer 要求普通 ArrayBuffer 视图；复制同时隔离潜在的 SharedArrayBuffer 输入。
-      buffer.copyToChannel(new Float32Array(float32Data), 0)
-
-      const source = this.playbackContext!.createBufferSource()
-      source.buffer = buffer
-      source.connect(this.playbackContext!.destination)
-      // 记录本 chunk 起播时刻 + 时长，供 flushPlayback 计算已播 ms
-      this.chunkStartCtxTime = this.playbackContext!.currentTime
-      this.currentSource = source
-      source.onended = () => {
-        // chunk 正常播完 → 累加完整时长
-        this.playedMs += (float32Data.length / this.outRate) * 1000
-        playNext()
-      }
-      source.start()
+    // 还有段在排着就紧接着最后一段；已经断档（全部播完了）就从现在起、先留一点余量
+    const last = this.scheduled[this.scheduled.length - 1]
+    const start = last
+      ? Math.max(last.start + last.ms / 1000, ctx.currentTime)
+      : ctx.currentTime + VOICE_PLAYBACK_LEAD_MS / 1000
+    const item = { source, start, ms: buffer.duration * 1000 }
+    this.scheduled.push(item)
+    source.onended = () => {
+      // 正常播完 → 累加完整时长
+      this.playedMs += item.ms
+      this.scheduled = this.scheduled.filter(s => s !== item)
+      if (this.scheduled.length === 0) this._outputLevel = 0
     }
-
-    playNext()
+    source.start(start)
   }
 }
 

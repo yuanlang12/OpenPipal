@@ -2,9 +2,11 @@
  * SelfCheckPreview —— Agent 自检（render_artifact）时钉在输入框上方的实时画面卡
  *
  * 对标官方 Claude Design：「Checking the design for issues…」+ 设备外框里的当前作品。
- * 位置是 App 中列 ChatPanel 与 InputBar 之间的固定槽（和 ask_user 表单同一层），不在对话流里
+ * 位置是输入框上方的固定槽（和目标那一行、「需要你」的卡同一层），不在对话流里
  * ——流里的东西会滚走、流式一结束就消失，而自检恰恰是用户最该看见的一步（真渲染发生在
  * 主进程 show:false 的隐藏窗口里，此前用户只看得到一行转圈）。
+ * 长相按 docs/claude/design-system.md：一张安静的卡（样式 .op-selfcheck），左右和输入框对齐；
+ * 栏够宽时画面在左、结论和问题清单在右，栏窄（挂靠）时结论一行在上、画面在下。
  *
  * 生命周期：自检开始 → 出现；自检结束 → **不自动关闭**，收结论继续挂着（用户要看得见这一步）。
  * 关闭有三条路，都走同一个 close()：用户点 ✕；切会话（别把上一个会话的稿子挂在这儿）；
@@ -17,17 +19,18 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { create } from 'zustand'
-import { Loader2, CheckCircle2, AlertTriangle, Circle, X } from 'lucide-react'
+import { ScanSearch, CheckCircle2, AlertTriangle, Circle, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useLiveStreamStore } from '../stores/liveStreamStore'
 import { useChatStore } from '../stores/chatStore'
 import { useArtifactStore } from '../stores/artifactStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
-import { isDcHtml, inlineDcRuntime, inlineDcArtifactSiblings, inlineKnownScriptSiblings } from './artifacts/dcRuntime'
+import { isDcHtml, inlineDcRuntime, inlineDcSiblings, inlineDcArtifactSiblings, inlineKnownScriptSiblings } from './artifacts/dcRuntime'
 import { stripDcSuffix } from '../utils/format'
+import { IconButton } from './ui'
 import {
   SELF_CHECK_TOOL, FRAME_SPEC, FrameKind,
-  pickFrame, parseSelfCheckVerdict, resolveSelfCheckTarget, latestSelfCheckResultMessage, isVisualArtifactType,
+  pickFrame, parseSelfCheckVerdict, parseSelfCheckProblems, resolveSelfCheckTarget, latestSelfCheckResultMessage, isVisualArtifactType,
   renderInputsFingerprint,
   type SelfCheckVerdict,
 } from '../chat/selfCheck'
@@ -42,8 +45,10 @@ interface SelfCheckState {
   verdict: SelfCheckVerdict | null
   /** 结论对应的那一版内容指纹——当前内容与之不符 = 结论说的是旧版本，徽标降级为"已过时" */
   verdictFp: string | null
+  /** 这次自检列出来的问题原话（工具结果里的每一条），卡上摆前几条 */
+  problems: string[]
   begin: (artifactId: string) => void
-  finish: (verdict: SelfCheckVerdict | null, fp: string | null) => void
+  finish: (verdict: SelfCheckVerdict | null, fp: string | null, problems?: string[]) => void
   close: () => void
   toggleCollapsed: () => void
 }
@@ -55,9 +60,10 @@ export const useSelfCheckStore = create<SelfCheckState>((set) => ({
   phase: 'running',
   verdict: null,
   verdictFp: null,
-  begin: (artifactId) => set({ open: true, collapsed: false, artifactId, phase: 'running', verdict: null, verdictFp: null }),
-  finish: (verdict, fp) => set(s => (s.open ? { phase: 'done', verdict, verdictFp: fp } : s)),
-  close: () => set({ open: false, artifactId: null, verdict: null, verdictFp: null }),
+  problems: [],
+  begin: (artifactId) => set({ open: true, collapsed: false, artifactId, phase: 'running', verdict: null, verdictFp: null, problems: [] }),
+  finish: (verdict, fp, problems = []) => set(s => (s.open ? { phase: 'done', verdict, verdictFp: fp, problems } : s)),
+  close: () => set({ open: false, artifactId: null, verdict: null, verdictFp: null, problems: [] }),
   toggleCollapsed: () => set(s => ({ collapsed: !s.collapsed }))
 }))
 
@@ -73,7 +79,7 @@ function DeviceFrame({ kind, children }: { kind: FrameKind; children: React.Reac
   )
   if (kind === 'phone') {
     return (
-      <div className="relative rounded-[20px] border-[5px] border-surface-800 dark:border-surface-700 overflow-hidden shadow-sm">
+      <div className="relative rounded-[20px] border-[5px] border-surface-800 dark:border-surface-700 overflow-hidden">
         {screen}
         <div className="absolute top-[3px] left-1/2 -translate-x-1/2 w-8 h-[5px] rounded-full bg-surface-800 dark:bg-surface-700" />
       </div>
@@ -81,7 +87,7 @@ function DeviceFrame({ kind, children }: { kind: FrameKind; children: React.Reac
   }
   if (kind === 'wide') {
     return (
-      <div className="rounded-md border border-surface-300 overflow-hidden shadow-sm">
+      <div className="rounded-md border border-border overflow-hidden">
         {screen}
       </div>
     )
@@ -104,10 +110,10 @@ function ClosedLid({ kind }: { kind: FrameKind }): JSX.Element {
   return (
     <div className="flex flex-col items-center gap-1.5 py-1">
       <div
-        className="h-2.5 rounded-md bg-surface-800 dark:bg-surface-700 shadow-sm"
+        className="h-2.5 rounded-md bg-surface-800 dark:bg-surface-700"
         style={{ width: w + 34 }}
       />
-      <span className="text-[10px] text-surface-400">{t('artifacts.selfCheck.closedHint')}</span>
+      <span className="text-sw-xs text-ink-tertiary">{t('artifacts.selfCheck.closedHint')}</span>
     </div>
   )
 }
@@ -120,8 +126,9 @@ export function SelfCheckPreview(): JSX.Element | null {
   const conversationId = useChatStore(s => s.activeConversationId)
   const artifacts = useArtifactStore(s => s.artifacts)
   const latestResultMessage = useChatStore(s => latestSelfCheckResultMessage(s.messages))
-  const { open, collapsed, artifactId, phase, verdict, verdictFp } = useSelfCheckStore()
-  const [doc, setDoc] = useState<string | null>(null)
+  const { open, collapsed, artifactId, phase, verdict, verdictFp, problems } = useSelfCheckStore()
+  // 画面是哪个产物的哪一版。v 每排好一版加一，用作 iframe 的 key——每一版都是一个新的 iframe（原因见下面装配处）
+  const [frame, setFrame] = useState<{ id: string; html: string; v: number } | null>(null)
   const runningRef = useRef(false)
   const handledResultRef = useRef<string | null>(
     latestResultMessage ? `${latestResultMessage.id}\u0000${latestResultMessage.content}` : null
@@ -171,7 +178,8 @@ export function SelfCheckPreview(): JSX.Element | null {
     const target = list.find(a => a.id === store.artifactId) || null
     store.finish(
       parseSelfCheckVerdict(latestResultMessage.content || ''),
-      renderInputsFingerprint(target, list)
+      renderInputsFingerprint(target, list),
+      parseSelfCheckProblems(latestResultMessage.content || '')
     )
     handledResultRef.current = signature
   }, [latestResultMessage, toolStatus])
@@ -211,19 +219,28 @@ export function SelfCheckPreview(): JSX.Element | null {
 
   // 装配：与 HtmlPreview 同一组 dcRuntime 函数（缩略画面不带 bridge/sidecar/tweak）
   useEffect(() => {
-    if (!open || !artifact) { setDoc(null); return }
+    if (!open || !artifact) { setFrame(null); return }
+    const id = artifact.id
     const src = artifact.content || ''
     let cancelled = false
-    // 两段式，抄 HtmlPreview 的 assembleDocSync → assembleDoc：先同步内联 runtime 保底
-    // （dc 产物少了 support.js 就是一片空白），再用异步的兄弟预制件解析升级；异步那步失败保留保底稿
+    const show = (html: string): void => setFrame(prev => ({ id, html, v: (prev?.v ?? 0) + 1 }))
     const build = async (): Promise<void> => {
-      let out = isDcHtml(src) ? inlineDcRuntime(src) : inlineKnownScriptSiblings(src)
-      if (!cancelled) setDoc(out)
-      if (!isDcHtml(src)) return
+      if (!isDcHtml(src)) {
+        show(inlineKnownScriptSiblings(src))
+        return
+      }
+      // dc 产物要等宿主把场景源码取回来才排得出完整的一页。**一版只上屏一次**：
+      // 以前先上一份保底稿、几毫秒后再换成完整稿（给同一个 iframe 连改两次 srcdoc），真 App 里量到过
+      // 属性已经是完整稿、里面跑着的却还是先上的那一份——所有者看到的就是空白，或一条「拿不到外部组件」的报错
+      // （2026-11-27，同一套代码连跑 4 次坏 3 次）。所以完整稿排好才上屏，而且每一版换一个新的 iframe（key）。
+      // 这期间同一个产物的旧画面留着；完整稿排不出来才退到保底稿——保底稿先把场景链的 from 拿掉、挂上依赖门闩
+      // （inlineDcSiblings），不让页面自己去取文件。
       try {
-        out = inlineDcRuntime(await inlineDcArtifactSiblings(src, conversationId))
-        if (!cancelled) setDoc(out)
-      } catch { /* 保底稿已经在画了 */ }
+        const html = inlineDcRuntime(await inlineDcArtifactSiblings(src, conversationId))
+        if (!cancelled) show(html)
+      } catch {
+        if (!cancelled) show(inlineDcSiblings(inlineDcRuntime(src)))
+      }
     }
     void build()
     return () => { cancelled = true }
@@ -246,99 +263,108 @@ export function SelfCheckPreview(): JSX.Element | null {
     })
   }
 
-  return (
-    <div
-      data-testid="self-check-preview"
-      className="shrink-0 border-t border-surface-100 bg-surface-0 dark:bg-surface-50 px-4 py-2"
-    >
-      <div className="max-w-[880px] mx-auto">
-        <div className="flex items-center gap-2 text-[12px]">
-          {phase === 'running' ? (
-            <>
-              <Loader2 size={13} className="animate-spin text-brand-500 shrink-0" />
-              <span className="text-surface-600">{t('artifacts.selfCheck.checking')}</span>
-            </>
-          ) : verdict && verdictFp && currentFp && currentFp !== verdictFp ? (
-            <>
-              {/* 结论已过时：只声称"变了"，不猜"修好了"——证据式呈现，绿黄都不装 */}
-              <Circle data-testid="self-check-stale-icon" size={13} className="text-surface-400 shrink-0" />
-              <span className="text-surface-600">{t('artifacts.selfCheck.stale')}</span>
-            </>
-          ) : verdict?.ok === false ? (
-            <>
-              <AlertTriangle data-testid="self-check-issues-icon" size={13} className="text-amber-500 shrink-0" />
-              <span className="text-surface-600">
-                {t('artifacts.selfCheck.issues', { count: verdict.count })}
-              </span>
-            </>
-          ) : !verdict || verdict.ok === null ? (
-            <>
-              <Circle data-testid="self-check-neutral-icon" size={13} className="text-surface-400 shrink-0" />
-              <span className="text-surface-600">
-                {verdict?.kind === 'raw' ? verdict.label : t('artifacts.selfCheck.complete')}
-              </span>
-            </>
-          ) : (
-            <>
-              <CheckCircle2 data-testid="self-check-success-icon" size={13} className="text-brand-500 shrink-0" />
-              <span className="text-surface-600">
-                {t('artifacts.selfCheck.clean')}
-              </span>
-            </>
-          )}
-          <button
-            data-testid="self-check-open"
-            onClick={focusInWorkspace}
-            title={t('artifacts.selfCheck.openArtifact')}
-            className="text-[11px] text-surface-400 hover:text-brand-600 dark:hover:text-brand-300 truncate max-w-[220px]"
-          >
-            {stripDcSuffix(artifact.title) || t('artifacts.common.untitled')}
-          </button>
-          <div className="flex-1" />
-          {/* 收起没有按钮——直接点电脑本身"盖上"（见下方 self-check-lid），这里只留关闭 */}
-          <button
-            data-testid="self-check-close"
-            onClick={() => useSelfCheckStore.getState().close()}
-            title={t('common.actions.close')}
-            className="p-1 rounded text-surface-400 hover:bg-surface-50 transition-colors"
-          >
-            <X size={13} />
-          </button>
-        </div>
+  const stale = !!(verdict && verdictFp && currentFp && currentFp !== verdictFp)
+  const name = stripDcSuffix(artifact.title) || t('artifacts.common.untitled')
 
-        {/* 整台电脑就是收起开关：点一下盖上、再点一下打开。iframe 是 pointerEvents:none，
-            点击必然落在这个按钮上，不会被里面的页面吃掉 */}
-        <div className="mt-2 flex justify-center">
-          <button
-            data-testid="self-check-lid"
-            onClick={() => useSelfCheckStore.getState().toggleCollapsed()}
-            title={collapsed ? t('artifacts.selfCheck.openLid') : t('artifacts.selfCheck.closeLid')}
-            className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400"
-          >
-            {collapsed ? (
-              <ClosedLid kind={kind} />
-            ) : (
-              <DeviceFrame kind={kind}>
-                {/* 逻辑视口按真机尺寸渲染再整体缩放——直接给 iframe 小尺寸会触发响应式断点，
-                    显示的就不是用户最终看到的那一版了 */}
-                <iframe
-                  data-testid="self-check-frame"
-                  srcDoc={doc ?? undefined}
-                  sandbox="allow-scripts"
-                  title={t('artifacts.selfCheck.frameTitle')}
-                  className="border-0 bg-white"
-                  style={{
-                    width: vw,
-                    height: vh,
-                    transform: `scale(${scale})`,
-                    transformOrigin: 'top left',
-                    pointerEvents: 'none'
-                  }}
-                />
-              </DeviceFrame>
+  return (
+    // 和输入框同一栏（消息列 880 居中、左右 20），左右都和输入框对齐
+    <div className="px-5 pt-2" data-testid="self-check-dock">
+      <div className="op-selfcheck-dock mx-auto max-w-[880px]">
+        <section className="op-selfcheck op-enter" data-testid="self-check-preview" aria-label={t('artifacts.selfCheck.frameTitle')}>
+          {/* 整台电脑就是收起开关：点一下盖上、再点一下打开。iframe 是 pointerEvents:none，
+              点击必然落在这个按钮上，不会被里面的页面吃掉 */}
+          <div className="op-selfcheck-stage">
+            <button
+              type="button"
+              data-testid="self-check-lid"
+              onClick={() => useSelfCheckStore.getState().toggleCollapsed()}
+              title={collapsed ? t('artifacts.selfCheck.openLid') : t('artifacts.selfCheck.closeLid')}
+              className="op-selfcheck-lid"
+            >
+              {collapsed ? (
+                <ClosedLid kind={kind} />
+              ) : (
+                <DeviceFrame kind={kind}>
+                  {/* 逻辑视口按真机尺寸渲染再整体缩放——直接给 iframe 小尺寸会触发响应式断点，
+                      显示的就不是用户最终看到的那一版了 */}
+                  <iframe
+                    key={frame?.id === artifact.id ? frame.v : 'pending'}
+                    data-testid="self-check-frame"
+                    srcDoc={frame?.id === artifact.id ? frame.html : undefined}
+                    sandbox="allow-scripts"
+                    title={t('artifacts.selfCheck.frameTitle')}
+                    className="border-0 bg-white"
+                    style={{
+                      width: vw,
+                      height: vh,
+                      transform: `scale(${scale})`,
+                      transformOrigin: 'top left',
+                      pointerEvents: 'none'
+                    }}
+                  />
+                </DeviceFrame>
+              )}
+            </button>
+          </div>
+          <div className="op-selfcheck-body">
+            <div className="op-selfcheck-head">
+              {phase === 'running' ? (
+                <>
+                  {/* 不转圈：这一轮正在做什么只写在过程行那一处（design-system §5） */}
+                  <ScanSearch className="op-selfcheck-icon" strokeWidth={1.75} aria-hidden />
+                  <span className="op-selfcheck-status">{t('artifacts.selfCheck.checking')}</span>
+                </>
+              ) : stale ? (
+                <>
+                  {/* 结论已过时：只声称"变了"，不猜"修好了"——证据式呈现，绿黄都不装 */}
+                  <Circle data-testid="self-check-stale-icon" className="op-selfcheck-icon" strokeWidth={1.75} aria-hidden />
+                  <span className="op-selfcheck-status">{t('artifacts.selfCheck.stale')}</span>
+                </>
+              ) : verdict?.ok === false ? (
+                <>
+                  <AlertTriangle data-testid="self-check-issues-icon" className="op-selfcheck-icon" data-tone="warning" strokeWidth={1.75} aria-hidden />
+                  <span className="op-selfcheck-status">{t('artifacts.selfCheck.issues', { count: verdict.count })}</span>
+                </>
+              ) : !verdict || verdict.ok === null ? (
+                <>
+                  <Circle data-testid="self-check-neutral-icon" className="op-selfcheck-icon" strokeWidth={1.75} aria-hidden />
+                  <span className="op-selfcheck-status">
+                    {verdict?.kind === 'raw' ? verdict.label : t('artifacts.selfCheck.complete')}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 data-testid="self-check-success-icon" className="op-selfcheck-icon" data-tone="success" strokeWidth={1.75} aria-hidden />
+                  <span className="op-selfcheck-status">{t('artifacts.selfCheck.clean')}</span>
+                </>
+              )}
+              <button
+                type="button"
+                data-testid="self-check-open"
+                onClick={focusInWorkspace}
+                title={t('artifacts.selfCheck.openArtifact')}
+                className="op-selfcheck-name"
+              >
+                {name}
+              </button>
+              {/* 收起没有按钮——直接点电脑本身"盖上"（见下方 self-check-lid），这里只留关闭 */}
+              <IconButton
+                size="sm"
+                data-testid="self-check-close"
+                label={t('common.actions.close')}
+                icon={<X strokeWidth={1.75} />}
+                onClick={() => useSelfCheckStore.getState().close()}
+              />
+            </div>
+            {/* 自检列出来的问题原话，最多三条；结论过时后不再摆（说的是旧版本） */}
+            {phase === 'done' && !stale && problems.length > 0 && (
+              <ul className="op-selfcheck-problems" data-testid="self-check-problems">
+                {problems.slice(0, 3).map((line, i) => <li key={i} title={line}>{line}</li>)}
+                {problems.length > 3 && <li data-more>{t('artifacts.selfCheck.moreIssues', { count: problems.length - 3 })}</li>}
+              </ul>
             )}
-          </button>
-        </div>
+          </div>
+        </section>
       </div>
     </div>
   )
