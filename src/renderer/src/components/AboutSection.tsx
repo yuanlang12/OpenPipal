@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { OpenPipalLogo } from './shared/OpenPipalLogo'
-import type { UpdateCheckResult } from '../../../shared/update-contract'
+import type { UpdateCheckResult, UpdateNotice } from '../../../shared/update-contract'
 import { Button, PageHeader } from './ui'
-import { SettingGroup, SettingRow } from './settingsControls'
+import { SettingGroup, SettingRow, Switch } from './settingsControls'
 
 /** 全部写死在渲染层：远端数据永远变不成一个能点的地址 */
 const WEBSITE_URL = 'https://openpipal.com'
@@ -47,6 +47,17 @@ function ExternalLink({ href, children }: { href: string; children: ReactNode })
 export function AboutSection() {
   const { t } = useTranslation()
   const [update, setUpdate] = useState<UpdateCheckResult | 'checking'>('checking')
+  /** 后台自动检查开没开；null = 还没读到，或这个环境没有这项（浏览器插件里） */
+  const [autoCheck, setAutoCheck] = useState<boolean | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    void window.api.getUpdateNotice?.().then((notice: UpdateNotice | undefined) => { if (!cancelled && notice) setAutoCheck(notice.auto) }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [])
+  const toggleAutoCheck = (enabled: boolean): void => {
+    setAutoCheck(enabled)
+    void window.api.setAutoUpdateCheck?.(enabled)
+  }
 
   // 只在这个面板挂载时查一次。放启动路径上就成了每次开机对外报到，
   // 而打开「关于」是个明确的"告诉我这个应用的情况"的动作。
@@ -87,6 +98,12 @@ export function AboutSection() {
               <span className="text-ink-tertiary">{t('settings.about.update.unavailable')}</span>
             )}
           </Row>
+
+          {autoCheck !== null && (
+            <SettingRow label={t('settings.about.update.auto.label')} description={t('settings.about.update.auto.description')}>
+              <Switch role="switch" data-testid="auto-update-check" checked={autoCheck} onChange={toggleAutoCheck} label={t('settings.about.update.auto.label')} />
+            </SettingRow>
+          )}
 
           <Row label={t('settings.about.website')}>
             <ExternalLink href={WEBSITE_URL}>openpipal.com</ExternalLink>

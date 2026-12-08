@@ -1167,7 +1167,8 @@
         "src/shared/whats-new.ts",
         "src/renderer/src/components/WhatsNewDialog.tsx",
         "tests/unit/whats-new.test.ts",
-        "tests/e2e/whats-new.spec.ts"
+        "tests/e2e/whats-new.spec.ts",
+        "tests/e2e/update-notice.spec.ts"
       ],
       "overrides": [
         "reviewed-baseline-default"

@@ -40,7 +40,7 @@ const HIGHLIGHTS: Highlight[] = [
   { key: 'workspace', expression: 'proud', accessory: 'none', hue: 'blue', mark: { left: '25%', top: '42%' } },
 ]
 
-const FEATURES = ['plan', 'goal', 'questions', 'plugins', 'projectFromChat', 'acp', 'reviewer', 'models'] as const
+const FEATURES = ['plan', 'goal', 'questions', 'plugins', 'projectFromChat', 'acp', 'reviewer', 'models', 'updates'] as const
 const FIXES = ['strictProvider', 'newChat', 'archive', 'goalKept', 'git', 'toolCards', 'voice', 'deleteCard', 'security'] as const
 
 /** 每张图停多久再自己换下一张。放到最后一张就停，不循环——空闲时页面要是静止的 */

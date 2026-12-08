@@ -50,6 +50,12 @@ export function Sidebar({ collapsed }: SidebarProps) {
   useEffect(() => { loadWorkspaces(); loadTeams() }, [])
 
   const navTo = (view: ActiveView) => setActiveView(view)
+  // 有新版本还没看过时，点「设置」直接停在「关于」——那一行就是下载入口
+  const pendingUpdate = useAppStore(s => s.pendingUpdate)
+  const openSettingsEntry = (): void => {
+    if (pendingUpdate) useAppStore.getState().openSettings('about')
+    else navTo('settings')
+  }
 
   // 钉住的应用：最常用的 5 个直接摆，其余收进「更多」。列表里带着没连上的（靠钉住时留的名字和图标画），
   // 所以一开窗就摆齐，不等服务一台台连上来；连接状态变了由 appsStore 自己重拉
@@ -272,7 +278,15 @@ export function Sidebar({ collapsed }: SidebarProps) {
         ))}
         <div className="flex-1" />
         <div className="my-1.5 w-5 h-px bg-sidebar-border" />
-        <button onClick={() => navTo('settings')} className={iconBtn('settings')} title={t('shell.navigation.settings')}><Settings className="w-4 h-4" /></button>
+        <button
+          onClick={openSettingsEntry}
+          className={`relative ${iconBtn('settings')}`}
+          title={pendingUpdate ? `${t('shell.navigation.settings')} · ${t('shell.navigation.updateAvailable')}` : t('shell.navigation.settings')}
+          data-testid="sidebar-settings"
+        >
+          <Settings className="w-4 h-4" />
+          {pendingUpdate && <span data-testid="update-dot" className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-clay" />}
+        </button>
       </div>
     )
   }
@@ -429,8 +443,14 @@ export function Sidebar({ collapsed }: SidebarProps) {
 
       {/* 设置 */}
       <div className="p-2 mt-auto border-t border-sidebar-border">
-        <button onClick={() => navTo('settings')} className={navItemClass('settings')}>
+        <button onClick={openSettingsEntry} className={navItemClass('settings')} data-testid="sidebar-settings">
           <Settings className="w-4 h-4 shrink-0" strokeWidth={1.75} /> {t('shell.navigation.settings')}
+          {pendingUpdate && (
+            <span data-testid="update-dot" className="ml-auto flex shrink-0 items-center gap-1.5 text-sw-sm font-normal text-ink-tertiary">
+              <span className="h-1.5 w-1.5 rounded-full bg-clay" />
+              {t('shell.navigation.updateAvailable')}
+            </span>
+          )}
         </button>
       </div>
     </div>

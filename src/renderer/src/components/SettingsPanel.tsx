@@ -36,6 +36,7 @@ export function SettingsPanel() {
   const { t } = useTranslation()
   const requestedTab = useAppStore(s => s.settingsTab)
   const clearSettingsTab = useAppStore(s => s.clearSettingsTab)
+  const pendingUpdate = useAppStore(s => s.pendingUpdate)
   const [activeTab, setActiveTab] = useState<SettingsTab>(requestedTab ?? 'appearance')
   // 别处点「去设置」请求了某个标签：停过去，再把请求清掉，免得下次打开设置还跳到那儿
   useEffect(() => {
@@ -84,6 +85,7 @@ export function SettingsPanel() {
       >
         {tab.icon}
         <span className={narrow ? '' : 'min-w-0 truncate'}>{t(`settings.tabs.${tab.key}`)}</span>
+        {tab.key === 'about' && pendingUpdate && <span data-testid="settings-about-dot" className={`h-1.5 w-1.5 shrink-0 rounded-full bg-clay ${narrow ? '' : 'ml-auto'}`} />}
       </button>
     )
   }

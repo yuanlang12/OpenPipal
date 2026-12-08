@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { checkForUpdate, isNewerVersion } from '../../src/main/update-check'
+import { BACKGROUND_CHECK_EVERY_MS, backgroundCheckDue, checkForUpdate, isNewerVersion, pendingUpdate } from '../../src/main/update-check'
 
 describe('version comparison', () => {
   it.each([
@@ -70,5 +70,40 @@ describe('update check', () => {
     const result = await checkForUpdate('1.0.0')
     expect(JSON.stringify(result)).not.toContain('evil.example')
     expect(Object.keys(result)).toEqual(['status', 'current', 'latest'])
+  })
+})
+
+// 2026-12-08：以前只在打开「关于」时查，装着旧版的人不去翻那一页就永远不知道有新版。
+describe('「有新版本」提醒', () => {
+  it('查到比当前新、用户还没看过的版本：设置入口上亮', () => {
+    expect(pendingUpdate({ latest: '1.4.0' }, '1.3.0')).toBe('1.4.0')
+    expect(pendingUpdate({ latest: '1.4.0', seen: '1.3.5' }, '1.3.0')).toBe('1.4.0')
+  })
+
+  it('在「关于」里看过这个版本就不再亮；又出了更新的再亮', () => {
+    expect(pendingUpdate({ latest: '1.4.0', seen: '1.4.0' }, '1.3.0')).toBeNull()
+    expect(pendingUpdate({ latest: '1.5.0', seen: '1.4.0' }, '1.3.0')).toBe('1.5.0')
+  })
+
+  it('装上新版之后自己就灭了，不用谁去清', () => {
+    expect(pendingUpdate({ latest: '1.4.0' }, '1.4.0')).toBeNull()
+    expect(pendingUpdate({ latest: '1.4.0' }, '1.5.0')).toBeNull()
+    expect(pendingUpdate({}, '1.3.0')).toBeNull()
+    expect(pendingUpdate(undefined, '1.3.0')).toBeNull()
+    expect(pendingUpdate({ latest: 'garbage' }, '1.3.0')).toBeNull()
+  })
+
+  it('后台一天最多查一次', () => {
+    const now = 1_800_000_000_000
+    expect(backgroundCheckDue({}, now, false)).toBe(true)
+    expect(backgroundCheckDue(undefined, now, false)).toBe(true)
+    expect(backgroundCheckDue({ checkedAt: now - BACKGROUND_CHECK_EVERY_MS + 1 }, now, false)).toBe(false)
+    expect(backgroundCheckDue({ checkedAt: now - BACKGROUND_CHECK_EVERY_MS }, now, false)).toBe(true)
+  })
+
+  it('用户关掉了就不查；测试 / 诊断用的隔离实例不查（脚本不该往外联网）', () => {
+    const now = 1_800_000_000_000
+    expect(backgroundCheckDue({ auto: false }, now, false)).toBe(false)
+    expect(backgroundCheckDue({}, now, true)).toBe(false)
   })
 })

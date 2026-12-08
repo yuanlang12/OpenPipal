@@ -1,4 +1,4 @@
-import type { UpdateCheckResult } from '../shared/update-contract'
+import type { UpdateCheckResult, UpdateNotice } from '../shared/update-contract'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { LocalePreference, LocaleState } from '../shared/i18n/contract'
@@ -250,6 +250,13 @@ const api = {
   },
   // 本地 STT — whisper.cpp
   checkForUpdate: (): Promise<UpdateCheckResult> => ipcRenderer.invoke('app:check-update'),
+  getUpdateNotice: (): Promise<UpdateNotice> => ipcRenderer.invoke('app:update-notice'),
+  setAutoUpdateCheck: (enabled: boolean): Promise<UpdateNotice> => ipcRenderer.invoke('app:set-auto-update-check', enabled),
+  onUpdateNotice: (callback: (notice: UpdateNotice) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, notice: UpdateNotice): void => callback(notice)
+    ipcRenderer.on('app:update-notice-changed', handler)
+    return () => ipcRenderer.removeListener('app:update-notice-changed', handler)
+  },
   checkSTT: (): Promise<{ ready: boolean; reason?: string; reasonKey?: string; reasonParams?: Record<string, string | number> }> =>
     ipcRenderer.invoke('stt:check'),
   transcribeAudio: (wavBytes: ArrayBuffer): Promise<{ text?: string; error?: string; errorKey?: string; errorParams?: Record<string, string | number> }> =>

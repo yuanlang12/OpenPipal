@@ -53,7 +53,7 @@ test.describe('更新说明 · 宽窗', () => {
     }
     await expect(page.getByTestId('whats-new-next')).toBeDisabled()
 
-    await expect(page.getByTestId('whats-new-list-success').locator('li')).toHaveCount(8)
+    await expect(page.getByTestId('whats-new-list-success').locator('li')).toHaveCount(9)
     await expect(page.getByTestId('whats-new-list-info').locator('li')).toHaveCount(9)
     // 文案都翻出来了，没有哪条露着 key
     await expect(dialog).not.toContainText('whatsNew.')

@@ -533,6 +533,7 @@ export const ZH_CN_MESSAGES = {
       acp: '接进来的外部应用能发图片和文件，AI 交付的文件也能带回去。',
       reviewer: '自动审核（默认关闭）：要你点头的操作，先由模型判断是不是你要的。',
       models: '内核升到 Pi 1.8，新出的模型能直接选；每次调用开头固定带的内容少了两成。',
+      updates: '以后有新版本，「设置」上会亮一个点提醒你；不想要可以在「关于」里关掉。',
     },
     fixes: {
       strictProvider: '换到要求严格的模型服务后，对话不再从第三句起每句报错。',
@@ -1460,6 +1461,10 @@ export const ZH_CN_MESSAGES = {
         upToDate: '已是最新版本',
         unavailable: '暂时查不到',
         available: '有新版本 {{version}}，点击下载',
+        auto: {
+          label: '自动检查更新',
+          description: '每天最多向 GitHub 查一次有没有新版本，查到了在「设置」上亮一个点。不发送任何个人信息；关掉后只在打开这一页时查。',
+        },
       },
       website: '官网',
       repository: '源码仓库',
@@ -2739,6 +2744,7 @@ export const ZH_CN_MESSAGES = {
       tasks: '自动化',
       artifacts: '作品',
       settings: '设置',
+      updateAvailable: '有新版本',
       expandSidebar: '展开侧边栏',
       collapseSidebar: '收起侧边栏',
       apps: '应用',
@@ -3404,6 +3410,7 @@ export const EN_MESSAGES = {
       acp: 'Connected external apps can send images and files in, and take the files the AI delivers back out.',
       reviewer: 'Auto review (off by default): actions that need your approval are first judged by the model against what you asked for.',
       models: 'The core is now Pi 1.8, so newly released models can be picked right away; the fixed overhead on every call is about 20% smaller.',
+      updates: 'From now on, a dot on Settings tells you when a new version is out; you can turn this off in About.',
     },
     fixes: {
       strictProvider: 'After switching to a strict model service, conversations no longer fail on every message from the third one on.',
@@ -4329,6 +4336,10 @@ export const EN_MESSAGES = {
         upToDate: 'You are on the latest version',
         unavailable: 'Cannot check right now',
         available: 'Version {{version}} is available — click to download',
+        auto: {
+          label: 'Check for updates automatically',
+          description: 'At most once a day, asks GitHub whether a newer version exists and shows a dot on Settings if so. Nothing about you is sent; when off, it only checks when you open this page.',
+        },
       },
       website: 'Website',
       repository: 'Repository',
@@ -5607,6 +5618,7 @@ export const EN_MESSAGES = {
       tasks: 'Automation',
       artifacts: 'Works',
       settings: 'Settings',
+      updateAvailable: 'Update available',
       expandSidebar: 'Expand sidebar',
       collapseSidebar: 'Collapse sidebar',
       apps: 'Apps',

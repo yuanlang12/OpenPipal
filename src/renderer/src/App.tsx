@@ -39,6 +39,7 @@ import { WorkspacePanel } from './components/workspace/WorkspacePanel'
 import { WORKSPACE_TOOL_KEYS } from './components/workspace/LaunchMenu'
 import { OnboardingOverlay } from './components/OnboardingOverlay'
 import { WhatsNewDialog } from './components/WhatsNewDialog'
+import type { UpdateNotice } from '../../shared/update-contract'
 import { IconButton } from './components/ui'
 
 /** 窗口窄于这个宽度时只摆一栏：对话，或者用户点开的那一个面板（见 workspaceStore.narrow） */
@@ -68,6 +69,13 @@ export default function App() {
   const isBrowser = (window as any).__OPENPIPAL_ENV__ === 'browser'
 
   // Preflow 已移入 WelcomePage — 因为 WelcomePage 里的角色图标才是用户真正的"角色选择"动作
+
+  // 「有新版本」：主进程后台查到了就推过来，设置入口上亮一个点（Sidebar / SettingsPanel 读 store）
+  useEffect(() => {
+    const setPending = useAppStore.getState().setPendingUpdate
+    void window.api.getUpdateNotice?.().then((notice: UpdateNotice | undefined) => setPending(notice?.latest ?? null)).catch(() => undefined)
+    return window.api.onUpdateNotice?.((notice: UpdateNotice | undefined) => setPending(notice?.latest ?? null))
+  }, [])
 
   const theme = useAppStore(s => s.theme)
   useEffect(() => {

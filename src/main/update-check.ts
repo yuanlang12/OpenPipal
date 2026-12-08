@@ -1,17 +1,20 @@
 /**
  * 版本检查 —— 问一次 GitHub Releases，不部署任何服务。
  *
- * 只在用户打开「关于」时发一次请求，不在启动时发：启动即联网等于每次开机都
- * 向外报一次到。打开关于页是个明确的"告诉我这个应用的情况"的动作，够作依据。
+ * 两个时机会发请求：用户打开「关于」（明确的"告诉我这个应用的情况"）；以及后台一天最多一次
+ * （2026-12-08 起，可在「关于」里关掉；启动后过一会儿才查，不在启动路径上，见 backgroundCheckDue）。
+ * 请求只是匿名读一下公开仓的最新发布，不带任何本机信息。
  *
  * 只从响应里取 tag_name 一个字段，且**不回传任何 URL**：下载链接在渲染层写死。
  * 远端字段是不可信输入，让它变成一个能点的地址（最终会走到 shell.openExternal）
  * 就是个漏洞——不接这个数据，这条路就不存在。
  */
-import type { UpdateCheckResult } from '../shared/update-contract'
+import type { UpdateCheckResult, UpdateNoticeState } from '../shared/update-contract'
 
 const RELEASES_API = 'https://api.github.com/repos/yuanlang12/OpenPipal/releases/latest'
 const TIMEOUT_MS = 8000
+/** 后台自动查：一天最多一次 */
+export const BACKGROUND_CHECK_EVERY_MS = 24 * 60 * 60 * 1000
 
 
 /** `v1.2.3` / `1.2.3-beta.1` → [1, 2, 3]；取不出数字就返回 null */
@@ -59,4 +62,23 @@ export async function checkForUpdate(currentVersion: string): Promise<UpdateChec
   } finally {
     clearTimeout(timer)
   }
+}
+
+/**
+ * 设置入口上要不要亮「有新版本」：查到过比当前新的版本，而且用户还没在「关于」里看到过它。
+ * 装上新版之后 latest 不再比当前新，自己就灭了，不用谁去清。
+ */
+export function pendingUpdate(state: UpdateNoticeState | undefined, currentVersion: string): string | null {
+  const latest = state?.latest
+  return latest && isNewerVersion(latest, currentVersion) && state?.seen !== latest ? latest : null
+}
+
+/**
+ * 现在该不该在后台查一次。2026-12-08 所有者拍板加主动提醒——以前只在打开「关于」时查，
+ * 装着旧版的人不去翻那一页就永远不知道有新版。代价是每天一次对 GitHub 的请求，所以：
+ * 用户能关（auto === false）、一天最多一次、测试 / 诊断用的隔离实例不查（脚本不该往外联网）。
+ */
+export function backgroundCheckDue(state: UpdateNoticeState | undefined, now: number, isolated: boolean): boolean {
+  if (isolated || state?.auto === false) return false
+  return now - (state?.checkedAt ?? 0) >= BACKGROUND_CHECK_EVERY_MS
 }

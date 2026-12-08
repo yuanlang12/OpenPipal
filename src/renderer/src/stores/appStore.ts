@@ -31,6 +31,9 @@ interface AppState {
   toolsHubTab: ToolsHubTab
   /** 别处请求设置页打开时停在哪个标签；设置页接住后清掉 */
   settingsTab: SettingsTab | null
+  /** 后台查到、用户还没在「关于」里看过的新版本号；设置入口上那个点看它（App.tsx 订阅主进程） */
+  pendingUpdate: string | null
+  setPendingUpdate: (version: string | null) => void
   /** Agent workspace panel 是否展开（仅在 activeWorkspaceId 存在时生效） */
   workspacePanelOpen: boolean
   /** 正在看哪个团队的设置页（盖在对话那一列上）；null = 没开。换对话、点总览里的任何一行都会关掉 */
@@ -98,6 +101,8 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
   activeView: 'chat' as ActiveView,
   toolsHubTab: 'all' as ToolsHubTab,
   settingsTab: null,
+  pendingUpdate: null,
+  setPendingUpdate: (version) => set({ pendingUpdate: version }),
   workspacePanelOpen: readPref('openpipal-workspace-panel') !== 'false',
   teamSettingsFor: null,
   focusStream: readPref('openpipal-focus-stream') !== 'false',

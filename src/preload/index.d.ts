@@ -1,4 +1,4 @@
-import type { UpdateCheckResult } from '../shared/update-contract'
+import type { UpdateCheckResult, UpdateNotice } from '../shared/update-contract'
 import type { AgentSummary } from '../shared/agent-identity'
 import { ElectronAPI } from '@electron-toolkit/preload'
 import type { LocalePreference, LocaleState } from '../shared/i18n/contract'
@@ -162,8 +162,12 @@ interface OpenPipalAPI {
   >
   /** 进程期只读 iframe capability；仅用于拼接 design-system 静态预览 URL。 */
   getDesignSystemResourceCapability: (name: string) => Promise<string | null>
-  // 版本检查 — 只问一次 GitHub Releases
+  // 版本检查 — 打开「关于」时现查一次
   checkForUpdate: () => Promise<UpdateCheckResult>
+  // 「有新版本」提醒：后台一天最多查一次，查到了设置入口上亮一个点；自动检查能关
+  getUpdateNotice: () => Promise<UpdateNotice>
+  setAutoUpdateCheck: (enabled: boolean) => Promise<UpdateNotice>
+  onUpdateNotice: (callback: (notice: UpdateNotice) => void) => () => void
   saveVoiceAudio: (conversationId: string, itemId: string, role: string, base64Pcm: string, sampleRate?: number) => Promise<{ path?: string; error?: string }>
   extractConversationMemory: (history: Array<{ role: string; content: string }>, conversationId: string) => Promise<void>
   // 本地 STT — whisper.cpp

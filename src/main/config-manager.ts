@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto'
 import { resolveCacheRetentionForModel } from './prompt-cache-fifo'
 import { DEFAULT_CLOUD_ALLOWED_SITES, normalizeCloudSite } from '../shared/cloud-site-contract'
 import { WHATS_NEW_ID, whatsNewDue } from '../shared/whats-new'
+import type { UpdateNoticeState } from '../shared/update-contract'
 import {
   normalizeLocalePreference,
   type LocalePreference
@@ -252,6 +253,8 @@ export interface OpenPipalConfig {
   onboardingCompleted?: boolean
   /** 看过的那一批「这次更新了什么」（shared/whats-new.ts 的 WHATS_NEW_ID）；和当前这批不一样就摆一次 */
   whatsNewSeen?: string
+  /** 「有新版本」提醒的状态：自动检查开没开、上次查的时间、查到的版本、看过的版本（shared/update-contract.ts） */
+  updateNotice?: UpdateNoticeState
 }
 
 // 预设服务商
@@ -548,8 +551,23 @@ export function isWhatsNewDue(): boolean {
   return whatsNewDue({
     onboardingCompleted: config.onboardingCompleted === true,
     seen: config.whatsNewSeen,
-    isolated: !!process.env.OPENPIPAL_ISOLATED_HOME?.trim()
+    isolated: isIsolatedInstance()
   })
+}
+
+/** 测试 / 诊断脚本用隔离数据目录起的实例：没有「上一版」可言，也不该替脚本往外联网 */
+export function isIsolatedInstance(): boolean {
+  return !!process.env.OPENPIPAL_ISOLATED_HOME?.trim()
+}
+
+export function getUpdateNotice(): UpdateNoticeState {
+  return loadConfig().updateNotice ?? {}
+}
+
+export function setUpdateNotice(state: UpdateNoticeState): void {
+  const config = loadConfig()
+  config.updateNotice = state
+  saveConfig(config)
 }
 
 export function markWhatsNewSeen(): void {

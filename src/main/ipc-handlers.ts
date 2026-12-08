@@ -2,6 +2,8 @@ import { ipcMain, BrowserWindow, dialog, shell, clipboard, app, Notification } f
 import { setPeerRuntime, setPeerTurnWindowGetter } from './conversation-peer'
 import { ensureTeamMain, listTeamThreads, noteOwnerTurn, noteThreadPermissionChanged, recheckTeamRepos, resolveThread, setThreadNotifier, setThreadPermissionProbe, stopTeamWork, stopThread, taskFoldersOf } from './team-threads'
 import { isPlainRepo } from './team-repo'
+import { backgroundCheckDue, checkForUpdate, isNewerVersion, pendingUpdate } from './update-check'
+import type { UpdateCheckResult, UpdateNotice } from '../shared/update-contract'
 import { writeFileSync, readFileSync, copyFileSync, mkdirSync, statSync } from 'fs'
 import type { FSWatcher } from 'fs'
 import os, { homedir } from 'os'
@@ -33,6 +35,7 @@ import {
   listModelProviders, updateModelProvider, getModelProviderFull,
   getModelPresetFull, updateModelPreset,
   getOnboardingCompleted, setOnboardingCompleted, isWhatsNewDue, markWhatsNewSeen,
+  getUpdateNotice, setUpdateNotice, isIsolatedInstance,
   getExportDir, setExportDir, getEffectiveModelConfigForDisplay, builtinModelNames,
   getEffectiveSearchConfigForDisplay, saveSearchConfig, clearSearchConfig, type SearchConfig,
   getCloudComputerConfigForDisplay, saveCloudComputerConfig, clearCloudComputerConfig, type CloudComputerConfig
@@ -2081,11 +2084,56 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   })
 
   // ---- Artifact 内 LLM 调用（window.openpipal.complete）----
-  // 版本检查：只在渲染层打开「关于」时被调一次，不在启动路径上
-  ipcMain.handle('app:check-update', async () => {
-    const { checkForUpdate } = await import('./update-check')
-    return checkForUpdate(app.getVersion())
+  // ---- 版本检查与「有新版本」提醒（规则在 update-check.ts）----
+  const currentUpdateNotice = (): UpdateNotice => {
+    const state = getUpdateNotice()
+    return { latest: pendingUpdate(state, app.getVersion()), auto: state.auto !== false }
+  }
+  const broadcastUpdateNotice = (): void => {
+    const notice = currentUpdateNotice()
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send('app:update-notice-changed', notice)
+    }
+  }
+  // 打开「关于」：现查一次。查到新版本就算用户看到了，设置入口上那个点随之熄掉
+  ipcMain.handle('app:check-update', async (): Promise<UpdateCheckResult> => {
+    const current = app.getVersion()
+    const result = await checkForUpdate(current)
+    const state = getUpdateNotice()
+    let shown = result
+    if (result.status === 'update-available') {
+      setUpdateNotice({ ...state, checkedAt: Date.now(), latest: result.latest, seen: result.latest })
+    } else if (result.status === 'up-to-date') {
+      setUpdateNotice({ auto: state.auto, checkedAt: Date.now() })
+    } else if (state.latest && isNewerVersion(state.latest, current)) {
+      // 这会儿查不到（断网 / 被限流），但后台之前查到过：照样告诉他有新版本，别让入口亮着、点进来却写「查不到」
+      setUpdateNotice({ ...state, seen: state.latest })
+      shown = { status: 'update-available', current, latest: state.latest }
+    }
+    broadcastUpdateNotice()
+    return shown
   })
+  ipcMain.handle('app:update-notice', () => currentUpdateNotice())
+  ipcMain.handle('app:set-auto-update-check', (_event, enabled: boolean) => {
+    setUpdateNotice({ ...getUpdateNotice(), auto: enabled === true })
+    return currentUpdateNotice()
+  })
+  // 后台：一天最多查一次。开窗半分钟后才第一次看要不要查（不在启动路径上），之后每 6 小时看一眼到没到一天
+  // ——这个 App 常年挂着不退，只在启动时查的话一直不重启就一直不知道。查不到就不记时间，下一轮再试。
+  const backgroundUpdateCheck = async (): Promise<void> => {
+    if (!backgroundCheckDue(getUpdateNotice(), Date.now(), isIsolatedInstance())) return
+    const result = await checkForUpdate(app.getVersion())
+    if (result.status === 'unavailable') return
+    const state = getUpdateNotice()
+    setUpdateNotice({
+      auto: state.auto,
+      checkedAt: Date.now(),
+      ...(result.status === 'update-available' ? { latest: result.latest, seen: state.seen } : {})
+    })
+    broadcastUpdateNotice()
+  }
+  setTimeout(() => void backgroundUpdateCheck().catch(() => undefined), 30_000).unref()
+  setInterval(() => void backgroundUpdateCheck().catch(() => undefined), 6 * 60 * 60 * 1000).unref()
 
   ipcMain.handle('openpipal:complete', async (_event, prompt: string, systemPrompt?: string) => {
     try {
